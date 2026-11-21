@@ -160,7 +160,8 @@ export function AuthFlowScreens({
   };
 
   return (
-    <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[radial-gradient(ellipse_at_top,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_62%)] px-6 py-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+    <div className="h-full w-full overflow-y-auto overscroll-contain bg-[radial-gradient(ellipse_at_top,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_62%)] px-5 sm:px-6 pt-[max(1.25rem,calc(0.5rem+var(--jarvis-safe-top)))] pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
+      <div className="flex min-h-full w-full flex-col justify-between gap-4">
       {screen === "welcome" && (
         <>
           <div className="pt-4 text-center">
@@ -534,6 +535,7 @@ export function AuthFlowScreens({
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }

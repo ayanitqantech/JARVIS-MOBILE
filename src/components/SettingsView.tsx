@@ -20,7 +20,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState, type MutableRefObject } from "react";
 import {
   APP_NAME,
   COMPANY_ATTRIBUTION,
@@ -40,10 +40,12 @@ interface SettingsViewProps {
   user: AuthenticatedUser;
   settings: AssistantSettings;
   providers: PublicProviderView[];
-  initialSection?: SettingsSection;
+  section: SettingsSection;
   threadCount: number;
   isSpeaking: boolean;
-  onBackToChat: () => void;
+  closeModalRef?: MutableRefObject<(() => boolean) | null>;
+  onSelectSection: (section: SettingsSection) => void;
+  onBack: () => void;
   onOpenProfile: () => void;
   onStartUpgrade: () => void;
   onOpenAbout: () => void;
@@ -69,10 +71,12 @@ export function SettingsView({
   user,
   settings,
   providers,
-  initialSection = "main",
+  section,
   threadCount,
   isSpeaking,
-  onBackToChat,
+  closeModalRef,
+  onSelectSection,
+  onBack,
   onOpenProfile,
   onStartUpgrade,
   onOpenAbout,
@@ -86,7 +90,6 @@ export function SettingsView({
   onClearAllHistory,
   onLogout,
 }: SettingsViewProps) {
-  const [section, setSection] = useState<SettingsSection>(initialSection);
   const [draftPersonalization, setDraftPersonalization] = useState(
     settings.personalization
   );
@@ -110,6 +113,33 @@ export function SettingsView({
   } | null>(null);
   const [modalSaving, setModalSaving] = useState(false);
 
+  useEffect(() => {
+    setDraftPersonalization(settings.personalization);
+  }, [settings.personalization]);
+
+  useEffect(() => {
+    setProviderFeedback(null);
+  }, [section]);
+
+  useEffect(() => {
+    if (!closeModalRef) return;
+    closeModalRef.current = () => {
+      if (editingProvider) {
+        setEditingProvider(null);
+        setModalFeedback(null);
+        return true;
+      }
+      if (confirmClearOpen) {
+        setConfirmClearOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      closeModalRef.current = null;
+    };
+  }, [closeModalRef, editingProvider, confirmClearOpen]);
+
   const activeProviderView = providers.find(
     (p) => p.providerId === settings.activeProvider
   );
@@ -125,12 +155,8 @@ export function SettingsView({
   };
 
   const handleBack = () => {
-    if (section !== "main") {
-      setSection("main");
-      setProviderFeedback(null);
-    } else {
-      onBackToChat();
-    }
+    setProviderFeedback(null);
+    onBack();
   };
 
   const openConfigureModal = (provider: PublicProviderView) => {
@@ -283,25 +309,25 @@ export function SettingsView({
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#030914]">
       {/* Mobile Settings Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2">
+      <header className="flex shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))]">
         <button
           type="button"
           onClick={handleBack}
           aria-label="Go back"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
 
-        <h1 className="font-display text-base font-semibold text-white truncate">
+        <h1 className="font-display text-base font-semibold text-white truncate px-2">
           {sectionTitle[section]}
         </h1>
 
-        <div className="w-11" aria-hidden="true" />
+        <div className="w-11 shrink-0" aria-hidden="true" />
       </header>
 
       {/* Scrollable Settings Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
         {section === "main" && (
           <div className="space-y-4">
             {user.isAnonymous && (
@@ -338,7 +364,7 @@ export function SettingsView({
                       } else if (row.id === "profile") {
                         onOpenProfile();
                       } else {
-                        setSection(row.id);
+                        onSelectSection(row.id);
                       }
                     }}
                     className="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors"
@@ -794,11 +820,11 @@ export function SettingsView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
         >
           <form
             onSubmit={handleSaveProviderConfig}
-            className="w-full max-w-[400px] rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
+            className="w-full max-w-[400px] max-h-[85dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -913,9 +939,9 @@ export function SettingsView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
         >
-          <div className="w-full max-w-[400px] rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4">
+          <div className="w-full max-w-[400px] max-h-[85dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4">
             <h2 className="font-display text-lg font-semibold text-white">
               Clear All Chat History?
             </h2>

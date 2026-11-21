@@ -14,24 +14,24 @@ interface AboutScreenProps {
 export function AboutScreen({ useRingEmblem, onBack }: AboutScreenProps) {
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#030914]">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2">
+      <header className="flex shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))]">
         <button
           type="button"
           onClick={onBack}
           aria-label="Go back"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
 
-        <h1 className="font-display text-base font-semibold text-white">
+        <h1 className="font-display text-base font-semibold text-white truncate px-2">
           About {APP_NAME}
         </h1>
 
-        <div className="w-11" aria-hidden="true" />
+        <div className="w-11 shrink-0" aria-hidden="true" />
       </header>
 
-      <div className="flex-1 overflow-y-auto px-5 py-8 pb-[max(2rem,env(safe-area-inset-bottom))] flex flex-col items-center justify-between text-center">
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-6 pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))] flex flex-col items-center justify-between gap-6 text-center">
         <div className="flex flex-col items-center mt-4">
           <JarvisOrb mode="idle" size="sm" useRingEmblem={useRingEmblem} />
 

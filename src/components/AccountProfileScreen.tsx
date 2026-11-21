@@ -54,24 +54,24 @@ export function AccountProfileScreen({
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#030914]">
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2">
+      <header className="flex shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))]">
         <button
           type="button"
           onClick={onBack}
           aria-label="Go back"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
 
-        <h1 className="font-display text-base font-semibold text-white">
+        <h1 className="font-display text-base font-semibold text-white truncate px-2">
           Account Profile
         </h1>
 
-        <div className="w-11" aria-hidden="true" />
+        <div className="w-11 shrink-0" aria-hidden="true" />
       </header>
 
-      <div className="flex-1 overflow-y-auto px-4 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] flex flex-col justify-between gap-6">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-5 pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))] flex flex-col justify-between gap-6">
         <div className="space-y-5">
           <div className="flex items-center gap-4 rounded-2xl border border-white/10 bg-[#081326] p-4">
             <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-sky-500/20 font-display text-lg font-bold text-sky-200">

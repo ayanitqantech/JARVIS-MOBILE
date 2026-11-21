@@ -29,7 +29,7 @@ export function VoiceOnlyScreen({
           : "Tap the orb or mic to speak";
 
   return (
-    <div className="flex h-full flex-col justify-between bg-[radial-gradient(circle_at_center,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_68%)] px-6 py-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+    <div className="flex h-full flex-col justify-between bg-[radial-gradient(circle_at_center,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_68%)] px-6 pt-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-top)))] pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
       {/* Minimal Header */}
       <div className="text-center">
         <p className="font-display text-lg font-semibold text-white">

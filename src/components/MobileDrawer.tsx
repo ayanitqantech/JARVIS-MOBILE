@@ -72,7 +72,7 @@ export function MobileDrawer({
 
       <aside className="relative z-10 flex h-full w-[82vw] max-w-[320px] flex-col bg-[#060F20] border-r border-white/10 text-slate-100 shadow-2xl">
         {/* Drawer Header */}
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-white/8">
+        <div className="flex items-center justify-between px-4 pb-3.5 pt-[max(0.875rem,var(--jarvis-safe-top))] border-b border-white/8">
           <div className="min-w-0">
             <p className="font-display text-lg font-semibold tracking-tight text-white">
               {APP_NAME}
@@ -165,7 +165,7 @@ export function MobileDrawer({
         </div>
 
         {/* Account Profile, Guest Upgrade, Settings & About */}
-        <div className="border-t border-white/8 p-3 space-y-1 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="border-t border-white/8 p-3 space-y-1 pb-[max(0.75rem,var(--jarvis-safe-bottom))]">
           {user.isAnonymous && (
             <button
               type="button"

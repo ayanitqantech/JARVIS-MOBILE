@@ -6,6 +6,16 @@
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --jarvis-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+    --jarvis-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+    --jarvis-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
+    --jarvis-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+  }
+
+  html, body, #root {
+    height: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
   }
 
   body {
@@ -13,7 +23,7 @@
     background-color: #030914;
     color: #f1f5f9;
     letter-spacing: 0.01em;
-    overflow-x: hidden;
+    overscroll-behavior-y: none;
   }
 
   h1, h2, h3, .font-display {

@@ -15,6 +15,7 @@ import {
   DEFAULT_SETTINGS,
   VOICE_PROFILES,
 } from "./constants/jarvisDefaults";
+import { useMobileNavigation } from "./hooks/useMobileNavigation";
 import {
   ensureFreshAuthorizedToken,
   logoutUser,
@@ -86,9 +87,6 @@ export default function App() {
   >({});
   const [providers, setProviders] = useState<PublicProviderView[]>([]);
 
-  const [screen, setScreen] = useState<MobileScreen>("chat");
-  const [settingsInitialSection, setSettingsInitialSection] =
-    useState<SettingsSection>("main");
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
@@ -99,8 +97,61 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const stopDictationRef = useRef<(() => void) | null>(null);
+  const settingsCloseModalRef = useRef<(() => boolean) | null>(null);
   const authUserRef = useRef<AuthenticatedUser | null>(null);
   authUserRef.current = authUser;
+
+  const cleanupVoiceSession = useCallback(() => {
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+    setIsListening(false);
+    stopSpeaking();
+    setIsSpeaking(false);
+  }, []);
+
+  const closeTopOverlay = useCallback((): boolean => {
+    if (settingsCloseModalRef.current?.()) {
+      return true;
+    }
+    if (drawerOpen) {
+      setDrawerOpen(false);
+      return true;
+    }
+    return false;
+  }, [drawerOpen]);
+
+  const handleAuthBack = useCallback((): boolean => {
+    if (authUserRef.current) {
+      return false;
+    }
+    if (authScreen === "forgot_password") {
+      setAuthScreen("login");
+      return true;
+    }
+    if (authScreen === "login" || authScreen === "signup") {
+      setAuthScreen("welcome");
+      return true;
+    }
+    return false;
+  }, [authScreen]);
+
+  const isAuthenticatedShell = Boolean(
+    !authLoading && authUser && (authUser.isAnonymous || authUser.emailVerified)
+  );
+
+  const {
+    screen,
+    settingsSection,
+    exitToastVisible,
+    navigateTo,
+    goBack,
+    resetToHome,
+  } = useMobileNavigation({
+    isAuthenticatedShell,
+    onBeforeLeaveVoice: cleanupVoiceSession,
+    closeTopOverlay,
+    handleAuthBack,
+  });
 
   // Subscribe to Firebase Authentication state
   useEffect(() => {
@@ -525,24 +576,21 @@ export default function App() {
   const handleEnterVoiceMode = useCallback(() => {
     setVoiceCaption("");
     setVoiceError(null);
-    setScreen("voice");
+    navigateTo("voice");
     startVoiceCapture();
-  }, [startVoiceCapture]);
+  }, [navigateTo, startVoiceCapture]);
 
   const handleEndVoiceSession = useCallback(() => {
-    stopDictationRef.current?.();
-    stopDictationRef.current = null;
-    setIsListening(false);
-    handleStopSpeaking();
-    setScreen("chat");
-  }, [handleStopSpeaking]);
+    cleanupVoiceSession();
+    goBack();
+  }, [cleanupVoiceSession, goBack]);
 
   const handleNewChat = useCallback(() => {
     handleStopGeneration();
     const freshId = createDraftId();
     setActiveThreadId(freshId);
-    setScreen("chat");
-  }, [handleStopGeneration]);
+    resetToHome();
+  }, [handleStopGeneration, resetToHome]);
 
   const handleDeleteThread = useCallback(
     async (id: string) => {
@@ -622,16 +670,13 @@ export default function App() {
 
   const handleLogout = useCallback(async () => {
     handleStopGeneration();
-    stopDictationRef.current?.();
-    stopDictationRef.current = null;
-    setIsListening(false);
-    handleStopSpeaking();
+    cleanupVoiceSession();
     await logoutUser();
     setDrawerOpen(false);
-    setScreen("chat");
+    resetToHome();
     setAuthScreen("welcome");
     setActiveThreadId(createDraftId());
-  }, [handleStopGeneration, handleStopSpeaking]);
+  }, [cleanupVoiceSession, handleStopGeneration, resetToHome]);
 
   const voiceModeState: "idle" | "listening" | "thinking" | "speaking" =
     isListening
@@ -654,7 +699,7 @@ export default function App() {
         }`}
       >
         {authLoading ? (
-          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 pt-[var(--jarvis-safe-top)] pb-[var(--jarvis-safe-bottom)] text-center">
             <JarvisOrb mode="idle" size="sm" />
             <div>
               <h1 className="font-display text-2xl font-bold text-white">
@@ -672,7 +717,7 @@ export default function App() {
             onAuthenticated={(user) => {
               setAuthUser(user);
               if (user.isAnonymous || user.emailVerified) {
-                setScreen("chat");
+                resetToHome();
               } else {
                 setAuthScreen("verify_email");
               }
@@ -687,7 +732,7 @@ export default function App() {
             onAuthenticated={(user) => {
               setAuthUser(user);
               if (user.emailVerified) {
-                setScreen("chat");
+                resetToHome();
               }
             }}
             onLogout={handleLogout}
@@ -697,11 +742,11 @@ export default function App() {
             screen="upgrade"
             pendingUser={authUser}
             onNavigate={setAuthScreen}
-            onCancelUpgrade={() => setScreen("profile")}
+            onCancelUpgrade={() => goBack()}
             onAuthenticated={(upgradedUser) => {
               setAuthUser(upgradedUser);
               if (upgradedUser.emailVerified) {
-                setScreen("chat");
+                resetToHome();
               } else {
                 setAuthScreen("verify_email");
               }
@@ -718,10 +763,9 @@ export default function App() {
                 isGenerating={isGenerating}
                 isSpeaking={isSpeaking}
                 onOpenMenu={() => setDrawerOpen(true)}
-                onOpenAiProvider={() => {
-                  setSettingsInitialSection("ai_provider");
-                  setScreen("settings");
-                }}
+                onOpenAiProvider={() =>
+                  navigateTo("settings", { settingsSection: "ai_provider" })
+                }
                 onNewChat={handleNewChat}
                 onSendMessage={(text) => handleSendMessage(text)}
                 onStopGeneration={handleStopGeneration}
@@ -746,20 +790,20 @@ export default function App() {
 
             {screen === "settings" && (
               <SettingsView
-                key={settingsInitialSection}
                 user={authUser}
                 settings={settings}
                 providers={providers}
-                initialSection={settingsInitialSection}
+                section={settingsSection}
                 threadCount={threads.length}
                 isSpeaking={isSpeaking}
-                onBackToChat={() => {
-                  setSettingsInitialSection("main");
-                  setScreen("chat");
-                }}
-                onOpenProfile={() => setScreen("profile")}
-                onStartUpgrade={() => setScreen("upgrade")}
-                onOpenAbout={() => setScreen("about")}
+                closeModalRef={settingsCloseModalRef}
+                onSelectSection={(sec) =>
+                  navigateTo("settings", { settingsSection: sec })
+                }
+                onBack={() => goBack()}
+                onOpenProfile={() => navigateTo("profile")}
+                onStartUpgrade={() => navigateTo("upgrade")}
+                onOpenAbout={() => navigateTo("about")}
                 onUpdateSettings={handleUpdateSettings}
                 onSelectProvider={handleSelectProvider}
                 onConfigureProvider={handleConfigureProvider}
@@ -784,16 +828,16 @@ export default function App() {
                 user={authUser}
                 displayName={settings.userName || authUser.displayName}
                 onUpdateDisplayName={handleUpdateDisplayName}
-                onStartUpgrade={() => setScreen("upgrade")}
+                onStartUpgrade={() => navigateTo("upgrade")}
                 onLogout={handleLogout}
-                onBack={() => setScreen("chat")}
+                onBack={() => goBack()}
               />
             )}
 
             {screen === "about" && (
               <AboutScreen
                 useRingEmblem={settings.useRingEmblem}
-                onBack={() => setScreen("chat")}
+                onBack={() => goBack()}
               />
             )}
 
@@ -806,20 +850,31 @@ export default function App() {
               activeThreadId={activeThreadId}
               onSelectThread={(id) => {
                 setActiveThreadId(id);
-                setScreen("chat");
+                resetToHome();
               }}
               onDeleteThread={handleDeleteThread}
               onNewChat={handleNewChat}
-              onOpenProfile={() => setScreen("profile")}
-              onStartUpgrade={() => setScreen("upgrade")}
-              onOpenSettings={() => {
-                setSettingsInitialSection("main");
-                setScreen("settings");
-              }}
-              onOpenAbout={() => setScreen("about")}
+              onOpenProfile={() => navigateTo("profile")}
+              onStartUpgrade={() => navigateTo("upgrade")}
+              onOpenSettings={() =>
+                navigateTo("settings", { settingsSection: "main" })
+              }
+              onOpenAbout={() => navigateTo("about")}
               onLogout={handleLogout}
             />
           </>
+        )}
+
+        {exitToastVisible && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+var(--jarvis-safe-bottom))] z-50 flex justify-center px-4"
+          >
+            <div className="rounded-2xl border border-sky-400/25 bg-[#0A162C]/95 px-4 py-2.5 text-xs font-medium text-slate-100 shadow-xl backdrop-blur-md">
+              Press back again to exit JARVIS
+            </div>
+          </div>
         )}
       </div>
     </div>

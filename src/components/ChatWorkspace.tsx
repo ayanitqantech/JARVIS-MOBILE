@@ -113,21 +113,21 @@ export function ChatWorkspace({
   return (
     <div className={`flex h-full w-full flex-col overflow-hidden ${bgClass}`}>
       {/* Mobile Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/8 bg-[#030914]/90 backdrop-blur-md px-2">
+      <header className="flex shrink-0 items-center justify-between border-b border-white/8 bg-[#030914]/90 backdrop-blur-md px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))]">
         <button
           type="button"
           onClick={onOpenMenu}
           aria-label="Open menu"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-200 hover:bg-white/5 transition-colors"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-200 hover:bg-white/5 transition-colors"
         >
           <Menu className="h-5 w-5" />
         </button>
 
-        <div className="flex flex-col items-center min-w-0">
+        <div className="flex flex-col items-center min-w-0 px-1">
           <span className="font-display text-base font-semibold leading-tight tracking-tight text-white">
             {APP_NAME}
           </span>
-          <span className="text-[11px] leading-tight text-slate-400 truncate">
+          <span className="text-[11px] leading-tight text-slate-400 truncate max-w-full">
             {APP_SUBTITLE}
           </span>
         </div>
@@ -136,17 +136,17 @@ export function ChatWorkspace({
           type="button"
           onClick={onNewChat}
           aria-label="New chat"
-          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-200 hover:bg-white/5 transition-colors"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-200 hover:bg-white/5 transition-colors"
         >
           <MessageSquarePlus className="h-5 w-5" />
         </button>
       </header>
 
       {/* Scrollable Conversation Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-4">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3 sm:py-4">
         {missingActiveKey && (
-          <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-            <span>
+          <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <span className="min-w-0">
               {activeProviderInfo.name} API key is not configured yet.
             </span>
             <button
@@ -160,37 +160,39 @@ export function ChatWorkspace({
         )}
 
         {messages.length === 0 ? (
-          <div className="flex min-h-full flex-col items-center justify-center py-4 text-center">
-            <JarvisOrb
-              mode={isGenerating ? "thinking" : "idle"}
-              size="sm"
-              useRingEmblem={settings.useRingEmblem}
-            />
+          <div className="flex min-h-full flex-col py-2 text-center">
+            <div className="my-auto flex w-full flex-col items-center">
+              <JarvisOrb
+                mode={isGenerating ? "thinking" : "idle"}
+                size="sm"
+                useRingEmblem={settings.useRingEmblem}
+              />
 
-            <p className="mt-5 text-sm text-slate-400">
-              Hello, {settings.userName || "there"}
-            </p>
-            <h1 className="mt-1.5 font-display text-2xl font-semibold tracking-tight text-white text-balance max-w-xs">
-              How can I help you today?
-            </h1>
+              <p className="mt-3.5 text-sm text-slate-400">
+                Hello, {settings.userName || "there"}
+              </p>
+              <h1 className="mt-1 font-display text-xl sm:text-2xl font-semibold tracking-tight text-white text-balance max-w-xs">
+                How can I help you today?
+              </h1>
 
-            <div className="mt-6 grid w-full grid-cols-1 gap-2">
-              {PROMPT_SUGGESTIONS.map((item) => (
-                <button
-                  key={item.title}
-                  type="button"
-                  onClick={() => onSendMessage(item.prompt)}
-                  disabled={isGenerating}
-                  className="min-h-[44px] w-full rounded-2xl border border-white/10 bg-[#0A152B]/80 px-4 py-2.5 text-left hover:border-sky-400/35 hover:bg-[#0E1D38] transition-colors"
-                >
-                  <span className="block text-sm font-medium text-white">
-                    {item.title}
-                  </span>
-                  <span className="mt-0.5 block truncate text-xs text-slate-400">
-                    {item.prompt}
-                  </span>
-                </button>
-              ))}
+              <div className="mt-4 grid w-full grid-cols-1 gap-2">
+                {PROMPT_SUGGESTIONS.map((item) => (
+                  <button
+                    key={item.title}
+                    type="button"
+                    onClick={() => onSendMessage(item.prompt)}
+                    disabled={isGenerating}
+                    className="min-h-[44px] w-full rounded-2xl border border-white/10 bg-[#0A152B]/80 px-3.5 py-2.5 text-left hover:border-sky-400/35 hover:bg-[#0E1D38] transition-colors"
+                  >
+                    <span className="block text-sm font-medium text-white">
+                      {item.title}
+                    </span>
+                    <span className="mt-0.5 block text-xs leading-relaxed text-slate-400 whitespace-normal break-words">
+                      {item.prompt}
+                    </span>
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         ) : (
@@ -313,7 +315,7 @@ export function ChatWorkspace({
       </div>
 
       {/* Anchored Bottom Message Composer */}
-      <div className="shrink-0 border-t border-white/8 bg-[#030914]/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="shrink-0 border-t border-white/8 bg-[#030914]/95 px-3 pt-2 pb-[max(0.625rem,var(--jarvis-safe-bottom))]">
         <form
           onSubmit={handleSubmit}
           className="flex items-end gap-2 rounded-3xl border border-sky-400/20 bg-[#0A162C] px-3 py-1.5"
@@ -323,6 +325,11 @@ export function ChatWorkspace({
             rows={1}
             value={input}
             onChange={(e) => handleInputChange(e.target.value)}
+            onFocus={() => {
+              window.setTimeout(() => {
+                bottomRef.current?.scrollIntoView({ block: "end" });
+              }, 180);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
