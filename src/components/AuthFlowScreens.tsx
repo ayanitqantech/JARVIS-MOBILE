@@ -1,0 +1,539 @@
+import { ArrowLeft, CheckCircle2, Loader2, MailCheck, UserRound } from "lucide-react";
+import { useState } from "react";
+import {
+  APP_NAME,
+  APP_SUBTITLE,
+  COMPANY_ATTRIBUTION,
+} from "../constants/jarvisDefaults";
+import {
+  formatAuthError,
+  loginWithEmail,
+  refreshCurrentUser,
+  registerWithEmail,
+  resendVerificationEmail,
+  sendPasswordReset,
+  signInAsGuest,
+  upgradeGuestWithEmail,
+} from "../services/authRepository";
+import type { AuthenticatedUser, AuthScreen } from "../types/jarvis";
+import { JarvisOrb } from "./JarvisOrb";
+
+interface AuthFlowScreensProps {
+  screen: AuthScreen | "upgrade";
+  pendingUser: AuthenticatedUser | null;
+  onNavigate: (next: AuthScreen) => void;
+  onAuthenticated: (user: AuthenticatedUser) => void;
+  onLogout: () => Promise<void>;
+  onCancelUpgrade?: () => void;
+}
+
+export function AuthFlowScreens({
+  screen,
+  pendingUser,
+  onNavigate,
+  onAuthenticated,
+  onLogout,
+  onCancelUpgrade,
+}: AuthFlowScreensProps) {
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [guestBusy, setGuestBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const resetMessages = () => {
+    setError(null);
+    setNotice(null);
+  };
+
+  const handleContinueAsGuest = async () => {
+    resetMessages();
+    setGuestBusy(true);
+    try {
+      const guestUser = await signInAsGuest();
+      onAuthenticated(guestUser);
+    } catch (err) {
+      setError(formatAuthError(err, "anonymous"));
+    } finally {
+      setGuestBusy(false);
+    }
+  };
+
+  const handleSignUpOrUpgrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    if (!fullName.trim()) {
+      setError("Please enter your name.");
+      return;
+    }
+    if (password.length < 6) {
+      setError("Password must be at least 6 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const user =
+        screen === "upgrade"
+          ? await upgradeGuestWithEmail(fullName, email, password)
+          : await registerWithEmail(fullName, email, password);
+      setNotice("Verification email sent. Please check your inbox.");
+      onAuthenticated(user);
+    } catch (err) {
+      setError(
+        formatAuthError(err, screen === "upgrade" ? "upgrade" : "email")
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    setBusy(true);
+    try {
+      const user = await loginWithEmail(email, password);
+      onAuthenticated(user);
+    } catch (err) {
+      setError(formatAuthError(err, "email"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    if (!email.trim()) {
+      setError("Please enter your email address.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await sendPasswordReset(email);
+      setNotice("Password reset link sent. Check your email inbox.");
+    } catch (err) {
+      setError(formatAuthError(err, "email"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCheckVerification = async () => {
+    resetMessages();
+    setBusy(true);
+    try {
+      const refreshed = await refreshCurrentUser();
+      if (refreshed?.emailVerified) {
+        onAuthenticated(refreshed);
+      } else {
+        setError(
+          "Your email is not verified yet. Open the verification link in your inbox, then tap Continue."
+        );
+      }
+    } catch (err) {
+      setError(formatAuthError(err, "email"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResend = async () => {
+    resetMessages();
+    setBusy(true);
+    try {
+      await resendVerificationEmail();
+      setNotice("Verification email resent.");
+    } catch (err) {
+      setError(formatAuthError(err, "email"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex h-full w-full flex-col justify-between overflow-y-auto bg-[radial-gradient(ellipse_at_top,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_62%)] px-6 py-8 pb-[max(2rem,env(safe-area-inset-bottom))]">
+      {screen === "welcome" && (
+        <>
+          <div className="pt-4 text-center">
+            <h1 className="font-display text-4xl font-bold tracking-tight text-white">
+              {APP_NAME}
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-300">{APP_SUBTITLE}</p>
+          </div>
+
+          <div className="my-6 flex flex-col items-center justify-center">
+            <JarvisOrb mode="idle" size="lg" />
+            <p className="mt-7 max-w-xs text-center text-sm leading-relaxed text-slate-300">
+              Private conversations, personalized voice interaction, and secure multi-provider intelligence synced to your account.
+            </p>
+          </div>
+
+          <div className="space-y-2.5">
+            {error && (
+              <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={guestBusy}
+              onClick={() => {
+                resetMessages();
+                onNavigate("signup");
+              }}
+              className="min-h-[48px] w-full rounded-2xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+            >
+              Create Account
+            </button>
+
+            <button
+              type="button"
+              disabled={guestBusy}
+              onClick={() => {
+                resetMessages();
+                onNavigate("login");
+              }}
+              className="min-h-[48px] w-full rounded-2xl border border-white/15 bg-white/5 text-sm font-medium text-white hover:bg-white/10 disabled:opacity-60 transition-colors"
+            >
+              Log In
+            </button>
+
+            <button
+              type="button"
+              disabled={guestBusy}
+              onClick={handleContinueAsGuest}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-sky-400/25 bg-sky-500/10 text-sm font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-60 transition-colors"
+            >
+              {guestBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <UserRound className="h-4 w-4" />
+              )}
+              <span>
+                {guestBusy ? "Starting Guest Session..." : "Continue as Guest"}
+              </span>
+            </button>
+
+            <p className="pt-2 text-center text-xs text-slate-500">
+              {COMPANY_ATTRIBUTION}
+            </p>
+          </div>
+        </>
+      )}
+
+      {(screen === "signup" ||
+        screen === "upgrade" ||
+        screen === "login" ||
+        screen === "forgot_password") && (
+        <>
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                resetMessages();
+                if (screen === "upgrade") {
+                  onCancelUpgrade?.();
+                } else {
+                  onNavigate(
+                    screen === "forgot_password" ? "login" : "welcome"
+                  );
+                }
+              }}
+              aria-label="Back"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center -ml-2 rounded-xl text-slate-300 hover:bg-white/5 hover:text-white"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+
+            <div className="mt-3">
+              <h1 className="font-display text-3xl font-bold tracking-tight text-white">
+                {APP_NAME}
+              </h1>
+              <p className="mt-1 text-xs text-slate-400">{APP_SUBTITLE}</p>
+            </div>
+
+            <h2 className="mt-7 font-display text-xl font-semibold text-white">
+              {screen === "upgrade"
+                ? "Save your guest account"
+                : screen === "signup"
+                  ? "Create your account"
+                  : screen === "login"
+                    ? "Welcome back"
+                    : "Reset your password"}
+            </h2>
+            <p className="mt-1 text-sm text-slate-400">
+              {screen === "upgrade"
+                ? "Link an email and password to keep all your guest chat history, personalization, and preferences."
+                : screen === "signup"
+                  ? "Sign up with your email to isolate and sync your personal chat history."
+                  : screen === "login"
+                    ? "Log in to access your private JARVIS workspace."
+                    : "Enter your account email and we will send you a reset link."}
+            </p>
+          </div>
+
+          <form
+            onSubmit={
+              screen === "signup" || screen === "upgrade"
+                ? handleSignUpOrUpgrade
+                : screen === "login"
+                  ? handleLogin
+                  : handleForgotPassword
+            }
+            className="my-6 space-y-3.5"
+          >
+            {screen === "upgrade" && (
+              <div className="rounded-2xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+                Your existing guest conversations, personalization, and preferences will remain intact under your account.
+              </div>
+            )}
+
+            {error && (
+              <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                {error}
+              </div>
+            )}
+
+            {notice && (
+              <div className="flex items-start gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{notice}</span>
+              </div>
+            )}
+
+            {(screen === "signup" || screen === "upgrade") && (
+              <div>
+                <label
+                  htmlFor="auth-name"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Full Name
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  required
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Your name"
+                  className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="auth-email"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Email Address
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+
+            {screen !== "forgot_password" && (
+              <div>
+                <label
+                  htmlFor="auth-password"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Password
+                </label>
+                <input
+                  id="auth-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {(screen === "signup" || screen === "upgrade") && (
+              <div>
+                <label
+                  htmlFor="auth-confirm-password"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Confirm Password
+                </label>
+                <input
+                  id="auth-confirm-password"
+                  type="password"
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+            )}
+
+            {screen === "login" && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetMessages();
+                    onNavigate("forgot_password");
+                  }}
+                  className="text-xs font-medium text-sky-300 hover:text-sky-200"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>
+                {screen === "upgrade"
+                  ? "Link & Create Account"
+                  : screen === "signup"
+                    ? "Create Account"
+                    : screen === "login"
+                      ? "Log In"
+                      : "Send Reset Link"}
+              </span>
+            </button>
+          </form>
+
+          <div className="space-y-3 text-center">
+            {screen === "login" && (
+              <p className="text-xs text-slate-400">
+                New to {APP_NAME}?{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetMessages();
+                    onNavigate("signup");
+                  }}
+                  className="font-semibold text-sky-300 hover:text-sky-200"
+                >
+                  Create Account
+                </button>
+              </p>
+            )}
+
+            {screen === "signup" && (
+              <p className="text-xs text-slate-400">
+                Already have an account?{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetMessages();
+                    onNavigate("login");
+                  }}
+                  className="font-semibold text-sky-300 hover:text-sky-200"
+                >
+                  Log In
+                </button>
+              </p>
+            )}
+
+            <p className="text-xs text-slate-500">{COMPANY_ATTRIBUTION}</p>
+          </div>
+        </>
+      )}
+
+      {screen === "verify_email" && (
+        <>
+          <div className="pt-4 text-center">
+            <h1 className="font-display text-2xl font-bold text-white">
+              {APP_NAME}
+            </h1>
+            <p className="mt-1 text-xs text-slate-400">{APP_SUBTITLE}</p>
+          </div>
+
+          <div className="my-6 flex flex-col items-center text-center">
+            <div className="flex h-16 w-16 items-center justify-center rounded-3xl border border-sky-400/25 bg-sky-500/15 text-sky-300">
+              <MailCheck className="h-8 w-8" />
+            </div>
+
+            <h2 className="mt-5 font-display text-xl font-semibold text-white">
+              Verify your email
+            </h2>
+            <p className="mt-2 max-w-xs text-sm text-slate-300 leading-relaxed">
+              We sent a verification link to{" "}
+              <span className="font-medium text-white">
+                {pendingUser?.email || "your email"}
+              </span>
+              . Verify your address to protect your private data.
+            </p>
+
+            {error && (
+              <div className="mt-4 w-full rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                {error}
+              </div>
+            )}
+
+            {notice && (
+              <div className="mt-4 w-full rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+                {notice}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleCheckVerification}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+            >
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
+              <span>I&apos;ve Verified — Continue</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleResend}
+              className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-white/5 text-sm font-medium text-white hover:bg-white/10"
+            >
+              Resend Verification Email
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[44px] w-full text-xs font-medium text-slate-400 hover:text-slate-200"
+            >
+              Sign Out
+            </button>
+
+            <p className="pt-2 text-center text-xs text-slate-500">
+              {COMPANY_ATTRIBUTION}
+            </p>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

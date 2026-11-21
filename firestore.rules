@@ -1,0 +1,196 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAnonymousAuth() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isVerifiedEmailAuth() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isAuthorizedOwner(userId) {
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        (isAnonymousAuth() || isVerifiedEmailAuth());
+    }
+
+    function isValidUserEmail(emailValue) {
+      return isAnonymousAuth()
+        ? (emailValue is string && emailValue == '')
+        : (emailValue is string &&
+           emailValue.size() >= 3 &&
+           emailValue.size() <= 254 &&
+           emailValue == request.auth.token.email);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'email', 'displayName', 'activeProvider', 'language',
+        'personalization', 'voiceId', 'autoSpeakInChat', 'saveChatHistory',
+        'appearanceTheme', 'useRingEmblem', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'email', 'displayName', 'activeProvider', 'language',
+        'personalization', 'voiceId', 'autoSpeakInChat', 'saveChatHistory',
+        'appearanceTheme', 'useRingEmblem', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.uid == userId &&
+      isValidUserEmail(data.email) &&
+      data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+      data.activeProvider in ['groq', 'openai', 'gemini'] &&
+      data.language in ['en', 'bn', 'bilingual'] &&
+      data.personalization is string && data.personalization.size() <= 2000 &&
+      data.voiceId in ['george', 'alice', 'liam', 'lily'] &&
+      data.autoSpeakInChat is bool &&
+      data.saveChatHistory is bool &&
+      data.appearanceTheme in ['midnight', 'obsidian'] &&
+      data.useRingEmblem is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidThread(data, userId, threadId) {
+      return data.keys().hasAll(['id', 'ownerId', 'title', 'createdAt', 'updatedAt']) &&
+      data.keys().hasOnly(['id', 'ownerId', 'title', 'createdAt', 'updatedAt']) &&
+      isValidId(data.id) &&
+      data.id == threadId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data, userId, threadId, messageId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'threadId', 'role', 'content', 'timestampLabel', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'threadId', 'role', 'content', 'timestampLabel', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      data.id == messageId &&
+      isValidId(data.ownerId) &&
+      data.ownerId == userId &&
+      isValidId(data.threadId) &&
+      data.threadId == threadId &&
+      data.role in ['user', 'assistant'] &&
+      data.content is string && data.content.size() >= 1 && data.content.size() <= 16000 &&
+      data.timestampLabel is string && data.timestampLabel.size() <= 32 &&
+      data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isAuthorizedOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isAuthorizedOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isAuthorizedOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'activeProvider', 'language', 'personalization',
+              'voiceId', 'autoSpeakInChat', 'saveChatHistory', 'appearanceTheme',
+              'useRingEmblem', 'updatedAt'
+            ])
+          ) ||
+          (
+            isVerifiedEmailAuth() &&
+            existing().email == '' &&
+            incoming().email == request.auth.token.email &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'email', 'displayName', 'activeProvider', 'language', 'personalization',
+              'voiceId', 'autoSpeakInChat', 'saveChatHistory', 'appearanceTheme',
+              'useRingEmblem', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAuthorizedOwner(userId);
+
+      match /threads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(threadId) &&
+          isAuthorizedOwner(userId) &&
+          isValidThread(incoming(), userId, threadId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(threadId) &&
+          isAuthorizedOwner(userId) &&
+          isValidThread(incoming(), userId, threadId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(threadId) && isAuthorizedOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) &&
+            isAuthorizedOwner(userId) &&
+            get(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)).data.ownerId == request.auth.uid;
+
+          allow list: if isValidId(userId) && isValidId(threadId) &&
+            isAuthorizedOwner(userId) &&
+            resource.data.ownerId == request.auth.uid;
+
+          allow create: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) &&
+            isAuthorizedOwner(userId) &&
+            isValidMessage(incoming(), userId, threadId, messageId) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)) &&
+            get(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)).data.ownerId == request.auth.uid;
+
+          allow update: if false;
+
+          allow delete: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) &&
+            isAuthorizedOwner(userId) &&
+            get(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)).data.ownerId == request.auth.uid;
+        }
+      }
+    }
+  }
+}

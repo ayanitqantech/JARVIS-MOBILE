@@ -1,0 +1,779 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AboutScreen } from "./components/AboutScreen";
+import { AccountProfileScreen } from "./components/AccountProfileScreen";
+import { AuthFlowScreens } from "./components/AuthFlowScreens";
+import { ChatWorkspace } from "./components/ChatWorkspace";
+import { JarvisOrb } from "./components/JarvisOrb";
+import { MobileDrawer } from "./components/MobileDrawer";
+import { SettingsView } from "./components/SettingsView";
+import { VoiceOnlyScreen } from "./components/VoiceOnlyScreen";
+import {
+  APP_NAME,
+  APP_SUBTITLE,
+  COMPANY_ATTRIBUTION,
+  DEFAULT_SETTINGS,
+  VOICE_PROFILES,
+} from "./constants/jarvisDefaults";
+import {
+  logoutUser,
+  subscribeToAuthState,
+  updateUserDisplayName,
+} from "./services/authRepository";
+import {
+  configureProvider,
+  deleteProviderKey,
+  fetchProvidersState,
+  requestChatCompletion,
+  selectActiveProvider,
+  testProvider,
+} from "./services/chatRepository";
+import {
+  addMessageToThread,
+  clearAllUserThreads,
+  createUserThread,
+  deleteMessageDoc,
+  deleteUserThread,
+  ensureUserProfile,
+  subscribeToThreadMessages,
+  subscribeToUserThreads,
+  updateThreadTitle,
+  updateUserProfileSettings,
+} from "./services/userDataRepository";
+import {
+  speakText,
+  startVoiceDictation,
+  stopSpeaking,
+} from "./services/voiceService";
+import type {
+  AssistantSettings,
+  AuthenticatedUser,
+  AuthScreen,
+  ChatMessage,
+  ConversationThread,
+  MobileScreen,
+  ProviderId,
+  PublicProviderView,
+  SettingsSection,
+  VoiceProfile,
+} from "./types/jarvis";
+
+function createDraftId(): string {
+  return `thr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function nowTimeLabel(): string {
+  return new Date().toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export default function App() {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authUser, setAuthUser] = useState<AuthenticatedUser | null>(null);
+  const [authScreen, setAuthScreen] = useState<AuthScreen>("welcome");
+
+  const [settings, setSettings] = useState<AssistantSettings>(DEFAULT_SETTINGS);
+  const [threads, setThreads] = useState<ConversationThread[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() =>
+    createDraftId()
+  );
+  const [persistedMessages, setPersistedMessages] = useState<ChatMessage[]>([]);
+  const [ephemeralByThread, setEphemeralByThread] = useState<
+    Record<string, ChatMessage[]>
+  >({});
+  const [providers, setProviders] = useState<PublicProviderView[]>([]);
+
+  const [screen, setScreen] = useState<MobileScreen>("chat");
+  const [settingsInitialSection, setSettingsInitialSection] =
+    useState<SettingsSection>("main");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [voiceCaption, setVoiceCaption] = useState("");
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const stopDictationRef = useRef<(() => void) | null>(null);
+
+  // Subscribe to Firebase Authentication state
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthState((user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+      if (user && !user.isAnonymous && !user.emailVerified) {
+        setAuthScreen("verify_email");
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const isAuthorizedSession = Boolean(
+    authUser && (authUser.isAnonymous || authUser.emailVerified)
+  );
+  const activeUid = isAuthorizedSession ? authUser!.uid : null;
+
+  // Hydrate per-user Firestore profile, thread list, and provider vault when authorized
+  useEffect(() => {
+    if (!activeUid || !authUser) {
+      setThreads([]);
+      setPersistedMessages([]);
+      setEphemeralByThread({});
+      setProviders([]);
+      setSettings(DEFAULT_SETTINGS);
+      return;
+    }
+
+    let cancelled = false;
+
+    ensureUserProfile({
+      uid: activeUid,
+      email: authUser.email,
+      displayName: authUser.displayName,
+      isAnonymous: authUser.isAnonymous,
+    })
+      .then((loadedSettings) => {
+        if (!cancelled) {
+          setSettings(loadedSettings);
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to load user profile:", err);
+      });
+
+    fetchProvidersState()
+      .then((payload) => {
+        if (!cancelled) {
+          setProviders(payload.providers);
+        }
+      })
+      .catch(() => {
+        // Provider state will be refreshed when opening AI Provider or sending a message
+      });
+
+    const unsubThreads = subscribeToUserThreads(activeUid, (nextThreads) => {
+      setThreads(nextThreads);
+      setActiveThreadId((current) => {
+        if (nextThreads.some((t) => t.id === current)) {
+          return current;
+        }
+        return current || nextThreads[0]?.id || createDraftId();
+      });
+    });
+
+    return () => {
+      cancelled = true;
+      unsubThreads();
+    };
+  }, [activeUid, authUser?.email, authUser?.displayName, authUser?.isAnonymous]);
+
+  const isActiveThreadPersisted = useMemo(
+    () => threads.some((t) => t.id === activeThreadId),
+    [threads, activeThreadId]
+  );
+
+  // Subscribe to messages for the active persisted thread
+  useEffect(() => {
+    if (!activeUid || !activeThreadId || !isActiveThreadPersisted) {
+      setPersistedMessages([]);
+      return;
+    }
+
+    const unsubMessages = subscribeToThreadMessages(
+      activeUid,
+      activeThreadId,
+      (msgs) => {
+        setPersistedMessages(msgs);
+      }
+    );
+
+    return () => unsubMessages();
+  }, [activeUid, activeThreadId, isActiveThreadPersisted]);
+
+  // Combine persisted Firestore messages with ephemeral bubbles (optimistic + errors + unsaved mode)
+  const activeMessages = useMemo(() => {
+    const persistedIds = new Set(persistedMessages.map((m) => m.id));
+    const extras = (ephemeralByThread[activeThreadId] || []).filter(
+      (m) => !persistedIds.has(m.id)
+    );
+    return [...persistedMessages, ...extras];
+  }, [persistedMessages, ephemeralByThread, activeThreadId]);
+
+  const activeProviderInfo = providers.find(
+    (p) => p.providerId === settings.activeProvider
+  );
+
+  const activeVoiceProfile: VoiceProfile =
+    VOICE_PROFILES.find((v) => v.id === settings.voiceId) || VOICE_PROFILES[2];
+
+  const handleSpeak = useCallback(
+    (text: string) => {
+      speakText(
+        text,
+        activeVoiceProfile,
+        () => setIsSpeaking(true),
+        () => setIsSpeaking(false)
+      );
+    },
+    [activeVoiceProfile]
+  );
+
+  const handleStopSpeaking = useCallback(() => {
+    stopSpeaking();
+    setIsSpeaking(false);
+  }, []);
+
+  const appendEphemeral = useCallback(
+    (threadId: string, msg: ChatMessage) => {
+      setEphemeralByThread((prev) => ({
+        ...prev,
+        [threadId]: [...(prev[threadId] || []), msg],
+      }));
+    },
+    []
+  );
+
+  const removeEphemeral = useCallback((threadId: string, msgId: string) => {
+    setEphemeralByThread((prev) => ({
+      ...prev,
+      [threadId]: (prev[threadId] || []).filter((m) => m.id !== msgId),
+    }));
+  }, []);
+
+  const handleUpdateSettings = useCallback(
+    (patch: Partial<AssistantSettings>) => {
+      setSettings((prev) => ({ ...prev, ...patch }));
+      if (activeUid) {
+        updateUserProfileSettings(activeUid, patch).catch((err) => {
+          console.error("Failed to save settings:", err);
+        });
+      }
+    },
+    [activeUid]
+  );
+
+  const requestAssistantReply = useCallback(
+    async (
+      threadId: string,
+      conversationHistory: ChatMessage[],
+      options?: { voiceOnly?: boolean }
+    ) => {
+      if (!activeUid) return;
+
+      abortControllerRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      setIsGenerating(true);
+
+      try {
+        const result = await requestChatCompletion({
+          messages: conversationHistory,
+          settings,
+          voiceMode: Boolean(options?.voiceOnly),
+          signal: controller.signal,
+        });
+
+        const assistantId = `msg_${Date.now()}_a`;
+        const tsLabel = nowTimeLabel();
+        const assistantMessage: ChatMessage = {
+          id: assistantId,
+          role: "assistant",
+          content: result.reply,
+          timestamp: tsLabel,
+        };
+
+        appendEphemeral(threadId, assistantMessage);
+
+        if (settings.saveChatHistory) {
+          await addMessageToThread({
+            uid: activeUid,
+            threadId,
+            messageId: assistantId,
+            role: "assistant",
+            content: result.reply,
+            timestampLabel: tsLabel,
+          });
+        }
+
+        if (options?.voiceOnly) {
+          setVoiceCaption(result.reply);
+          handleSpeak(result.reply);
+        } else if (settings.autoSpeakInChat) {
+          handleSpeak(result.reply);
+        }
+      } catch (err: unknown) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Unable to reach the AI provider.";
+        const errMessage: ChatMessage = {
+          id: `msg_${Date.now()}_err`,
+          role: "assistant",
+          content: message,
+          timestamp: nowTimeLabel(),
+          error: true,
+        };
+        appendEphemeral(threadId, errMessage);
+        if (options?.voiceOnly) {
+          setVoiceError(message);
+        }
+      } finally {
+        setIsGenerating(false);
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+      }
+    },
+    [activeUid, settings, appendEphemeral, handleSpeak]
+  );
+
+  const handleSendMessage = useCallback(
+    async (rawText: string, options?: { voiceOnly?: boolean }) => {
+      const text = rawText.trim();
+      if (!text || isGenerating || !activeUid) return;
+
+      const threadId = activeThreadId || createDraftId();
+      if (!activeThreadId) {
+        setActiveThreadId(threadId);
+      }
+
+      const userMsgId = `msg_${Date.now()}_u`;
+      const tsLabel = nowTimeLabel();
+      const userMessage: ChatMessage = {
+        id: userMsgId,
+        role: "user",
+        content: text,
+        timestamp: tsLabel,
+      };
+
+      const isFirst = activeMessages.length === 0;
+      const derivedTitle = isFirst
+        ? text.slice(0, 40) + (text.length > 40 ? "..." : "")
+        : "New Chat";
+
+      appendEphemeral(threadId, userMessage);
+
+      if (settings.saveChatHistory) {
+        if (!threads.some((t) => t.id === threadId)) {
+          await createUserThread(activeUid, threadId, derivedTitle);
+        } else if (isFirst) {
+          await updateThreadTitle(activeUid, threadId, derivedTitle);
+        }
+        await addMessageToThread({
+          uid: activeUid,
+          threadId,
+          messageId: userMsgId,
+          role: "user",
+          content: text,
+          timestampLabel: tsLabel,
+        });
+      }
+
+      const nextHistory = [...activeMessages, userMessage];
+      await requestAssistantReply(threadId, nextHistory, options);
+    },
+    [
+      isGenerating,
+      activeUid,
+      activeThreadId,
+      activeMessages,
+      appendEphemeral,
+      settings.saveChatHistory,
+      threads,
+      requestAssistantReply,
+    ]
+  );
+
+  const handleStopGeneration = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsGenerating(false);
+  }, []);
+
+  const handleRegenerateMessage = useCallback(
+    async (assistantMsgId: string) => {
+      if (isGenerating || !activeUid) return;
+      const idx = activeMessages.findIndex((m) => m.id === assistantMsgId);
+      if (idx <= 0) return;
+
+      const truncated = activeMessages.slice(0, idx);
+      removeEphemeral(activeThreadId, assistantMsgId);
+
+      if (
+        settings.saveChatHistory &&
+        persistedMessages.some((m) => m.id === assistantMsgId)
+      ) {
+        await deleteMessageDoc(activeUid, activeThreadId, assistantMsgId);
+      }
+
+      await requestAssistantReply(activeThreadId, truncated);
+    },
+    [
+      isGenerating,
+      activeUid,
+      activeMessages,
+      activeThreadId,
+      removeEphemeral,
+      settings.saveChatHistory,
+      persistedMessages,
+      requestAssistantReply,
+    ]
+  );
+
+  const handleRetryFailedMessage = useCallback(
+    async (failedMsgId: string) => {
+      if (isGenerating) return;
+      const idx = activeMessages.findIndex((m) => m.id === failedMsgId);
+      if (idx <= 0) return;
+
+      const truncated = activeMessages.slice(0, idx);
+      removeEphemeral(activeThreadId, failedMsgId);
+      await requestAssistantReply(activeThreadId, truncated);
+    },
+    [
+      isGenerating,
+      activeMessages,
+      activeThreadId,
+      removeEphemeral,
+      requestAssistantReply,
+    ]
+  );
+
+  const startVoiceCapture = useCallback(() => {
+    if (isSpeaking) {
+      handleStopSpeaking();
+    }
+    setVoiceError(null);
+    setIsListening(true);
+
+    stopDictationRef.current = startVoiceDictation({
+      lang: settings.language === "bn" ? "bn-BD" : "en-US",
+      onTranscript: (text, isFinal) => {
+        setVoiceCaption(text);
+        if (isFinal && text.trim()) {
+          setIsListening(false);
+          stopDictationRef.current?.();
+          stopDictationRef.current = null;
+          handleSendMessage(text.trim(), { voiceOnly: true });
+        }
+      },
+      onError: (msg) => {
+        setVoiceError(msg);
+      },
+      onEnd: () => {
+        setIsListening(false);
+      },
+    });
+  }, [handleSendMessage, handleStopSpeaking, isSpeaking, settings.language]);
+
+  const handleToggleVoiceMic = useCallback(() => {
+    if (isListening) {
+      stopDictationRef.current?.();
+      stopDictationRef.current = null;
+      setIsListening(false);
+      return;
+    }
+    startVoiceCapture();
+  }, [isListening, startVoiceCapture]);
+
+  const handleEnterVoiceMode = useCallback(() => {
+    setVoiceCaption("");
+    setVoiceError(null);
+    setScreen("voice");
+    startVoiceCapture();
+  }, [startVoiceCapture]);
+
+  const handleEndVoiceSession = useCallback(() => {
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+    setIsListening(false);
+    handleStopSpeaking();
+    setScreen("chat");
+  }, [handleStopSpeaking]);
+
+  const handleNewChat = useCallback(() => {
+    handleStopGeneration();
+    const freshId = createDraftId();
+    setActiveThreadId(freshId);
+    setScreen("chat");
+  }, [handleStopGeneration]);
+
+  const handleDeleteThread = useCallback(
+    async (id: string) => {
+      if (!activeUid) return;
+      setEphemeralByThread((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+      await deleteUserThread(activeUid, id);
+      if (activeThreadId === id) {
+        const remaining = threads.filter((t) => t.id !== id);
+        setActiveThreadId(remaining[0]?.id || createDraftId());
+      }
+    },
+    [activeUid, activeThreadId, threads]
+  );
+
+  const handleClearAllHistory = useCallback(async () => {
+    if (!activeUid) return;
+    await clearAllUserThreads(activeUid);
+    setEphemeralByThread({});
+    setActiveThreadId(createDraftId());
+  }, [activeUid]);
+
+  const handleSelectProvider = useCallback(
+    async (providerId: ProviderId) => {
+      const data = await selectActiveProvider(providerId);
+      setProviders(data.providers);
+      handleUpdateSettings({ activeProvider: data.activeProvider });
+    },
+    [handleUpdateSettings]
+  );
+
+  const handleConfigureProvider = useCallback(
+    async (params: {
+      providerId: ProviderId;
+      apiKey?: string;
+      customEndpoint?: string;
+      setActive?: boolean;
+    }) => {
+      const result = await configureProvider(params);
+      setProviders(result.providers);
+      handleUpdateSettings({ activeProvider: result.activeProvider });
+      return { ok: result.ok, message: result.message };
+    },
+    [handleUpdateSettings]
+  );
+
+  const handleTestProvider = useCallback(async (providerId: ProviderId) => {
+    const result = await testProvider(providerId);
+    setProviders(result.providers);
+    return {
+      ok: result.ok,
+      latencyMs: result.latencyMs,
+      message: result.message,
+    };
+  }, []);
+
+  const handleRemoveProviderKey = useCallback(async (providerId: ProviderId) => {
+    const data = await deleteProviderKey(providerId);
+    setProviders(data.providers);
+  }, []);
+
+  const handleUpdateDisplayName = useCallback(
+    async (nextName: string) => {
+      if (!activeUid) return;
+      await updateUserDisplayName(nextName);
+      await updateUserProfileSettings(activeUid, { userName: nextName });
+      setSettings((prev) => ({ ...prev, userName: nextName }));
+      setAuthUser((prev) =>
+        prev ? { ...prev, displayName: nextName } : null
+      );
+    },
+    [activeUid]
+  );
+
+  const handleLogout = useCallback(async () => {
+    handleStopGeneration();
+    stopDictationRef.current?.();
+    stopDictationRef.current = null;
+    setIsListening(false);
+    handleStopSpeaking();
+    await logoutUser();
+    setDrawerOpen(false);
+    setScreen("chat");
+    setAuthScreen("welcome");
+    setActiveThreadId(createDraftId());
+  }, [handleStopGeneration, handleStopSpeaking]);
+
+  const voiceModeState: "idle" | "listening" | "thinking" | "speaking" =
+    isListening
+      ? "listening"
+      : isGenerating
+        ? "thinking"
+        : isSpeaking
+          ? "speaking"
+          : "idle";
+
+  return (
+    <div className="min-h-dvh w-full bg-[#02060F] flex justify-center overflow-x-hidden">
+      <div className="relative flex h-dvh w-full max-w-[430px] flex-col overflow-hidden bg-[#030914] sm:border-x sm:border-white/10 shadow-2xl">
+        {authLoading ? (
+          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
+            <JarvisOrb mode="idle" size="sm" />
+            <div>
+              <h1 className="font-display text-2xl font-bold text-white">
+                {APP_NAME}
+              </h1>
+              <p className="mt-1 text-xs text-slate-400">{APP_SUBTITLE}</p>
+            </div>
+            <p className="text-xs text-slate-500 mt-4">{COMPANY_ATTRIBUTION}</p>
+          </div>
+        ) : !authUser ? (
+          <AuthFlowScreens
+            screen={authScreen}
+            pendingUser={null}
+            onNavigate={setAuthScreen}
+            onAuthenticated={(user) => {
+              setAuthUser(user);
+              if (user.isAnonymous || user.emailVerified) {
+                setScreen("chat");
+              } else {
+                setAuthScreen("verify_email");
+              }
+            }}
+            onLogout={handleLogout}
+          />
+        ) : !authUser.isAnonymous && !authUser.emailVerified ? (
+          <AuthFlowScreens
+            screen="verify_email"
+            pendingUser={authUser}
+            onNavigate={setAuthScreen}
+            onAuthenticated={(user) => {
+              setAuthUser(user);
+              if (user.emailVerified) {
+                setScreen("chat");
+              }
+            }}
+            onLogout={handleLogout}
+          />
+        ) : screen === "upgrade" ? (
+          <AuthFlowScreens
+            screen="upgrade"
+            pendingUser={authUser}
+            onNavigate={setAuthScreen}
+            onCancelUpgrade={() => setScreen("profile")}
+            onAuthenticated={(upgradedUser) => {
+              setAuthUser(upgradedUser);
+              if (upgradedUser.emailVerified) {
+                setScreen("chat");
+              } else {
+                setAuthScreen("verify_email");
+              }
+            }}
+            onLogout={handleLogout}
+          />
+        ) : (
+          <>
+            {screen === "chat" && (
+              <ChatWorkspace
+                messages={activeMessages}
+                settings={settings}
+                activeProviderInfo={activeProviderInfo}
+                isGenerating={isGenerating}
+                isSpeaking={isSpeaking}
+                onOpenMenu={() => setDrawerOpen(true)}
+                onOpenAiProvider={() => {
+                  setSettingsInitialSection("ai_provider");
+                  setScreen("settings");
+                }}
+                onNewChat={handleNewChat}
+                onSendMessage={(text) => handleSendMessage(text)}
+                onStopGeneration={handleStopGeneration}
+                onRegenerateMessage={handleRegenerateMessage}
+                onRetryFailedMessage={handleRetryFailedMessage}
+                onEnterVoiceMode={handleEnterVoiceMode}
+                onSpeakMessage={handleSpeak}
+                onStopSpeaking={handleStopSpeaking}
+              />
+            )}
+
+            {screen === "voice" && (
+              <VoiceOnlyScreen
+                mode={voiceModeState}
+                useRingEmblem={settings.useRingEmblem}
+                liveCaption={voiceCaption}
+                voiceError={voiceError}
+                onToggleMic={handleToggleVoiceMic}
+                onEndSession={handleEndVoiceSession}
+              />
+            )}
+
+            {screen === "settings" && (
+              <SettingsView
+                key={settingsInitialSection}
+                user={authUser}
+                settings={settings}
+                providers={providers}
+                initialSection={settingsInitialSection}
+                threadCount={threads.length}
+                isSpeaking={isSpeaking}
+                onBackToChat={() => {
+                  setSettingsInitialSection("main");
+                  setScreen("chat");
+                }}
+                onOpenProfile={() => setScreen("profile")}
+                onStartUpgrade={() => setScreen("upgrade")}
+                onOpenAbout={() => setScreen("about")}
+                onUpdateSettings={handleUpdateSettings}
+                onSelectProvider={handleSelectProvider}
+                onConfigureProvider={handleConfigureProvider}
+                onTestProvider={handleTestProvider}
+                onRemoveProviderKey={handleRemoveProviderKey}
+                onPreviewVoice={(profile) =>
+                  speakText(
+                    `Hello ${settings.userName || authUser.displayName || "there"}, this is JARVIS, your personal AI assistant.`,
+                    profile,
+                    () => setIsSpeaking(true),
+                    () => setIsSpeaking(false)
+                  )
+                }
+                onStopSpeaking={handleStopSpeaking}
+                onClearAllHistory={handleClearAllHistory}
+                onLogout={handleLogout}
+              />
+            )}
+
+            {screen === "profile" && (
+              <AccountProfileScreen
+                user={authUser}
+                displayName={settings.userName || authUser.displayName}
+                onUpdateDisplayName={handleUpdateDisplayName}
+                onStartUpgrade={() => setScreen("upgrade")}
+                onLogout={handleLogout}
+                onBack={() => setScreen("chat")}
+              />
+            )}
+
+            {screen === "about" && (
+              <AboutScreen
+                useRingEmblem={settings.useRingEmblem}
+                onBack={() => setScreen("chat")}
+              />
+            )}
+
+            <MobileDrawer
+              open={drawerOpen}
+              onClose={() => setDrawerOpen(false)}
+              user={authUser}
+              displayName={settings.userName || authUser.displayName}
+              threads={threads}
+              activeThreadId={activeThreadId}
+              onSelectThread={(id) => {
+                setActiveThreadId(id);
+                setScreen("chat");
+              }}
+              onDeleteThread={handleDeleteThread}
+              onNewChat={handleNewChat}
+              onOpenProfile={() => setScreen("profile")}
+              onStartUpgrade={() => setScreen("upgrade")}
+              onOpenSettings={() => {
+                setSettingsInitialSection("main");
+                setScreen("settings");
+              }}
+              onOpenAbout={() => setScreen("about")}
+              onLogout={handleLogout}
+            />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

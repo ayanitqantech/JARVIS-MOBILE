@@ -1,0 +1,987 @@
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  History,
+  Info,
+  KeyRound,
+  Loader2,
+  LogOut,
+  Palette,
+  Play,
+  Shield,
+  Sliders,
+  Square,
+  Trash2,
+  UserCircle2,
+  UserPlus,
+  Volume2,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useState } from "react";
+import {
+  APP_NAME,
+  COMPANY_ATTRIBUTION,
+  VOICE_PROFILES,
+} from "../constants/jarvisDefaults";
+import type {
+  AssistantLanguage,
+  AssistantSettings,
+  AuthenticatedUser,
+  ProviderId,
+  PublicProviderView,
+  SettingsSection,
+  VoiceProfile,
+} from "../types/jarvis";
+
+interface SettingsViewProps {
+  user: AuthenticatedUser;
+  settings: AssistantSettings;
+  providers: PublicProviderView[];
+  initialSection?: SettingsSection;
+  threadCount: number;
+  isSpeaking: boolean;
+  onBackToChat: () => void;
+  onOpenProfile: () => void;
+  onStartUpgrade: () => void;
+  onOpenAbout: () => void;
+  onUpdateSettings: (patch: Partial<AssistantSettings>) => void;
+  onSelectProvider: (providerId: ProviderId) => Promise<void>;
+  onConfigureProvider: (params: {
+    providerId: ProviderId;
+    apiKey?: string;
+    customEndpoint?: string;
+    setActive?: boolean;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onTestProvider: (
+    providerId: ProviderId
+  ) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
+  onRemoveProviderKey: (providerId: ProviderId) => Promise<void>;
+  onPreviewVoice: (profile: VoiceProfile) => void;
+  onStopSpeaking: () => void;
+  onClearAllHistory: () => Promise<void>;
+  onLogout: () => Promise<void>;
+}
+
+export function SettingsView({
+  user,
+  settings,
+  providers,
+  initialSection = "main",
+  threadCount,
+  isSpeaking,
+  onBackToChat,
+  onOpenProfile,
+  onStartUpgrade,
+  onOpenAbout,
+  onUpdateSettings,
+  onSelectProvider,
+  onConfigureProvider,
+  onTestProvider,
+  onRemoveProviderKey,
+  onPreviewVoice,
+  onStopSpeaking,
+  onClearAllHistory,
+  onLogout,
+}: SettingsViewProps) {
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [draftPersonalization, setDraftPersonalization] = useState(
+    settings.personalization
+  );
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [clearingHistory, setClearingHistory] = useState(false);
+
+  // Provider configuration modal state
+  const [editingProvider, setEditingProvider] =
+    useState<PublicProviderView | null>(null);
+  const [draftApiKey, setDraftApiKey] = useState("");
+  const [draftEndpoint, setDraftEndpoint] = useState("");
+  const [providerBusyId, setProviderBusyId] = useState<ProviderId | null>(null);
+  const [providerFeedback, setProviderFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [modalFeedback, setModalFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [modalSaving, setModalSaving] = useState(false);
+
+  const activeProviderView = providers.find(
+    (p) => p.providerId === settings.activeProvider
+  );
+
+  const sectionTitle: Record<SettingsSection, string> = {
+    main: "Settings",
+    ai_provider: "AI Provider",
+    personalization: "Personalization",
+    voice: "Voice Settings",
+    appearance: "Appearance",
+    history: "Chat History",
+    privacy: "Privacy",
+  };
+
+  const handleBack = () => {
+    if (section !== "main") {
+      setSection("main");
+      setProviderFeedback(null);
+    } else {
+      onBackToChat();
+    }
+  };
+
+  const openConfigureModal = (provider: PublicProviderView) => {
+    setEditingProvider(provider);
+    setDraftApiKey("");
+    setDraftEndpoint(provider.customEndpoint);
+    setModalFeedback(null);
+  };
+
+  const handleSaveProviderConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProvider || modalSaving) return;
+
+    setModalSaving(true);
+    setModalFeedback(null);
+
+    try {
+      const result = await onConfigureProvider({
+        providerId: editingProvider.providerId,
+        apiKey: draftApiKey.trim() || undefined,
+        customEndpoint: draftEndpoint.trim(),
+      });
+      setModalFeedback({ ok: true, text: result.message });
+      setDraftApiKey("");
+      window.setTimeout(() => {
+        setEditingProvider(null);
+        setModalFeedback(null);
+      }, 900);
+    } catch (err) {
+      setModalFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to validate configuration.",
+      });
+    } finally {
+      setModalSaving(false);
+    }
+  };
+
+  const handleTest = async (providerId: ProviderId) => {
+    setProviderBusyId(providerId);
+    setProviderFeedback(null);
+    try {
+      const res = await onTestProvider(providerId);
+      setProviderFeedback({
+        ok: res.ok,
+        text: res.ok
+          ? `${res.message} (${res.latencyMs} ms)`
+          : res.message,
+      });
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const handleSwitchProvider = async (providerId: ProviderId) => {
+    setProviderBusyId(providerId);
+    setProviderFeedback(null);
+    try {
+      await onSelectProvider(providerId);
+      const name =
+        providers.find((p) => p.providerId === providerId)?.name || providerId;
+      setProviderFeedback({
+        ok: true,
+        text: `Active provider switched to ${name}.`,
+      });
+    } catch (err) {
+      setProviderFeedback({
+        ok: false,
+        text:
+          err instanceof Error ? err.message : "Unable to switch provider.",
+      });
+    } finally {
+      setProviderBusyId(null);
+    }
+  };
+
+  const mainRows: Array<{
+    id: SettingsSection | "profile" | "about";
+    label: string;
+    subtitle: string;
+    icon: typeof KeyRound;
+  }> = [
+    {
+      id: "profile",
+      label: "Account Profile",
+      subtitle: user.isAnonymous
+        ? "Guest Mode · Save account or log out"
+        : `${settings.userName || user.displayName} · ${user.email}`,
+      icon: UserCircle2,
+    },
+    {
+      id: "ai_provider",
+      label: "AI Provider",
+      subtitle: activeProviderView
+        ? activeProviderView.name
+        : "Select AI provider & credentials",
+      icon: KeyRound,
+    },
+    {
+      id: "personalization",
+      label: "Personalization",
+      subtitle: `${settings.userName || "User"} · ${
+        settings.language === "bn"
+          ? "Bangla"
+          : settings.language === "en"
+            ? "English"
+            : "Bilingual"
+      }`,
+      icon: Sliders,
+    },
+    {
+      id: "voice",
+      label: "Voice Settings",
+      subtitle:
+        VOICE_PROFILES.find((v) => v.id === settings.voiceId)?.name || "Liam",
+      icon: Volume2,
+    },
+    {
+      id: "appearance",
+      label: "Appearance",
+      subtitle:
+        settings.appearanceTheme === "obsidian"
+          ? "Deep Obsidian"
+          : "Midnight Sapphire",
+      icon: Palette,
+    },
+    {
+      id: "history",
+      label: "Chat History",
+      subtitle: `${threadCount} saved conversations`,
+      icon: History,
+    },
+    {
+      id: "privacy",
+      label: "Privacy",
+      subtitle: "Account isolation & credential security",
+      icon: Shield,
+    },
+    {
+      id: "about",
+      label: `About ${APP_NAME}`,
+      subtitle: COMPANY_ATTRIBUTION,
+      icon: Info,
+    },
+  ];
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#030914]">
+      {/* Mobile Settings Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2">
+        <button
+          type="button"
+          onClick={handleBack}
+          aria-label="Go back"
+          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
+        >
+          <ArrowLeft className="h-5 w-5" />
+        </button>
+
+        <h1 className="font-display text-base font-semibold text-white truncate">
+          {sectionTitle[section]}
+        </h1>
+
+        <div className="w-11" aria-hidden="true" />
+      </header>
+
+      {/* Scrollable Settings Content */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+        {section === "main" && (
+          <div className="space-y-4">
+            {user.isAnonymous && (
+              <div className="rounded-2xl border border-sky-400/30 bg-sky-500/10 p-4 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-white">
+                    Guest Session Active
+                  </p>
+                  <p className="text-xs text-slate-300">
+                    Sign up to link this session and keep your chats.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onStartUpgrade}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>Sign Up</span>
+                </button>
+              </div>
+            )}
+
+            <div className="divide-y divide-white/8 rounded-2xl border border-white/10 bg-[#081326]">
+              {mainRows.map((row) => {
+                const Icon = row.icon;
+                return (
+                  <button
+                    key={row.id}
+                    type="button"
+                    onClick={() => {
+                      if (row.id === "about") {
+                        onOpenAbout();
+                      } else if (row.id === "profile") {
+                        onOpenProfile();
+                      } else {
+                        setSection(row.id);
+                      }
+                    }}
+                    className="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-300">
+                        <Icon className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-white truncate">
+                          {row.label}
+                        </p>
+                        <p className="text-xs text-slate-400 truncate">
+                          {row.subtitle}
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-400/25 bg-rose-500/10 px-4 text-sm font-medium text-rose-200 hover:bg-rose-500/20 transition-colors"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>Log Out</span>
+            </button>
+          </div>
+        )}
+
+        {section === "ai_provider" && (
+          <div className="space-y-4">
+            <div className="px-1">
+              <h2 className="font-display text-base font-semibold text-white">
+                AI Providers
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Select your active AI provider, test connectivity, or manage API credentials. Switching providers preserves your chat history and personalization.
+              </p>
+            </div>
+
+            {providerFeedback && (
+              <div
+                className={`flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
+                  providerFeedback.ok
+                    ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
+                    : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+                }`}
+              >
+                {providerFeedback.ok ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+                ) : (
+                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                )}
+                <span>{providerFeedback.text}</span>
+              </div>
+            )}
+
+            <div className="space-y-3">
+              {providers.map((provider) => {
+                const isActive =
+                  settings.activeProvider === provider.providerId;
+                const isBusy = providerBusyId === provider.providerId;
+
+                return (
+                  <div
+                    key={provider.providerId}
+                    className={`rounded-2xl border p-4 space-y-3 transition-colors ${
+                      isActive
+                        ? "border-sky-400/50 bg-[#0B1B36]"
+                        : "border-white/10 bg-[#081326]"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="font-display text-base font-semibold text-white">
+                            {provider.name}
+                          </h3>
+                          {isActive && (
+                            <span className="text-xs font-medium text-sky-300">
+                              · Active
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          Status:{" "}
+                          <span
+                            className={
+                              provider.connectionStatus === "connected"
+                                ? "text-emerald-300"
+                                : provider.connectionStatus === "configured"
+                                  ? "text-sky-300"
+                                  : provider.connectionStatus === "error"
+                                    ? "text-rose-300"
+                                    : "text-amber-300"
+                            }
+                          >
+                            {provider.connectionStatus === "connected"
+                              ? "Connected"
+                              : provider.connectionStatus === "configured"
+                                ? "Configured"
+                                : provider.connectionStatus === "error"
+                                  ? "Error"
+                                  : "Missing API Key"}
+                          </span>
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isActive || isBusy}
+                        onClick={() =>
+                          handleSwitchProvider(provider.providerId)
+                        }
+                        className={`min-h-[38px] shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          isActive
+                            ? "bg-sky-500/20 text-sky-200 border border-sky-400/30"
+                            : "bg-sky-500 text-slate-950 hover:bg-sky-400"
+                        }`}
+                      >
+                        {isActive ? "Active" : "Set Active"}
+                      </button>
+                    </div>
+
+                    {/* API Key Status (Masked) */}
+                    <div className="flex items-center justify-between rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
+                      <span className="text-slate-400">API Key</span>
+                      <span className="font-mono text-slate-200">
+                        {provider.hasApiKey
+                          ? `${provider.maskedKey}${
+                              provider.keySource === "environment"
+                                ? " (Default)"
+                                : ""
+                            }`
+                          : "Not set"}
+                      </span>
+                    </div>
+
+                    {/* Configure & Test Connection Actions */}
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => openConfigureModal(provider)}
+                        className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-white/10 transition-colors"
+                      >
+                        Configure
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleTest(provider.providerId)}
+                        className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 transition-colors"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : null}
+                        <span>Test Connection</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {section === "personalization" && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-4">
+              <div>
+                <label
+                  htmlFor="mobile-name-input"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Your Name
+                </label>
+                <input
+                  id="mobile-name-input"
+                  type="text"
+                  value={settings.userName}
+                  onChange={(e) =>
+                    onUpdateSettings({ userName: e.target.value })
+                  }
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-sm text-white focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mobile-lang-select"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Preferred Language
+                </label>
+                <select
+                  id="mobile-lang-select"
+                  value={settings.language}
+                  onChange={(e) =>
+                    onUpdateSettings({
+                      language: e.target.value as AssistantLanguage,
+                    })
+                  }
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-sm text-white focus:border-sky-400 focus:outline-none"
+                >
+                  <option value="bilingual">
+                    Bilingual (English &amp; বাংলা)
+                  </option>
+                  <option value="en">English</option>
+                  <option value="bn">Bangla (বাংলা)</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mobile-instructions-area"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Custom Instructions &amp; Response Style
+                </label>
+                <textarea
+                  id="mobile-instructions-area"
+                  rows={4}
+                  value={draftPersonalization}
+                  onChange={(e) => setDraftPersonalization(e.target.value)}
+                  className="w-full rounded-xl border border-white/15 bg-[#040B18] p-3 text-sm text-white focus:border-sky-400 focus:outline-none"
+                />
+                <div className="mt-3 flex items-center justify-end gap-3">
+                  {savedNotice && (
+                    <span className="inline-flex items-center gap-1 text-xs text-emerald-300">
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Saved</span>
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdateSettings({
+                        personalization: draftPersonalization,
+                      });
+                      setSavedNotice(true);
+                      window.setTimeout(() => setSavedNotice(false), 1600);
+                    }}
+                    className="min-h-[44px] rounded-xl bg-sky-500 px-5 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-400 transition-colors"
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {section === "voice" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#081326] p-4">
+              <div>
+                <p className="text-sm font-medium text-white">
+                  Auto-Read Chat Replies
+                </p>
+                <p className="text-xs text-slate-400">
+                  Speak responses aloud in normal chat mode
+                </p>
+              </div>
+              <SwitchButton
+                checked={settings.autoSpeakInChat}
+                label="Toggle auto read replies"
+                onClick={() =>
+                  onUpdateSettings({
+                    autoSpeakInChat: !settings.autoSpeakInChat,
+                  })
+                }
+              />
+            </div>
+
+            <div className="space-y-2.5">
+              {VOICE_PROFILES.map((profile) => {
+                const selected = settings.voiceId === profile.id;
+                return (
+                  <div
+                    key={profile.id}
+                    className={`flex items-center justify-between rounded-2xl border p-3.5 transition-colors ${
+                      selected
+                        ? "border-sky-400 bg-sky-500/15"
+                        : "border-white/10 bg-[#081326]"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSettings({ voiceId: profile.id })}
+                      className="flex-1 text-left"
+                    >
+                      <p className="text-sm font-semibold text-white">
+                        {profile.name}
+                      </p>
+                      <p className="text-xs text-slate-400">{profile.tone}</p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isSpeaking ? onStopSpeaking() : onPreviewVoice(profile)
+                      }
+                      aria-label={`Preview ${profile.name}`}
+                      className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-white/8 text-sky-300 hover:bg-sky-500/20"
+                    >
+                      {isSpeaking && selected ? (
+                        <Square className="h-4 w-4" />
+                      ) : (
+                        <Play className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {section === "appearance" && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
+              <p className="text-sm font-medium text-white">Surface Theme</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ appearanceTheme: "midnight" })
+                  }
+                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                    settings.appearanceTheme === "midnight"
+                      ? "border-sky-400 bg-sky-500/20 text-white"
+                      : "border-white/10 bg-[#040B18] text-slate-300"
+                  }`}
+                >
+                  Midnight Sapphire
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateSettings({ appearanceTheme: "obsidian" })
+                  }
+                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                    settings.appearanceTheme === "obsidian"
+                      ? "border-sky-400 bg-sky-500/20 text-white"
+                      : "border-white/10 bg-[#040B18] text-slate-300"
+                  }`}
+                >
+                  Deep Obsidian
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#081326] p-4">
+              <div>
+                <p className="text-sm font-medium text-white">
+                  Classic Ring Emblem
+                </p>
+                <p className="text-xs text-slate-400">
+                  Use the concentric blue ring artwork as orb visual
+                </p>
+              </div>
+              <SwitchButton
+                checked={settings.useRingEmblem}
+                label="Toggle ring emblem"
+                onClick={() =>
+                  onUpdateSettings({ useRingEmblem: !settings.useRingEmblem })
+                }
+              />
+            </div>
+          </div>
+        )}
+
+        {section === "history" && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#081326] p-4">
+              <div>
+                <p className="text-sm font-medium text-white">
+                  Save Chat History
+                </p>
+                <p className="text-xs text-slate-400">
+                  Sync conversations privately to your verified account
+                </p>
+              </div>
+              <SwitchButton
+                checked={settings.saveChatHistory}
+                label="Toggle save chat history"
+                onClick={() =>
+                  onUpdateSettings({
+                    saveChatHistory: !settings.saveChatHistory,
+                  })
+                }
+              />
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-300">
+                  Context Window Length
+                </span>
+                <span className="font-mono text-sky-300">
+                  {settings.maxMemoryFragments} messages
+                </span>
+              </div>
+              <input
+                type="range"
+                min={2}
+                max={24}
+                value={settings.maxMemoryFragments}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    maxMemoryFragments: Number(e.target.value),
+                  })
+                }
+                className="w-full accent-sky-400"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setConfirmClearOpen(true)}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-200 hover:bg-rose-500/20 transition-colors"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span>Clear All Chat History</span>
+            </button>
+          </div>
+        )}
+
+        {section === "privacy" && (
+          <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3 text-xs text-slate-300 leading-relaxed">
+            <p className="text-sm font-medium text-white">
+              Account Isolation &amp; Credential Protection
+            </p>
+            <p>
+              Your profile, personalization preferences, and chat history are strictly isolated to your authenticated UID—whether in a verified account or an anonymous guest session—and can never be accessed by another user.
+            </p>
+            <p>
+              Provider API keys are never stored in browser storage, never saved to user profile documents, and are handled strictly on the server with masked display only.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Configure Provider Modal */}
+      {editingProvider && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm p-4"
+        >
+          <form
+            onSubmit={handleSaveProviderConfig}
+            className="w-full max-w-[400px] rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-white">
+                  Configure {editingProvider.name}
+                </h2>
+                <p className="text-xs text-slate-400">
+                  {editingProvider.hasApiKey
+                    ? `Current key: ${editingProvider.maskedKey}`
+                    : "No API key configured"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProvider(null)}
+                aria-label="Close modal"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {modalFeedback && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-xs ${
+                  modalFeedback.ok
+                    ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
+                    : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+                }`}
+              >
+                {modalFeedback.text}
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="modal-api-key"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                {editingProvider.hasApiKey
+                  ? "Replace API Key (validated before saving)"
+                  : "Add API Key"}
+              </label>
+              <input
+                id="modal-api-key"
+                type="password"
+                autoComplete="off"
+                value={draftApiKey}
+                onChange={(e) => setDraftApiKey(e.target.value)}
+                placeholder={
+                  editingProvider.providerId === "groq"
+                    ? "gsk_..."
+                    : editingProvider.providerId === "openai"
+                      ? "sk-..."
+                      : "AIza..."
+                }
+                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+
+            {editingProvider.providerId !== "gemini" && (
+              <div>
+                <label
+                  htmlFor="modal-endpoint"
+                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                >
+                  Optional Custom HTTPS Endpoint
+                </label>
+                <input
+                  id="modal-endpoint"
+                  type="url"
+                  value={draftEndpoint}
+                  onChange={(e) => setDraftEndpoint(e.target.value)}
+                  placeholder="Leave blank for official endpoint"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={modalSaving}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+              >
+                {modalSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                <span>
+                  {modalSaving ? "Validating..." : "Save Configuration"}
+                </span>
+              </button>
+
+              {editingProvider.hasApiKey && (
+                <button
+                  type="button"
+                  disabled={modalSaving}
+                  onClick={async () => {
+                    await onRemoveProviderKey(editingProvider.providerId);
+                    setEditingProvider(null);
+                  }}
+                  className="min-h-[44px] w-full rounded-xl border border-rose-400/30 bg-rose-500/10 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
+                >
+                  Remove Saved API Key
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Clear Chat History Confirmation Dialog */}
+      {confirmClearOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-[400px] rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4">
+            <h2 className="font-display text-lg font-semibold text-white">
+              Clear All Chat History?
+            </h2>
+            <p className="text-sm text-slate-300">
+              This permanently removes all saved conversations from your account. This cannot be undone.
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                disabled={clearingHistory}
+                onClick={() => setConfirmClearOpen(false)}
+                className="min-h-[44px] flex-1 rounded-xl border border-white/15 bg-white/5 text-sm font-medium text-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingHistory}
+                onClick={async () => {
+                  setClearingHistory(true);
+                  try {
+                    await onClearAllHistory();
+                    setConfirmClearOpen(false);
+                  } finally {
+                    setClearingHistory(false);
+                  }
+                }}
+                className="min-h-[44px] flex-1 rounded-xl bg-rose-500 text-sm font-semibold text-white disabled:opacity-60"
+              >
+                {clearingHistory ? "Clearing..." : "Clear"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SwitchButton({
+  checked,
+  label,
+  onClick,
+}: {
+  checked: boolean;
+  label: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onClick}
+      className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+        checked
+          ? "border-sky-400/40 bg-sky-500"
+          : "border-white/15 bg-[#040B18]"
+      }`}
+    >
+      <span
+        className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
+          checked ? "translate-x-7" : "translate-x-1"
+        }`}
+      />
+    </button>
+  );
+}
