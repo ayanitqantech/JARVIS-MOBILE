@@ -25,6 +25,18 @@ export function getApiBaseUrl(): string {
   return normalizeBaseUrl(import.meta.env.VITE_API_BASE_URL);
 }
 
+export function getSafeApiOriginLabel(): string {
+  const baseUrl = getApiBaseUrl();
+  if (!baseUrl) {
+    return typeof window !== "undefined" ? window.location.origin : "same-origin";
+  }
+  try {
+    return new URL(baseUrl).origin;
+  } catch {
+    return baseUrl;
+  }
+}
+
 export function resolveApiUrl(apiPath: string): string {
   const normalizedPath = apiPath.startsWith("/") ? apiPath : `/${apiPath}`;
   const baseUrl = getApiBaseUrl();

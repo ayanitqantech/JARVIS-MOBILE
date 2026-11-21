@@ -27,6 +27,7 @@ import {
   deleteProviderKey,
   fetchProvidersState,
   requestChatCompletion,
+  sanitizeDiagnosticMessage,
   selectActiveProvider,
   testProvider,
 } from "./services/chatRepository";
@@ -86,6 +87,9 @@ export default function App() {
     Record<string, ChatMessage[]>
   >({});
   const [providers, setProviders] = useState<PublicProviderView[]>([]);
+  const [providersLoading, setProvidersLoading] = useState(false);
+  const [providersError, setProvidersError] = useState<string | null>(null);
+  const [providersLoaded, setProvidersLoaded] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -96,6 +100,8 @@ export default function App() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const providerAbortRef = useRef<AbortController | null>(null);
+  const providerFetchSeqRef = useRef(0);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const settingsCloseModalRef = useRef<(() => boolean) | null>(null);
   const authUserRef = useRef<AuthenticatedUser | null>(null);
@@ -203,15 +209,67 @@ export default function App() {
   const syncedUid =
     activeUid && tokenReadyUid === activeUid ? activeUid : null;
 
+  const isAiProviderScreen =
+    screen === "settings" && settingsSection === "ai_provider";
+  const isAiProviderScreenRef = useRef(isAiProviderScreen);
+  isAiProviderScreenRef.current = isAiProviderScreen;
+
+  const refreshProviders = useCallback(async () => {
+    if (!syncedUid) return;
+
+    providerAbortRef.current?.abort();
+    const controller = new AbortController();
+    providerAbortRef.current = controller;
+    const seq = ++providerFetchSeqRef.current;
+
+    setProvidersLoading(true);
+    setProvidersError(null);
+
+    try {
+      const payload = await fetchProvidersState(controller.signal);
+      if (seq !== providerFetchSeqRef.current || controller.signal.aborted) {
+        return;
+      }
+      setProviders(payload.providers);
+      setProvidersLoaded(true);
+      setProvidersError(null);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      if (seq !== providerFetchSeqRef.current) {
+        return;
+      }
+      const message =
+        err instanceof Error
+          ? sanitizeDiagnosticMessage(err.message)
+          : "Unable to load AI providers.";
+      setProvidersError(message);
+    } finally {
+      if (seq === providerFetchSeqRef.current) {
+        setProvidersLoading(false);
+        if (providerAbortRef.current === controller) {
+          providerAbortRef.current = null;
+        }
+      }
+    }
+  }, [syncedUid]);
+
   // Hydrate per-user Firestore profile, thread list, and provider vault once token claims are fresh
   useEffect(() => {
     const currentAuthUser = authUserRef.current;
     if (!syncedUid || !currentAuthUser) {
       if (!activeUid) {
+        providerAbortRef.current?.abort();
+        providerAbortRef.current = null;
+        providerFetchSeqRef.current += 1;
         setThreads([]);
         setPersistedMessages([]);
         setEphemeralByThread({});
         setProviders([]);
+        setProvidersLoading(false);
+        setProvidersError(null);
+        setProvidersLoaded(false);
         setSettings(DEFAULT_SETTINGS);
       }
       return;
@@ -234,15 +292,9 @@ export default function App() {
         console.error("Failed to load user profile:", err);
       });
 
-    fetchProvidersState()
-      .then((payload) => {
-        if (!cancelled) {
-          setProviders(payload.providers);
-        }
-      })
-      .catch(() => {
-        // Provider state will be refreshed when opening AI Provider or sending a message
-      });
+    if (!isAiProviderScreenRef.current) {
+      void refreshProviders();
+    }
 
     const unsubThreads = subscribeToUserThreads(syncedUid, (nextThreads) => {
       setThreads(nextThreads);
@@ -256,9 +308,23 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      providerAbortRef.current?.abort();
       unsubThreads();
     };
-  }, [syncedUid, activeUid, authUser?.isAnonymous, authUser?.email]);
+  }, [
+    syncedUid,
+    activeUid,
+    authUser?.isAnonymous,
+    authUser?.email,
+    refreshProviders,
+  ]);
+
+  // Refresh provider state whenever the user enters or reopens Settings -> AI Provider
+  useEffect(() => {
+    if (syncedUid && isAiProviderScreen) {
+      void refreshProviders();
+    }
+  }, [syncedUid, isAiProviderScreen, refreshProviders]);
 
   const isActiveThreadPersisted = useMemo(
     () => threads.some((t) => t.id === activeThreadId),
@@ -620,6 +686,8 @@ export default function App() {
     async (providerId: ProviderId) => {
       const data = await selectActiveProvider(providerId);
       setProviders(data.providers);
+      setProvidersLoaded(true);
+      setProvidersError(null);
       handleUpdateSettings({ activeProvider: data.activeProvider });
     },
     [handleUpdateSettings]
@@ -634,6 +702,8 @@ export default function App() {
     }) => {
       const result = await configureProvider(params);
       setProviders(result.providers);
+      setProvidersLoaded(true);
+      setProvidersError(null);
       handleUpdateSettings({ activeProvider: result.activeProvider });
       return { ok: result.ok, message: result.message };
     },
@@ -643,6 +713,8 @@ export default function App() {
   const handleTestProvider = useCallback(async (providerId: ProviderId) => {
     const result = await testProvider(providerId);
     setProviders(result.providers);
+    setProvidersLoaded(true);
+    setProvidersError(null);
     return {
       ok: result.ok,
       latencyMs: result.latencyMs,
@@ -653,6 +725,8 @@ export default function App() {
   const handleRemoveProviderKey = useCallback(async (providerId: ProviderId) => {
     const data = await deleteProviderKey(providerId);
     setProviders(data.providers);
+    setProvidersLoaded(true);
+    setProvidersError(null);
   }, []);
 
   const handleUpdateDisplayName = useCallback(
@@ -793,6 +867,9 @@ export default function App() {
                 user={authUser}
                 settings={settings}
                 providers={providers}
+                providersLoading={providersLoading}
+                providersError={providersError}
+                providersLoaded={providersLoaded}
                 section={settingsSection}
                 threadCount={threads.length}
                 isSpeaking={isSpeaking}
@@ -805,6 +882,7 @@ export default function App() {
                 onStartUpgrade={() => navigateTo("upgrade")}
                 onOpenAbout={() => navigateTo("about")}
                 onUpdateSettings={handleUpdateSettings}
+                onRetryProviders={refreshProviders}
                 onSelectProvider={handleSelectProvider}
                 onConfigureProvider={handleConfigureProvider}
                 onTestProvider={handleTestProvider}

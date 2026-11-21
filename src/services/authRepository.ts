@@ -193,9 +193,9 @@ export async function logoutUser(): Promise<void> {
   await signOut(auth);
 }
 
-export async function getFreshIdToken(): Promise<string> {
+export async function getFreshIdToken(forceRefresh = false): Promise<string> {
   if (!auth.currentUser) {
     throw new Error("Please log in or continue as guest to use JARVIS.");
   }
-  return await auth.currentUser.getIdToken();
+  return await auth.currentUser.getIdToken(forceRefresh);
 }

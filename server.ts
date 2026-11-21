@@ -4,7 +4,10 @@ import type { NextFunction, Request, Response } from "express";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { verifyBearerIdToken } from "./server/auth/verifyFirebaseToken.ts";
+import {
+  AuthVerificationError,
+  verifyBearerIdToken,
+} from "./server/auth/verifyFirebaseToken.ts";
 import {
   getActiveProviderIdForUser,
   getProviderConfigurationForUser,
@@ -35,6 +38,13 @@ interface AuthenticatedRequest extends Request {
   authUid?: string;
 }
 
+function sanitizeServerLogText(raw: string): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-[0-9A-Za-z\-_]{12,})\b/g, "[REDACTED_KEY]")
+    .slice(0, 240);
+}
+
 async function requireVerifiedUser(
   req: AuthenticatedRequest,
   res: Response,
@@ -45,12 +55,18 @@ async function requireVerifiedUser(
     req.authUid = decoded.uid;
     next();
   } catch (err) {
+    const code =
+      err instanceof AuthVerificationError ? err.code : "UNAUTHORIZED";
+    const message =
+      err instanceof Error
+        ? err.message
+        : "Authentication required to access JARVIS.";
+    console.warn(
+      `[API Auth] 401 ${req.method} ${req.path} code=${code} reason="${sanitizeServerLogText(message)}"`
+    );
     res.status(401).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Authentication required to access JARVIS.",
-      code: "UNAUTHORIZED",
+      error: message,
+      code,
     });
   }
 }
@@ -74,6 +90,9 @@ function buildAllowedOrigins(): Set<string> {
   const origins = new Set<string>([
     "https://localhost",
     "http://localhost",
+    "https://localhost:3000",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
     "capacitor://localhost",
   ]);
   const appUrl = (process.env.APP_URL || "").trim();
@@ -100,23 +119,46 @@ function buildAllowedOrigins(): Set<string> {
 
 const ALLOWED_CORS_ORIGINS = buildAllowedOrigins();
 
+function isOriginAllowed(origin: string, req: Request): boolean {
+  if (ALLOWED_CORS_ORIGINS.has(origin)) {
+    return true;
+  }
+  const forwardedHost = req.get("x-forwarded-host") || req.get("host");
+  if (forwardedHost) {
+    const proto = (req.get("x-forwarded-proto") || req.protocol || "https")
+      .split(",")[0]
+      .trim();
+    if (origin === `${proto}://${forwardedHost}`) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
 
   app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
-    if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
-      res.setHeader("Access-Control-Allow-Origin", origin);
-      res.setHeader("Vary", "Origin");
-      res.setHeader(
-        "Access-Control-Allow-Methods",
-        "GET, POST, DELETE, OPTIONS"
-      );
-      res.setHeader(
-        "Access-Control-Allow-Headers",
-        "Authorization, Content-Type"
-      );
+    if (origin) {
+      if (isOriginAllowed(origin, req)) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Vary", "Origin");
+        res.setHeader(
+          "Access-Control-Allow-Methods",
+          "GET, POST, DELETE, OPTIONS"
+        );
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Authorization, Content-Type"
+        );
+        res.setHeader("Access-Control-Max-Age", "86400");
+      } else {
+        console.warn(
+          `[API CORS] Blocked origin="${sanitizeServerLogText(origin)}" method=${req.method} path=${req.path}`
+        );
+      }
     }
 
     if (req.method === "OPTIONS") {
@@ -140,7 +182,18 @@ async function startServer() {
     "/api/providers",
     requireVerifiedUser,
     (req: AuthenticatedRequest, res: Response) => {
-      res.json(listPublicProvidersForUser(req.authUid!));
+      try {
+        res.json(listPublicProvidersForUser(req.authUid!));
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Failed to load provider state.";
+        console.error(
+          `[API Providers] 500 GET /api/providers reason="${sanitizeServerLogText(message)}"`
+        );
+        res.status(500).json({ error: "Failed to load AI providers." });
+      }
     }
   );
 

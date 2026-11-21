@@ -23,22 +23,58 @@ function getFirebaseAdminAuth() {
   return getAuth(app);
 }
 
+export class AuthVerificationError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = "AuthVerificationError";
+    this.code = code;
+  }
+}
+
 export async function verifyBearerIdToken(
   authorizationHeader: string | undefined
 ): Promise<DecodedIdToken> {
   if (!authorizationHeader || !authorizationHeader.startsWith("Bearer ")) {
-    throw new Error("Missing or invalid Authorization Bearer token.");
+    throw new AuthVerificationError(
+      "Missing or invalid Authorization Bearer token.",
+      "MISSING_BEARER_TOKEN"
+    );
   }
   const token = authorizationHeader.slice("Bearer ".length).trim();
   if (!token) {
-    throw new Error("Empty Firebase ID token.");
+    throw new AuthVerificationError(
+      "Empty Firebase ID token.",
+      "EMPTY_ID_TOKEN"
+    );
   }
 
-  const adminAuth = getFirebaseAdminAuth();
-  const decoded = await adminAuth.verifyIdToken(token);
-  const isAnonymous = decoded.firebase?.sign_in_provider === "anonymous";
-  if (!isAnonymous && !decoded.email_verified) {
-    throw new Error("Email verification is required before accessing JARVIS.");
+  try {
+    const adminAuth = getFirebaseAdminAuth();
+    const decoded = await adminAuth.verifyIdToken(token);
+    const isAnonymous = decoded.firebase?.sign_in_provider === "anonymous";
+    if (!isAnonymous && !decoded.email_verified) {
+      throw new AuthVerificationError(
+        "Email verification is required before accessing JARVIS.",
+        "EMAIL_NOT_VERIFIED"
+      );
+    }
+    return decoded;
+  } catch (err) {
+    if (err instanceof AuthVerificationError) {
+      throw err;
+    }
+    const firebaseCode =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: unknown }).code)
+        : "INVALID_ID_TOKEN";
+    const message =
+      firebaseCode === "auth/id-token-expired"
+        ? "Your session token expired. Please refresh or sign in again."
+        : err instanceof Error
+          ? err.message
+          : "Authentication required to access JARVIS.";
+    throw new AuthVerificationError(message, firebaseCode);
   }
-  return decoded;
 }
