@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AboutScreen } from "./components/AboutScreen";
 import { AccountProfileScreen } from "./components/AccountProfileScreen";
@@ -15,6 +16,7 @@ import {
   VOICE_PROFILES,
 } from "./constants/jarvisDefaults";
 import {
+  ensureFreshAuthorizedToken,
   logoutUser,
   subscribeToAuthState,
   updateUserDisplayName,
@@ -97,6 +99,8 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const stopDictationRef = useRef<(() => void) | null>(null);
+  const authUserRef = useRef<AuthenticatedUser | null>(null);
+  authUserRef.current = authUser;
 
   // Subscribe to Firebase Authentication state
   useEffect(() => {
@@ -111,28 +115,64 @@ export default function App() {
   }, []);
 
   const isAuthorizedSession = Boolean(
-    authUser && (authUser.isAnonymous || authUser.emailVerified)
+    authUser &&
+      (authUser.isAnonymous || authUser.emailVerified) &&
+      screen !== "upgrade"
   );
   const activeUid = isAuthorizedSession ? authUser!.uid : null;
+  const [tokenReadyUid, setTokenReadyUid] = useState<string | null>(null);
 
-  // Hydrate per-user Firestore profile, thread list, and provider vault when authorized
+  // Verify the Firebase ID token carries fresh authorized claims before touching Firestore or /api/*
   useEffect(() => {
-    if (!activeUid || !authUser) {
-      setThreads([]);
-      setPersistedMessages([]);
-      setEphemeralByThread({});
-      setProviders([]);
-      setSettings(DEFAULT_SETTINGS);
+    if (!activeUid) {
+      setTokenReadyUid(null);
+      return;
+    }
+
+    let cancelled = false;
+    setTokenReadyUid(null);
+
+    ensureFreshAuthorizedToken(activeUid)
+      .then((ready) => {
+        if (!cancelled) {
+          setTokenReadyUid(ready ? activeUid : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTokenReadyUid(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUid, authUser?.isAnonymous, authUser?.emailVerified]);
+
+  const syncedUid =
+    activeUid && tokenReadyUid === activeUid ? activeUid : null;
+
+  // Hydrate per-user Firestore profile, thread list, and provider vault once token claims are fresh
+  useEffect(() => {
+    const currentAuthUser = authUserRef.current;
+    if (!syncedUid || !currentAuthUser) {
+      if (!activeUid) {
+        setThreads([]);
+        setPersistedMessages([]);
+        setEphemeralByThread({});
+        setProviders([]);
+        setSettings(DEFAULT_SETTINGS);
+      }
       return;
     }
 
     let cancelled = false;
 
     ensureUserProfile({
-      uid: activeUid,
-      email: authUser.email,
-      displayName: authUser.displayName,
-      isAnonymous: authUser.isAnonymous,
+      uid: syncedUid,
+      email: currentAuthUser.email,
+      displayName: currentAuthUser.displayName,
+      isAnonymous: currentAuthUser.isAnonymous,
     })
       .then((loadedSettings) => {
         if (!cancelled) {
@@ -153,7 +193,7 @@ export default function App() {
         // Provider state will be refreshed when opening AI Provider or sending a message
       });
 
-    const unsubThreads = subscribeToUserThreads(activeUid, (nextThreads) => {
+    const unsubThreads = subscribeToUserThreads(syncedUid, (nextThreads) => {
       setThreads(nextThreads);
       setActiveThreadId((current) => {
         if (nextThreads.some((t) => t.id === current)) {
@@ -167,7 +207,7 @@ export default function App() {
       cancelled = true;
       unsubThreads();
     };
-  }, [activeUid, authUser?.email, authUser?.displayName, authUser?.isAnonymous]);
+  }, [syncedUid, activeUid, authUser?.isAnonymous, authUser?.email]);
 
   const isActiveThreadPersisted = useMemo(
     () => threads.some((t) => t.id === activeThreadId),
@@ -176,13 +216,13 @@ export default function App() {
 
   // Subscribe to messages for the active persisted thread
   useEffect(() => {
-    if (!activeUid || !activeThreadId || !isActiveThreadPersisted) {
+    if (!syncedUid || !activeThreadId || !isActiveThreadPersisted) {
       setPersistedMessages([]);
       return;
     }
 
     const unsubMessages = subscribeToThreadMessages(
-      activeUid,
+      syncedUid,
       activeThreadId,
       (msgs) => {
         setPersistedMessages(msgs);
@@ -190,7 +230,7 @@ export default function App() {
     );
 
     return () => unsubMessages();
-  }, [activeUid, activeThreadId, isActiveThreadPersisted]);
+  }, [syncedUid, activeThreadId, isActiveThreadPersisted]);
 
   // Combine persisted Firestore messages with ephemeral bubbles (optimistic + errors + unsaved mode)
   const activeMessages = useMemo(() => {
@@ -602,9 +642,17 @@ export default function App() {
           ? "speaking"
           : "idle";
 
+  const isNativeMobile = Capacitor.isNativePlatform();
+
   return (
     <div className="min-h-dvh w-full bg-[#02060F] flex justify-center overflow-x-hidden">
-      <div className="relative flex h-dvh w-full max-w-[430px] flex-col overflow-hidden bg-[#030914] sm:border-x sm:border-white/10 shadow-2xl">
+      <div
+        className={`relative flex h-dvh w-full flex-col overflow-hidden bg-[#030914] ${
+          isNativeMobile
+            ? ""
+            : "max-w-[430px] sm:border-x sm:border-white/10 shadow-2xl"
+        }`}
+      >
         {authLoading ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
             <JarvisOrb mode="idle" size="sm" />

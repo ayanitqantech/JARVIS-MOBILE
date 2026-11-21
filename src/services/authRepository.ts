@@ -160,7 +160,26 @@ export async function resendVerificationEmail(): Promise<void> {
 export async function refreshCurrentUser(): Promise<AuthenticatedUser | null> {
   if (!auth.currentUser) return null;
   await auth.currentUser.reload();
+  if (auth.currentUser.emailVerified) {
+    await auth.currentUser.getIdToken(true);
+  }
   return toAuthenticatedUser(auth.currentUser);
+}
+
+export async function ensureFreshAuthorizedToken(
+  expectedUid: string
+): Promise<boolean> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== expectedUid) return false;
+  if (currentUser.isAnonymous) return true;
+  if (!currentUser.emailVerified) return false;
+
+  const tokenResult = await currentUser.getIdTokenResult();
+  if (tokenResult.claims.email_verified !== true) {
+    const refreshed = await currentUser.getIdTokenResult(true);
+    return refreshed.claims.email_verified === true;
+  }
+  return true;
 }
 
 export async function updateUserDisplayName(name: string): Promise<void> {

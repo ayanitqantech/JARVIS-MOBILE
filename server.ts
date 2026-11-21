@@ -70,9 +70,62 @@ interface ChatRequestBody {
   voiceMode?: boolean;
 }
 
+function buildAllowedOrigins(): Set<string> {
+  const origins = new Set<string>([
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+  ]);
+  const appUrl = (process.env.APP_URL || "").trim();
+  if (appUrl && appUrl !== "MY_APP_URL") {
+    try {
+      origins.add(new URL(appUrl).origin);
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  const extra = (process.env.ALLOWED_CORS_ORIGINS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const item of extra) {
+    try {
+      origins.add(new URL(item).origin);
+    } catch {
+      // ignore malformed origin
+    }
+  }
+  return origins;
+}
+
+const ALLOWED_CORS_ORIGINS = buildAllowedOrigins();
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "1mb" }));
+
+  app.use("/api", (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+    if (origin && ALLOWED_CORS_ORIGINS.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader(
+        "Access-Control-Allow-Methods",
+        "GET, POST, DELETE, OPTIONS"
+      );
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type"
+      );
+    }
+
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  });
 
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({

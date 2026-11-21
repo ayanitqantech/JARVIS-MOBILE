@@ -1,3 +1,4 @@
+import { resolveApiUrl } from "../config/apiConfig";
 import type {
   AssistantSettings,
   ChatMessage,
@@ -25,7 +26,7 @@ async function authHeaders(extra?: Record<string, string>) {
 }
 
 export async function fetchProvidersState(): Promise<ProviderStatePayload> {
-  const res = await fetch("/api/providers", {
+  const res = await fetch(resolveApiUrl("/api/providers"), {
     headers: await authHeaders(),
   });
   const data = await res.json().catch(() => ({}));
@@ -41,7 +42,7 @@ export async function fetchProvidersState(): Promise<ProviderStatePayload> {
 export async function selectActiveProvider(
   providerId: ProviderId
 ): Promise<ProviderStatePayload> {
-  const res = await fetch("/api/providers/select", {
+  const res = await fetch(resolveApiUrl("/api/providers/select"), {
     method: "POST",
     headers: await authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ providerId }),
@@ -67,7 +68,7 @@ export async function configureProvider(params: {
   activeProvider: ProviderId;
   providers: PublicProviderView[];
 }> {
-  const res = await fetch("/api/providers/configure", {
+  const res = await fetch(resolveApiUrl("/api/providers/configure"), {
     method: "POST",
     headers: await authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(params),
@@ -91,7 +92,7 @@ export async function testProvider(providerId: ProviderId): Promise<{
   activeProvider: ProviderId;
   providers: PublicProviderView[];
 }> {
-  const res = await fetch("/api/providers/test", {
+  const res = await fetch(resolveApiUrl("/api/providers/test"), {
     method: "POST",
     headers: await authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ providerId }),
@@ -100,7 +101,9 @@ export async function testProvider(providerId: ProviderId): Promise<{
   return {
     ok: Boolean(data?.ok),
     latencyMs: Number(data?.latencyMs || 0),
-    message: String(data?.message || data?.error || "Connection test finished."),
+    message: String(
+      data?.message || data?.error || "Connection test finished."
+    ),
     activeProvider: data.activeProvider,
     providers: Array.isArray(data.providers) ? data.providers : [],
   };
@@ -109,7 +112,7 @@ export async function testProvider(providerId: ProviderId): Promise<{
 export async function deleteProviderKey(
   providerId: ProviderId
 ): Promise<ProviderStatePayload> {
-  const res = await fetch(`/api/providers/${providerId}/key`, {
+  const res = await fetch(resolveApiUrl(`/api/providers/${providerId}/key`), {
     method: "DELETE",
     headers: await authHeaders(),
   });
@@ -129,7 +132,7 @@ export async function requestChatCompletion(params: {
   voiceMode?: boolean;
   signal?: AbortSignal;
 }): Promise<ChatCompletionResult> {
-  const res = await fetch("/api/chat", {
+  const res = await fetch(resolveApiUrl("/api/chat"), {
     method: "POST",
     headers: await authHeaders({ "Content-Type": "application/json" }),
     signal: params.signal,
