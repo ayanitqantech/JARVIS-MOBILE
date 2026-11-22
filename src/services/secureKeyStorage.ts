@@ -13,11 +13,17 @@ const SecureKeyStore = registerPlugin<SecureKeyStorePlugin>("SecureKeyStore");
 // Browser preview fallback: API keys stay strictly in-memory for the active tab session.
 const webSessionKeys = new Map<string, string>();
 const webSessionPrefs = new Map<string, LocalProviderPrefs>();
+const webSessionActiveProvider = new Map<string, ProviderId>();
 
 export interface LocalProviderPrefs {
-  model?: string;
   customEndpoint?: string;
 }
+
+const VALID_PROVIDER_IDS: ReadonlySet<ProviderId> = new Set([
+  "groq",
+  "openai",
+  "gemini",
+]);
 
 const STORAGE_KEY_SAFE_CHARS = /[^a-zA-Z0-9_.:-]/g;
 
@@ -31,6 +37,45 @@ function makeApiKeyStorageKey(uid: string, providerId: ProviderId): string {
 
 function makePrefsStorageKey(uid: string, providerId: ProviderId): string {
   return `jarvis_provider_prefs_${sanitizeSegment(uid)}_${providerId}`;
+}
+
+function makeActiveProviderStorageKey(uid: string): string {
+  return `jarvis_active_provider_${sanitizeSegment(uid)}`;
+}
+
+export function getLocalActiveProvider(uid: string): ProviderId | null {
+  const storageKey = makeActiveProviderStorageKey(uid);
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem(storageKey);
+      if (raw && VALID_PROVIDER_IDS.has(raw as ProviderId)) {
+        const providerId = raw as ProviderId;
+        webSessionActiveProvider.set(storageKey, providerId);
+        return providerId;
+      }
+    }
+  } catch {
+    // Fall back to session map
+  }
+  return webSessionActiveProvider.get(storageKey) || null;
+}
+
+export function setLocalActiveProvider(
+  uid: string,
+  providerId: ProviderId
+): void {
+  if (!VALID_PROVIDER_IDS.has(providerId)) {
+    throw new Error(`Unsupported AI provider: ${String(providerId)}`);
+  }
+  const storageKey = makeActiveProviderStorageKey(uid);
+  webSessionActiveProvider.set(storageKey, providerId);
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(storageKey, providerId);
+    }
+  } catch {
+    // Ignore storage quota/private mode errors
+  }
 }
 
 export function getStorageMode(): "android_keystore" | "session_memory" {
@@ -107,18 +152,19 @@ export function getLocalProviderPrefs(
     if (typeof window !== "undefined" && window.localStorage) {
       const raw = window.localStorage.getItem(storageKey);
       if (raw) {
-        const parsed = JSON.parse(raw) as LocalProviderPrefs;
-        return {
-          model: typeof parsed.model === "string" ? parsed.model : undefined,
-          customEndpoint:
-            typeof parsed.customEndpoint === "string"
-              ? parsed.customEndpoint
-              : undefined,
-        };
+        const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+        if (parsed && typeof parsed === "object") {
+          return {
+            customEndpoint:
+              typeof parsed.customEndpoint === "string"
+                ? parsed.customEndpoint
+                : undefined,
+          };
+        }
       }
     }
   } catch {
-    // Fall back to in-memory prefs if localStorage is unavailable
+    // Fall back to in-memory prefs if localStorage is unavailable or malformed
   }
   return webSessionPrefs.get(storageKey) || {};
 }
@@ -129,14 +175,18 @@ export function setLocalProviderPrefs(
   prefs: LocalProviderPrefs
 ): void {
   const storageKey = makePrefsStorageKey(uid, providerId);
-  const normalized: LocalProviderPrefs = {
-    model: prefs.model?.trim() || undefined,
-    customEndpoint: prefs.customEndpoint?.trim() || undefined,
-  };
+  const customEndpoint = prefs.customEndpoint?.trim() || undefined;
+  const normalized: LocalProviderPrefs = customEndpoint
+    ? { customEndpoint }
+    : {};
   webSessionPrefs.set(storageKey, normalized);
   try {
     if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(storageKey, JSON.stringify(normalized));
+      if (customEndpoint) {
+        window.localStorage.setItem(storageKey, JSON.stringify(normalized));
+      } else {
+        window.localStorage.removeItem(storageKey);
+      }
     }
   } catch {
     // Ignore localStorage quota/private mode errors

@@ -4,26 +4,29 @@ import type {
   ProviderId,
   PublicProviderView,
 } from "../types/jarvis";
+import { invalidateProviderModelCache } from "./providers/modelCache";
 import {
   getProviderImplementation,
   PROVIDER_CATALOG,
   PROVIDER_IDS,
-  resolveModelForProvider,
 } from "./providers/providerRegistry";
 import {
   buildJarvisSystemInstruction,
   validateCustomEndpoint,
 } from "./providers/systemPromptBuilder";
 import {
+  getLocalActiveProvider,
   getLocalApiKey,
   getLocalProviderPrefs,
   getStorageMode,
   maskApiKey,
   removeLocalApiKey,
   sanitizeSecretString,
+  setLocalActiveProvider,
   setLocalApiKey,
   setLocalProviderPrefs,
 } from "./secureKeyStorage";
+import { updateUserProfileSettings } from "./userDataRepository";
 
 export interface ProviderStatePayload {
   activeProvider: ProviderId;
@@ -50,6 +53,20 @@ export function sanitizeDiagnosticMessage(raw: string): string {
   return sanitizeSecretString(raw);
 }
 
+export function resolveActiveProvider(
+  uid: string,
+  fallbackProvider?: ProviderId
+): ProviderId | null {
+  const localProvider = getLocalActiveProvider(uid);
+  if (localProvider && PROVIDER_IDS.includes(localProvider)) {
+    return localProvider;
+  }
+  if (fallbackProvider && PROVIDER_IDS.includes(fallbackProvider)) {
+    return fallbackProvider;
+  }
+  return null;
+}
+
 async function buildPublicProviders(
   uid: string
 ): Promise<PublicProviderView[]> {
@@ -61,7 +78,6 @@ async function buildPublicProviders(
       const apiKey = await getLocalApiKey(uid, id);
       const prefs = getLocalProviderPrefs(uid, id);
       const hasApiKey = Boolean(apiKey.trim());
-      const selectedModel = resolveModelForProvider(id, prefs.model);
       const customEndpoint = meta.supportsCustomEndpoint
         ? prefs.customEndpoint || ""
         : "";
@@ -98,8 +114,6 @@ async function buildPublicProviders(
           : "none",
         storageMode,
         maskedKey: maskApiKey(apiKey),
-        selectedModel,
-        supportedModels: meta.supportedModels,
         customEndpoint,
         supportsCustomEndpoint: meta.supportsCustomEndpoint,
         connectionStatus,
@@ -111,10 +125,16 @@ async function buildPublicProviders(
 
 export async function fetchProvidersState(
   uid: string,
-  activeProvider: ProviderId
+  fallbackActiveProvider?: ProviderId
 ): Promise<ProviderStatePayload> {
+  const resolved = resolveActiveProvider(uid, fallbackActiveProvider);
+  if (!resolved) {
+    throw new Error(
+      "No active AI provider is selected. Choose a provider in Settings > AI Provider."
+    );
+  }
   return {
-    activeProvider,
+    activeProvider: resolved,
     providers: await buildPublicProviders(uid),
   };
 }
@@ -123,6 +143,28 @@ export async function selectActiveProvider(
   uid: string,
   providerId: ProviderId
 ): Promise<ProviderStatePayload> {
+  if (!PROVIDER_IDS.includes(providerId)) {
+    throw new Error(`Unsupported AI provider: ${String(providerId)}`);
+  }
+
+  // Persist locally immediately as single source of truth
+  setLocalActiveProvider(uid, providerId);
+
+  // Sync preference to user's Firestore profile without blocking or reverting local selection if offline
+  const syncPromise = updateUserProfileSettings(uid, {
+    activeProvider: providerId,
+  }).catch((err) => {
+    console.warn(
+      "Failed to sync activeProvider to Firestore profile; keeping local selection:",
+      err instanceof Error ? sanitizeSecretString(err.message) : "unknown"
+    );
+  });
+
+  await Promise.race([
+    syncPromise,
+    new Promise<void>((resolve) => globalThis.setTimeout(resolve, 1200)),
+  ]);
+
   return {
     activeProvider: providerId,
     providers: await buildPublicProviders(uid),
@@ -134,7 +176,6 @@ export async function configureProvider(params: {
   providerId: ProviderId;
   activeProvider: ProviderId;
   apiKey?: string;
-  model?: string;
   customEndpoint?: string;
   setActive?: boolean;
 }): Promise<{
@@ -148,11 +189,6 @@ export async function configureProvider(params: {
   const provider = getProviderImplementation(providerId);
   const existingPrefs = getLocalProviderPrefs(uid, providerId);
 
-  const nextModel = resolveModelForProvider(
-    providerId,
-    params.model ?? existingPrefs.model
-  );
-
   let nextEndpoint = existingPrefs.customEndpoint || "";
   if (typeof params.customEndpoint === "string") {
     nextEndpoint = meta.supportsCustomEndpoint
@@ -164,34 +200,38 @@ export async function configureProvider(params: {
     typeof params.apiKey === "string" ? params.apiKey.trim() : "";
 
   if (incomingKey) {
-    const testResult = await provider.testConnection({
+    invalidateProviderModelCache(uid, providerId);
+    const validationResult = await provider.validateApiKey({
       providerId,
       apiKey: incomingKey,
-      model: nextModel,
       customEndpoint: nextEndpoint || undefined,
       thinkingLevel: "MEDIUM",
-      fallbackEnabled: true,
+      cacheScope: uid,
     });
 
-    if (!testResult.ok) {
+    if (!validationResult.ok) {
       throw new Error(
         `Key validation failed; existing configuration preserved. ${sanitizeDiagnosticMessage(
-          testResult.message
+          validationResult.message
         )}`
       );
     }
 
     await setLocalApiKey(uid, providerId, incomingKey);
     setLocalProviderPrefs(uid, providerId, {
-      model: nextModel,
       customEndpoint: nextEndpoint || undefined,
     });
     runtimeStatusMap.set(statusKey(uid, providerId), {
       connectionStatus: "connected",
-      lastStatusMessage: testResult.message,
+      lastStatusMessage: validationResult.message,
     });
 
-    const nextActive = params.setActive ? providerId : params.activeProvider;
+    const currentActive =
+      resolveActiveProvider(uid, params.activeProvider) ?? params.activeProvider;
+    const nextActive = params.setActive
+      ? (await selectActiveProvider(uid, providerId)).activeProvider
+      : currentActive;
+
     return {
       ok: true,
       message: `${meta.name} API key validated and encrypted locally.`,
@@ -200,8 +240,11 @@ export async function configureProvider(params: {
     };
   }
 
+  if (nextEndpoint !== (existingPrefs.customEndpoint || "")) {
+    invalidateProviderModelCache(uid, providerId);
+  }
+
   setLocalProviderPrefs(uid, providerId, {
-    model: nextModel,
     customEndpoint: nextEndpoint || undefined,
   });
 
@@ -209,11 +252,16 @@ export async function configureProvider(params: {
   if (existingKey.trim()) {
     runtimeStatusMap.set(statusKey(uid, providerId), {
       connectionStatus: "configured",
-      lastStatusMessage: `Model set to ${nextModel}.`,
+      lastStatusMessage: `${meta.name} configuration saved locally.`,
     });
   }
 
-  const nextActive = params.setActive ? providerId : params.activeProvider;
+  const currentActive =
+    resolveActiveProvider(uid, params.activeProvider) ?? params.activeProvider;
+  const nextActive = params.setActive
+    ? (await selectActiveProvider(uid, providerId)).activeProvider
+    : currentActive;
+
   return {
     ok: true,
     message: `${meta.name} settings saved locally.`,
@@ -236,17 +284,15 @@ export async function testProvider(
   const provider = getProviderImplementation(providerId);
   const apiKey = await getLocalApiKey(uid, providerId);
   const prefs = getLocalProviderPrefs(uid, providerId);
-  const selectedModel = resolveModelForProvider(providerId, prefs.model);
 
   const result = await provider.testConnection({
     providerId,
     apiKey,
-    model: selectedModel,
     customEndpoint: PROVIDER_CATALOG[providerId].supportsCustomEndpoint
       ? prefs.customEndpoint || undefined
       : undefined,
     thinkingLevel: "MEDIUM",
-    fallbackEnabled: false,
+    cacheScope: uid,
   });
 
   const cleanMessage = sanitizeDiagnosticMessage(result.message);
@@ -259,11 +305,14 @@ export async function testProvider(
     lastStatusMessage: cleanMessage,
   });
 
+  const resolvedActive =
+    resolveActiveProvider(uid, activeProvider) ?? activeProvider;
+
   return {
     ok: result.ok,
     latencyMs: result.latencyMs,
     message: cleanMessage,
-    activeProvider,
+    activeProvider: resolvedActive,
     providers: await buildPublicProviders(uid),
   };
 }
@@ -274,13 +323,17 @@ export async function deleteProviderKey(
   activeProvider: ProviderId
 ): Promise<ProviderStatePayload> {
   await removeLocalApiKey(uid, providerId);
+  invalidateProviderModelCache(uid, providerId);
   runtimeStatusMap.set(statusKey(uid, providerId), {
     connectionStatus: "missing_key",
     lastStatusMessage: "API key deleted from device.",
   });
 
+  const resolvedActive =
+    resolveActiveProvider(uid, activeProvider) ?? activeProvider;
+
   return {
-    activeProvider,
+    activeProvider: resolvedActive,
     providers: await buildPublicProviders(uid),
   };
 }
@@ -292,7 +345,16 @@ export async function requestChatCompletion(params: {
   voiceMode?: boolean;
   signal?: AbortSignal;
 }): Promise<ChatCompletionResult> {
-  const providerId = params.settings.activeProvider;
+  const providerId = resolveActiveProvider(
+    params.uid,
+    params.settings.activeProvider
+  );
+  if (!providerId) {
+    throw new Error(
+      "No active AI provider is selected. Choose a provider in Settings > AI Provider."
+    );
+  }
+
   const meta = PROVIDER_CATALOG[providerId];
   const provider = getProviderImplementation(providerId);
 
@@ -321,7 +383,6 @@ export async function requestChatCompletion(params: {
   }
 
   const prefs = getLocalProviderPrefs(params.uid, providerId);
-  const selectedModel = resolveModelForProvider(providerId, prefs.model);
 
   const systemInstruction = buildJarvisSystemInstruction({
     userName: params.settings.userName || "User",
@@ -336,19 +397,20 @@ export async function requestChatCompletion(params: {
     {
       providerId,
       apiKey,
-      model: selectedModel,
       customEndpoint: meta.supportsCustomEndpoint
         ? prefs.customEndpoint || undefined
         : undefined,
       thinkingLevel: "MEDIUM",
-      fallbackEnabled: true,
+      cacheScope: params.uid,
     },
     params.signal
   );
 
   const reply = result.reply.trim();
   if (!reply) {
-    throw new Error("AI provider returned an empty response. Please retry.");
+    throw new Error(
+      `${meta.name} returned an empty response. Please retry.`
+    );
   }
 
   return {

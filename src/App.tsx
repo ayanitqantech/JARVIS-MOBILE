@@ -27,10 +27,15 @@ import {
   deleteProviderKey,
   fetchProvidersState,
   requestChatCompletion,
+  resolveActiveProvider,
   sanitizeDiagnosticMessage,
   selectActiveProvider,
   testProvider,
 } from "./services/chatRepository";
+import {
+  getLocalActiveProvider,
+  setLocalActiveProvider,
+} from "./services/secureKeyStorage";
 import {
   addMessageToThread,
   clearAllUserThreads,
@@ -101,6 +106,9 @@ export default function App() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const providerFetchSeqRef = useRef(0);
+  const providerSelectionSeqRef = useRef(0);
+  const activeProviderRef = useRef<ProviderId>(settings.activeProvider);
+  activeProviderRef.current = settings.activeProvider;
   const stopDictationRef = useRef<(() => void) | null>(null);
   const settingsCloseModalRef = useRef<(() => boolean) | null>(null);
   const authUserRef = useRef<AuthenticatedUser | null>(null);
@@ -223,7 +231,7 @@ export default function App() {
     try {
       const payload = await fetchProvidersState(
         syncedUid,
-        settings.activeProvider
+        activeProviderRef.current
       );
       if (seq !== providerFetchSeqRef.current) {
         return;
@@ -231,6 +239,13 @@ export default function App() {
       setProviders(payload.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
+      if (getLocalActiveProvider(syncedUid)) {
+        setSettings((prev) =>
+          prev.activeProvider === payload.activeProvider
+            ? prev
+            : { ...prev, activeProvider: payload.activeProvider }
+        );
+      }
     } catch (err) {
       if (seq !== providerFetchSeqRef.current) {
         return;
@@ -245,7 +260,7 @@ export default function App() {
         setProvidersLoading(false);
       }
     }
-  }, [syncedUid, settings.activeProvider]);
+  }, [syncedUid]);
 
   // Hydrate per-user Firestore profile, thread list, and provider vault once token claims are fresh
   useEffect(() => {
@@ -266,6 +281,7 @@ export default function App() {
     }
 
     let cancelled = false;
+    const startSelectionSeq = providerSelectionSeqRef.current;
 
     ensureUserProfile({
       uid: syncedUid,
@@ -275,7 +291,18 @@ export default function App() {
     })
       .then((loadedSettings) => {
         if (!cancelled) {
-          setSettings(loadedSettings);
+          const localSelection = getLocalActiveProvider(syncedUid);
+          setSettings((prev) => {
+            if (providerSelectionSeqRef.current !== startSelectionSeq) {
+              return {
+                ...loadedSettings,
+                activeProvider: localSelection ?? prev.activeProvider,
+              };
+            }
+            return localSelection
+              ? { ...loadedSettings, activeProvider: localSelection }
+              : loadedSettings;
+          });
         }
       })
       .catch((err) => {
@@ -390,6 +417,10 @@ export default function App() {
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<AssistantSettings>) => {
+      if (patch.activeProvider && activeUid) {
+        providerSelectionSeqRef.current += 1;
+        setLocalActiveProvider(activeUid, patch.activeProvider);
+      }
       setSettings((prev) => ({ ...prev, ...patch }));
       if (activeUid) {
         updateUserProfileSettings(activeUid, patch).catch((err) => {
@@ -415,10 +446,18 @@ export default function App() {
       setIsGenerating(true);
 
       try {
+        const resolvedProvider = resolveActiveProvider(
+          activeUid,
+          settings.activeProvider
+        );
+        const effectiveSettings = resolvedProvider
+          ? { ...settings, activeProvider: resolvedProvider }
+          : settings;
+
         const result = await requestChatCompletion({
           uid: activeUid,
           messages: conversationHistory,
-          settings,
+          settings: effectiveSettings,
           voiceMode: Boolean(options?.voiceOnly),
           signal: controller.signal,
         });
@@ -675,40 +714,58 @@ export default function App() {
   const handleSelectProvider = useCallback(
     async (providerId: ProviderId) => {
       if (!activeUid) return;
+      providerSelectionSeqRef.current += 1;
+      setLocalActiveProvider(activeUid, providerId);
+      setSettings((prev) =>
+        prev.activeProvider === providerId
+          ? prev
+          : { ...prev, activeProvider: providerId }
+      );
       const data = await selectActiveProvider(activeUid, providerId);
       setProviders(data.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
-      handleUpdateSettings({ activeProvider: data.activeProvider });
+      setSettings((prev) =>
+        prev.activeProvider === data.activeProvider
+          ? prev
+          : { ...prev, activeProvider: data.activeProvider }
+      );
     },
-    [activeUid, handleUpdateSettings]
+    [activeUid]
   );
 
   const handleConfigureProvider = useCallback(
     async (params: {
       providerId: ProviderId;
       apiKey?: string;
-      model?: string;
       customEndpoint?: string;
       setActive?: boolean;
     }) => {
       if (!activeUid) {
         throw new Error("Please sign in before configuring an AI provider.");
       }
+      const currentActive =
+        resolveActiveProvider(activeUid, activeProviderRef.current) ??
+        activeProviderRef.current;
       const result = await configureProvider({
         ...params,
         uid: activeUid,
-        activeProvider: settings.activeProvider,
+        activeProvider: currentActive,
       });
       setProviders(result.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
-      if (result.activeProvider !== settings.activeProvider) {
-        handleUpdateSettings({ activeProvider: result.activeProvider });
+      if (result.activeProvider !== activeProviderRef.current) {
+        providerSelectionSeqRef.current += 1;
+        setLocalActiveProvider(activeUid, result.activeProvider);
+        setSettings((prev) => ({
+          ...prev,
+          activeProvider: result.activeProvider,
+        }));
       }
       return { ok: result.ok, message: result.message };
     },
-    [activeUid, settings.activeProvider, handleUpdateSettings]
+    [activeUid]
   );
 
   const handleTestProvider = useCallback(
@@ -716,11 +773,10 @@ export default function App() {
       if (!activeUid) {
         throw new Error("Please sign in before testing an AI provider.");
       }
-      const result = await testProvider(
-        activeUid,
-        providerId,
-        settings.activeProvider
-      );
+      const currentActive =
+        resolveActiveProvider(activeUid, activeProviderRef.current) ??
+        activeProviderRef.current;
+      const result = await testProvider(activeUid, providerId, currentActive);
       setProviders(result.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
@@ -730,22 +786,25 @@ export default function App() {
         message: result.message,
       };
     },
-    [activeUid, settings.activeProvider]
+    [activeUid]
   );
 
   const handleRemoveProviderKey = useCallback(
     async (providerId: ProviderId) => {
       if (!activeUid) return;
+      const currentActive =
+        resolveActiveProvider(activeUid, activeProviderRef.current) ??
+        activeProviderRef.current;
       const data = await deleteProviderKey(
         activeUid,
         providerId,
-        settings.activeProvider
+        currentActive
       );
       setProviders(data.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
     },
-    [activeUid, settings.activeProvider]
+    [activeUid]
   );
 
   const handleUpdateDisplayName = useCallback(

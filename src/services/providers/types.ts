@@ -1,14 +1,29 @@
-import type { ProviderId, ProviderModelOption } from "../../types/jarvis";
+import type { ProviderId } from "../../types/jarvis";
 
 export type ThinkingDepth = "LOW" | "MEDIUM" | "HIGH";
 
 export interface ProviderConfiguration {
   providerId: ProviderId;
   apiKey: string;
-  model: string;
   customEndpoint?: string;
   thinkingLevel?: ThinkingDepth;
-  fallbackEnabled?: boolean;
+  /** Non-secret scope identifier (e.g., user UID) for isolating local model metadata cache */
+  cacheScope?: string;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  displayName?: string;
+  description?: string;
+  ownedBy?: string;
+  createdAt?: number;
+  active?: boolean;
+  contextWindow?: number;
+  outputTokenLimit?: number;
+  supportedActions?: string[];
+  supportsThinking?: boolean;
+  compatible: boolean;
+  priorityScore: number;
 }
 
 export interface ProviderChatMessage {
@@ -26,8 +41,14 @@ export interface PersonalizationPayload {
 export interface AIResponse {
   reply: string;
   providerId: ProviderId;
-  modelUsed: string;
-  fallbackUsed: boolean;
+}
+
+export interface KeyValidationResult {
+  ok: boolean;
+  status: "connected" | "error" | "missing_key";
+  latencyMs: number;
+  message: string;
+  models: DiscoveredModel[];
 }
 
 export interface ConnectionTestResult {
@@ -40,8 +61,6 @@ export interface ConnectionTestResult {
 export interface ProviderMetadata {
   id: ProviderId;
   name: string;
-  defaultModel: string;
-  supportedModels: ProviderModelOption[];
   keyPlaceholder: string;
   supportsCustomEndpoint: boolean;
 }
@@ -49,6 +68,18 @@ export interface ProviderMetadata {
 export interface AIProvider {
   readonly id: ProviderId;
   readonly name: string;
+  discoverModels(
+    configuration: ProviderConfiguration,
+    options?: { forceRefresh?: boolean; signal?: AbortSignal }
+  ): Promise<DiscoveredModel[]>;
+  selectCompatibleModel(
+    models: DiscoveredModel[],
+    excludedModelIds?: ReadonlySet<string>
+  ): DiscoveredModel | null;
+  validateApiKey(
+    configuration: ProviderConfiguration,
+    signal?: AbortSignal
+  ): Promise<KeyValidationResult>;
   generateResponse(
     messages: ProviderChatMessage[],
     systemInstruction: string,

@@ -21,6 +21,20 @@ import type {
   ProviderId,
 } from "../types/jarvis";
 import { db, handleFirestoreError, OperationType } from "./firebaseClient";
+import {
+  getLocalActiveProvider,
+  setLocalActiveProvider,
+} from "./secureKeyStorage";
+
+const VALID_PROVIDER_IDS: ReadonlySet<ProviderId> = new Set([
+  "groq",
+  "openai",
+  "gemini",
+]);
+
+function isValidProviderId(val: unknown): val is ProviderId {
+  return typeof val === "string" && VALID_PROVIDER_IDS.has(val as ProviderId);
+}
 
 function toMillis(val: unknown): number {
   if (val && typeof val === "object" && "toMillis" in val) {
@@ -37,6 +51,7 @@ export async function ensureUserProfile(params: {
 }): Promise<AssistantSettings> {
   const path = `users/${params.uid}`;
   const ref = doc(db, "users", params.uid);
+  const localActiveProvider = getLocalActiveProvider(params.uid);
 
   try {
     const snap = await getDoc(ref);
@@ -46,15 +61,31 @@ export async function ensureUserProfile(params: {
         ? ""
         : params.email.trim().slice(0, 254);
 
+      const firestoreProvider = isValidProviderId(data.activeProvider)
+        ? data.activeProvider
+        : null;
+      const resolvedProvider: ProviderId =
+        localActiveProvider ?? firestoreProvider ?? DEFAULT_SETTINGS.activeProvider;
+
+      if (!localActiveProvider) {
+        setLocalActiveProvider(params.uid, resolvedProvider);
+      }
+
+      const patchToSync: Record<string, unknown> = {};
       if (!data.email && normalizedEmail) {
-        await updateDoc(ref, {
-          email: normalizedEmail,
-          displayName:
-            (params.displayName || String(data.displayName || "User"))
-              .trim()
-              .slice(0, 80) || "User",
-          updatedAt: serverTimestamp(),
-        });
+        patchToSync.email = normalizedEmail;
+        patchToSync.displayName =
+          (params.displayName || String(data.displayName || "User"))
+            .trim()
+            .slice(0, 80) || "User";
+      }
+      if (localActiveProvider && firestoreProvider !== localActiveProvider) {
+        patchToSync.activeProvider = localActiveProvider;
+      }
+
+      if (Object.keys(patchToSync).length > 0) {
+        patchToSync.updatedAt = serverTimestamp();
+        await updateDoc(ref, patchToSync);
       }
 
       return {
@@ -63,11 +94,7 @@ export async function ensureUserProfile(params: {
             ? params.displayName
             : data.displayName || params.displayName || "Guest"
         ).slice(0, 80),
-        activeProvider: (["groq", "openai", "gemini"].includes(
-          data.activeProvider
-        )
-          ? data.activeProvider
-          : DEFAULT_SETTINGS.activeProvider) as ProviderId,
+        activeProvider: resolvedProvider,
         maxMemoryFragments: DEFAULT_SETTINGS.maxMemoryFragments,
         personalization: String(
           data.personalization ?? DEFAULT_SETTINGS.personalization
@@ -89,6 +116,10 @@ export async function ensureUserProfile(params: {
       };
     }
 
+    const initialProvider =
+      localActiveProvider ?? DEFAULT_SETTINGS.activeProvider;
+    setLocalActiveProvider(params.uid, initialProvider);
+
     const initialName =
       (params.displayName || (params.isAnonymous ? "Guest" : "User"))
         .trim()
@@ -97,7 +128,7 @@ export async function ensureUserProfile(params: {
       uid: params.uid,
       email: params.isAnonymous ? "" : params.email.trim().slice(0, 254),
       displayName: initialName,
-      activeProvider: DEFAULT_SETTINGS.activeProvider,
+      activeProvider: initialProvider,
       language: DEFAULT_SETTINGS.language,
       personalization: DEFAULT_SETTINGS.personalization,
       voiceId: DEFAULT_SETTINGS.voiceId,
@@ -112,6 +143,7 @@ export async function ensureUserProfile(params: {
     return {
       ...DEFAULT_SETTINGS,
       userName: initialName,
+      activeProvider: initialProvider,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

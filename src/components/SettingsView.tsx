@@ -60,7 +60,6 @@ interface SettingsViewProps {
   onConfigureProvider: (params: {
     providerId: ProviderId;
     apiKey?: string;
-    model?: string;
     customEndpoint?: string;
     setActive?: boolean;
   }) => Promise<{ ok: boolean; message: string }>;
@@ -112,7 +111,6 @@ export function SettingsView({
   const [editingProvider, setEditingProvider] =
     useState<PublicProviderView | null>(null);
   const [draftApiKey, setDraftApiKey] = useState("");
-  const [draftModel, setDraftModel] = useState("");
   const [draftEndpoint, setDraftEndpoint] = useState("");
   const [providerBusyId, setProviderBusyId] = useState<ProviderId | null>(null);
   const [providerFeedback, setProviderFeedback] = useState<{
@@ -191,7 +189,6 @@ export function SettingsView({
     clearModalTimer();
     setEditingProvider(provider);
     setDraftApiKey("");
-    setDraftModel(provider.selectedModel);
     setDraftEndpoint(provider.customEndpoint);
     setModalFeedback(null);
   };
@@ -200,7 +197,6 @@ export function SettingsView({
     clearModalTimer();
     setEditingProvider(null);
     setDraftApiKey("");
-    setDraftModel("");
     setModalFeedback(null);
   };
 
@@ -216,7 +212,6 @@ export function SettingsView({
       const result = await onConfigureProvider({
         providerId: editingProvider.providerId,
         apiKey: draftApiKey.trim() || undefined,
-        model: draftModel || editingProvider.selectedModel,
         customEndpoint: editingProvider.supportsCustomEndpoint
           ? draftEndpoint.trim()
           : undefined,
@@ -483,7 +478,7 @@ export function SettingsView({
                   AI Providers
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Add your own API key, pick a model, and send requests directly to your chosen provider. Keys stay encrypted on your device and are never stored on any server.
+                  Add your own API key and send requests directly to your chosen provider. Keys stay encrypted on your device and are never stored on any server.
                 </p>
               </div>
               {providersLoading && providers.length > 0 && (
@@ -496,6 +491,26 @@ export function SettingsView({
                 </span>
               )}
             </div>
+
+            {activeProviderView && (
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs">
+                <div className="min-w-0">
+                  <span className="text-slate-300">Active for Chat: </span>
+                  <span className="font-semibold text-white">
+                    {activeProviderView.name}
+                  </span>
+                </div>
+                <span
+                  className={`shrink-0 font-medium ${
+                    activeProviderView.hasApiKey
+                      ? "text-emerald-300"
+                      : "text-amber-300"
+                  }`}
+                >
+                  {activeProviderView.hasApiKey ? "Key Ready" : "Missing Key"}
+                </span>
+              </div>
+            )}
 
             {providersError && (
               <div
@@ -583,7 +598,7 @@ export function SettingsView({
                     No AI Providers Available
                   </p>
                   <p className="text-xs text-slate-400">
-                    The backend returned an empty provider list for this session.
+                    No AI providers are currently available for this session.
                   </p>
                 </div>
                 <button
@@ -679,14 +694,6 @@ export function SettingsView({
                                   : " (Session)"
                               }`
                             : "Not set"}
-                        </span>
-                      </div>
-
-                      {/* Selected Model */}
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
-                        <span className="text-slate-400 shrink-0">Model</span>
-                        <span className="font-mono text-sky-200 truncate">
-                          {provider.selectedModel}
                         </span>
                       </div>
 
@@ -1052,27 +1059,6 @@ export function SettingsView({
                 {modalFeedback.text}
               </div>
             )}
-
-            <div>
-              <label
-                htmlFor="modal-provider-model"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                Model
-              </label>
-              <select
-                id="modal-provider-model"
-                value={draftModel}
-                onChange={(e) => setDraftModel(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
-              >
-                {editingProvider.supportedModels.map((modelOption) => (
-                  <option key={modelOption.id} value={modelOption.id}>
-                    {modelOption.label} — {modelOption.note}
-                  </option>
-                ))}
-              </select>
-            </div>
 
             <div>
               <label

@@ -26,12 +26,6 @@ export type SettingsSection =
   | "history"
   | "privacy";
 
-export interface ProviderModelOption {
-  id: string;
-  label: string;
-  note: string;
-}
-
 export interface PublicProviderView {
   providerId: ProviderId;
   name: string;
@@ -39,8 +33,6 @@ export interface PublicProviderView {
   keySource: "local_keystore" | "session_memory" | "none";
   storageMode: "android_keystore" | "session_memory";
   maskedKey: string;
-  selectedModel: string;
-  supportedModels: ProviderModelOption[];
   customEndpoint: string;
   supportsCustomEndpoint: boolean;
   connectionStatus: "connected" | "configured" | "missing_key" | "error";
