@@ -1,19 +1,21 @@
 import type {
   AssistantSettings,
+  ChatAttachment,
   ChatMessage,
+  GeneratedMediaItem,
   ProviderId,
   PublicProviderView,
+  RequestCapability,
 } from "../types/jarvis";
+import { executeNeuralRequest } from "./neural/neuralController";
 import { invalidateProviderModelCache } from "./providers/modelCache";
 import {
   getProviderImplementation,
   PROVIDER_CATALOG,
   PROVIDER_IDS,
 } from "./providers/providerRegistry";
-import {
-  buildJarvisSystemInstruction,
-  validateCustomEndpoint,
-} from "./providers/systemPromptBuilder";
+import { validateCustomEndpoint } from "./providers/systemPromptBuilder";
+import { recordSlotFailure, recordSlotSuccess, resetSlotAttention } from "./quotaManager";
 import {
   getLocalActiveProvider,
   getLocalApiKey,
@@ -35,7 +37,13 @@ export interface ProviderStatePayload {
 
 export interface ChatCompletionResult {
   reply: string;
-  providerId: ProviderId;
+  providerId: string;
+  modelId?: string;
+  capability?: RequestCapability;
+  memoriesUsed?: number;
+  fallbackUsed?: boolean;
+  slotUsed?: string;
+  generatedMedia?: GeneratedMediaItem;
 }
 
 interface ProviderRuntimeStatus {
@@ -130,7 +138,7 @@ export async function fetchProvidersState(
   const resolved = resolveActiveProvider(uid, fallbackActiveProvider);
   if (!resolved) {
     throw new Error(
-      "No active AI provider is selected. Choose a provider in Settings > AI Provider."
+      "No active AI provider is selected. Choose a provider in Settings > AI Chat APIs."
     );
   }
   return {
@@ -218,6 +226,8 @@ export async function configureProvider(params: {
     }
 
     await setLocalApiKey(uid, providerId, incomingKey);
+    resetSlotAttention(uid, providerId);
+    recordSlotSuccess(uid, providerId);
     setLocalProviderPrefs(uid, providerId, {
       customEndpoint: nextEndpoint || undefined,
     });
@@ -296,6 +306,20 @@ export async function testProvider(
   });
 
   const cleanMessage = sanitizeDiagnosticMessage(result.message);
+  if (result.ok) {
+    resetSlotAttention(uid, providerId);
+    recordSlotSuccess(uid, providerId);
+  } else if (result.status !== "missing_key") {
+    recordSlotFailure(uid, providerId, {
+      errorType: cleanMessage.toLowerCase().includes("429")
+        ? "quota"
+        : cleanMessage.toLowerCase().includes("key") || cleanMessage.includes("401")
+          ? "auth"
+          : "other",
+      message: cleanMessage,
+    });
+  }
+
   runtimeStatusMap.set(statusKey(uid, providerId), {
     connectionStatus: result.ok
       ? "connected"
@@ -324,6 +348,7 @@ export async function deleteProviderKey(
 ): Promise<ProviderStatePayload> {
   await removeLocalApiKey(uid, providerId);
   invalidateProviderModelCache(uid, providerId);
+  resetSlotAttention(uid, providerId);
   runtimeStatusMap.set(statusKey(uid, providerId), {
     connectionStatus: "missing_key",
     lastStatusMessage: "API key deleted from device.",
@@ -342,79 +367,29 @@ export async function requestChatCompletion(params: {
   uid: string;
   messages: ChatMessage[];
   settings: AssistantSettings;
+  pendingAttachments?: ChatAttachment[];
+  explicitImageGen?: boolean;
   voiceMode?: boolean;
   signal?: AbortSignal;
 }): Promise<ChatCompletionResult> {
-  const providerId = resolveActiveProvider(
-    params.uid,
-    params.settings.activeProvider
-  );
-  if (!providerId) {
-    throw new Error(
-      "No active AI provider is selected. Choose a provider in Settings > AI Provider."
-    );
-  }
-
-  const meta = PROVIDER_CATALOG[providerId];
-  const provider = getProviderImplementation(providerId);
-
-  const apiKey = (await getLocalApiKey(params.uid, providerId)).trim();
-  if (!apiKey) {
-    throw new Error(
-      `${meta.name} API key is missing. Add your own key in Settings > AI Provider.`
-    );
-  }
-
-  const maxFragments = Math.min(
-    Math.max(Number(params.settings.maxMemoryFragments) || 12, 2),
-    24
-  );
-
-  const sanitizedMessages = params.messages
-    .filter((m) => !m.error && typeof m.content === "string" && m.content.trim())
-    .slice(-maxFragments)
-    .map((m) => ({
-      role: m.role,
-      content: m.content.slice(0, 8000),
-    }));
-
-  if (sanitizedMessages.length === 0) {
-    throw new Error("Message content cannot be empty.");
-  }
-
-  const prefs = getLocalProviderPrefs(params.uid, providerId);
-
-  const systemInstruction = buildJarvisSystemInstruction({
-    userName: params.settings.userName || "User",
-    language: params.settings.language,
-    customInstructions: params.settings.personalization || "",
-    voiceMode: Boolean(params.voiceMode),
+  const res = await executeNeuralRequest({
+    uid: params.uid,
+    messages: params.messages,
+    settings: params.settings,
+    pendingAttachments: params.pendingAttachments,
+    explicitImageGen: params.explicitImageGen,
+    voiceMode: params.voiceMode,
+    signal: params.signal,
   });
 
-  const result = await provider.generateResponse(
-    sanitizedMessages,
-    systemInstruction,
-    {
-      providerId,
-      apiKey,
-      customEndpoint: meta.supportsCustomEndpoint
-        ? prefs.customEndpoint || undefined
-        : undefined,
-      thinkingLevel: "MEDIUM",
-      cacheScope: params.uid,
-    },
-    params.signal
-  );
-
-  const reply = result.reply.trim();
-  if (!reply) {
-    throw new Error(
-      `${meta.name} returned an empty response. Please retry.`
-    );
-  }
-
   return {
-    reply,
-    providerId: result.providerId,
+    reply: res.reply,
+    providerId: res.providerId,
+    modelId: res.modelId,
+    capability: res.requiredCapability,
+    memoriesUsed: res.disclosure.memoriesInjected,
+    fallbackUsed: res.fallbackUsed,
+    slotUsed: res.slotUsed,
+    generatedMedia: res.generatedMedia,
   };
 }

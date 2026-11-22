@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
-import type { ProviderId } from "../types/jarvis";
+import type { ProviderId, QuotaSlotId } from "../types/jarvis";
 
 interface SecureKeyStorePlugin {
   setItem(options: { key: string; value: string }): Promise<void>;
@@ -25,14 +25,33 @@ const VALID_PROVIDER_IDS: ReadonlySet<ProviderId> = new Set([
   "gemini",
 ]);
 
+const VALID_SECRET_SLOTS: ReadonlySet<string> = new Set([
+  "groq",
+  "openai",
+  "gemini",
+  "gemini_image_primary",
+  "gemini_image_fallback_1",
+  "gemini_image_fallback_2",
+  "voice_gemini",
+  "voice_elevenlabs",
+  "voice_openai",
+]);
+
 const STORAGE_KEY_SAFE_CHARS = /[^a-zA-Z0-9_.:-]/g;
 
-function sanitizeSegment(raw: string): string {
+export function sanitizeSegment(raw: string): string {
   return raw.replace(STORAGE_KEY_SAFE_CHARS, "_").slice(0, 80) || "anon";
 }
 
 function makeApiKeyStorageKey(uid: string, providerId: ProviderId): string {
   return `jarvis_apikey_${sanitizeSegment(uid)}_${providerId}`;
+}
+
+function makeScopedSecretKey(uid: string, slotId: string): string {
+  if (!VALID_SECRET_SLOTS.has(slotId)) {
+    throw new Error(`Unsupported secret slot: ${String(slotId)}`);
+  }
+  return `jarvis_slotkey_${sanitizeSegment(uid)}_${sanitizeSegment(slotId)}`;
 }
 
 function makePrefsStorageKey(uid: string, providerId: ProviderId): string {
@@ -93,18 +112,14 @@ export function sanitizeSecretString(raw: string): string {
   return raw
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
     .replace(
-      /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-[0-9A-Za-z\-_]{12,})\b/g,
+      /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-[0-9A-Za-z\-_]{12,}|sk_[0-9A-Za-z\-_]{12,}|xi-[0-9A-Za-z\-_]{12,})\b/g,
       "[REDACTED_KEY]"
     )
     .trim()
     .slice(0, 260);
 }
 
-export async function getLocalApiKey(
-  uid: string,
-  providerId: ProviderId
-): Promise<string> {
-  const storageKey = makeApiKeyStorageKey(uid, providerId);
+async function readSecretByStorageKey(storageKey: string): Promise<string> {
   if (Capacitor.isNativePlatform()) {
     const res = await SecureKeyStore.getItem({ key: storageKey });
     return typeof res?.value === "string" ? res.value : "";
@@ -112,18 +127,15 @@ export async function getLocalApiKey(
   return webSessionKeys.get(storageKey) || "";
 }
 
-export async function setLocalApiKey(
-  uid: string,
-  providerId: ProviderId,
-  apiKey: string
+async function writeSecretByStorageKey(
+  storageKey: string,
+  value: string
 ): Promise<void> {
-  const storageKey = makeApiKeyStorageKey(uid, providerId);
-  const trimmed = apiKey.trim();
+  const trimmed = value.trim();
   if (!trimmed) {
-    await removeLocalApiKey(uid, providerId);
+    await removeSecretByStorageKey(storageKey);
     return;
   }
-
   if (Capacitor.isNativePlatform()) {
     await SecureKeyStore.setItem({ key: storageKey, value: trimmed });
   } else {
@@ -131,16 +143,95 @@ export async function setLocalApiKey(
   }
 }
 
-export async function removeLocalApiKey(
-  uid: string,
-  providerId: ProviderId
-): Promise<void> {
-  const storageKey = makeApiKeyStorageKey(uid, providerId);
+async function removeSecretByStorageKey(storageKey: string): Promise<void> {
   if (Capacitor.isNativePlatform()) {
     await SecureKeyStore.removeItem({ key: storageKey });
   } else {
     webSessionKeys.delete(storageKey);
   }
+}
+
+export async function getLocalApiKey(
+  uid: string,
+  providerId: ProviderId
+): Promise<string> {
+  return readSecretByStorageKey(makeApiKeyStorageKey(uid, providerId));
+}
+
+export async function setLocalApiKey(
+  uid: string,
+  providerId: ProviderId,
+  apiKey: string
+): Promise<void> {
+  await writeSecretByStorageKey(makeApiKeyStorageKey(uid, providerId), apiKey);
+}
+
+export async function removeLocalApiKey(
+  uid: string,
+  providerId: ProviderId
+): Promise<void> {
+  await removeSecretByStorageKey(makeApiKeyStorageKey(uid, providerId));
+}
+
+export async function getScopedApiKey(
+  uid: string,
+  slotId: Exclude<QuotaSlotId, "voice_device">
+): Promise<string> {
+  if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
+    return getLocalApiKey(uid, slotId);
+  }
+  return readSecretByStorageKey(makeScopedSecretKey(uid, slotId));
+}
+
+export async function setScopedApiKey(
+  uid: string,
+  slotId: Exclude<QuotaSlotId, "voice_device">,
+  apiKey: string
+): Promise<void> {
+  if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
+    await setLocalApiKey(uid, slotId, apiKey);
+    return;
+  }
+  await writeSecretByStorageKey(makeScopedSecretKey(uid, slotId), apiKey);
+}
+
+export async function removeScopedApiKey(
+  uid: string,
+  slotId: Exclude<QuotaSlotId, "voice_device">
+): Promise<void> {
+  if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
+    await removeLocalApiKey(uid, slotId);
+    return;
+  }
+  await removeSecretByStorageKey(makeScopedSecretKey(uid, slotId));
+}
+
+export function clearUidSessionSecrets(uid: string): void {
+  const safeUid = sanitizeSegment(uid);
+  for (const key of Array.from(webSessionKeys.keys())) {
+    if (
+      key.startsWith(`jarvis_apikey_${safeUid}_`) ||
+      key.startsWith(`jarvis_slotkey_${safeUid}_`)
+    ) {
+      webSessionKeys.delete(key);
+    }
+  }
+}
+
+export async function wipeUidKeystoreSecrets(uid: string): Promise<void> {
+  clearUidSessionSecrets(uid);
+  const allSlots: Array<Exclude<QuotaSlotId, "voice_device">> = [
+    "groq",
+    "openai",
+    "gemini",
+    "gemini_image_primary",
+    "gemini_image_fallback_1",
+    "gemini_image_fallback_2",
+    "voice_gemini",
+    "voice_elevenlabs",
+    "voice_openai",
+  ];
+  await Promise.all(allSlots.map((slot) => removeScopedApiKey(uid, slot)));
 }
 
 export function getLocalProviderPrefs(

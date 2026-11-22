@@ -1,3 +1,5 @@
+import type { RequestCapability } from "../../types/jarvis";
+import { extractDocumentedRateLimitHeaders } from "../quotaManager";
 import { getCachedModels, setCachedModels } from "./modelCache";
 import {
   combineAbortSignals,
@@ -7,14 +9,16 @@ import {
   selectBestCompatibleModel,
   validateCustomEndpoint,
 } from "./systemPromptBuilder";
-import type {
-  AIProvider,
-  AIResponse,
-  ConnectionTestResult,
-  DiscoveredModel,
-  KeyValidationResult,
-  ProviderChatMessage,
-  ProviderConfiguration,
+import {
+  ProviderRequestError,
+  type AIProvider,
+  type AIResponse,
+  type ConnectionTestResult,
+  type DiscoveredModel,
+  type GenerateResponseOptions,
+  type KeyValidationResult,
+  type ProviderChatMessage,
+  type ProviderConfiguration,
 } from "./types";
 
 const OFFICIAL_GROQ_ENDPOINT =
@@ -65,6 +69,15 @@ interface OpenAICompatibleResponse {
   };
 }
 
+function isGroqVisionCapable(modelIdLower: string): boolean {
+  return (
+    modelIdLower.includes("vision") ||
+    modelIdLower.includes("llama-4") ||
+    modelIdLower.includes("maverick") ||
+    modelIdLower.includes("scout")
+  );
+}
+
 function classifyGroqModel(raw: GroqModelRecord): DiscoveredModel | null {
   const id = (raw.id || "").trim();
   if (!id) return null;
@@ -75,6 +88,7 @@ function classifyGroqModel(raw: GroqModelRecord): DiscoveredModel | null {
     lower.includes(token)
   );
   const compatible = isActive && !hasIncompatibleModality;
+  const supportsVision = compatible && isGroqVisionCapable(lower);
 
   let priorityScore = 0;
   if (compatible) {
@@ -105,9 +119,69 @@ function classifyGroqModel(raw: GroqModelRecord): DiscoveredModel | null {
     active: isActive,
     contextWindow: raw.context_window,
     outputTokenLimit: raw.max_completion_tokens,
+    supportsVision,
+    supportsDocuments: false, // Binary PDFs are not supported on Groq chat completions; local extracted text works as text
+    supportsImageGeneration: false,
     compatible,
     priorityScore,
   };
+}
+
+function buildGroqMessageContent(
+  msg: ProviderChatMessage
+): string | Array<Record<string, unknown>> {
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+  if (attachments.length === 0) return msg.content;
+
+  let textContent = msg.content;
+  const imageParts: Array<Record<string, unknown>> = [];
+
+  for (const att of attachments) {
+    if (att.extractedText) {
+      textContent = `${textContent}\n\n[Attached File: ${att.name}]\n${att.extractedText.slice(0, 14000)}`.trim();
+    } else if (att.kind === "image" && att.base64Data) {
+      imageParts.push({
+        type: "image_url",
+        image_url: {
+          url: `data:${att.mimeType};base64,${att.base64Data}`,
+        },
+      });
+    } else if (att.mimeType === "application/pdf") {
+      throw new ProviderRequestError(
+        "Groq does not natively process binary PDF files. Switch Document Provider to Google Gemini in Settings > Image & File APIs or attach plain text/code/Markdown files.",
+        { errorType: "unsupported" }
+      );
+    }
+  }
+
+  if (imageParts.length > 0) {
+    return [
+      { type: "text", text: textContent || "Analyze the attached image." },
+      ...imageParts,
+    ];
+  }
+  return textContent;
+}
+
+function toProviderRequestError(
+  clean: ReturnType<typeof extractCleanErrorMessage>,
+  headers?: { retryAfterHeader?: string | null; rateLimitHeaders?: Record<string, string> | null }
+): ProviderRequestError {
+  const errorType = clean.isAuthError || clean.isPermissionError
+    ? "auth"
+    : clean.isRateLimitError
+      ? "quota"
+      : clean.isModelUnavailable
+        ? "model"
+        : clean.isNetworkError
+          ? "network"
+          : "other";
+  return new ProviderRequestError(clean.message, {
+    errorType,
+    statusCode: clean.statusCode,
+    retryAfterHeader: headers?.retryAfterHeader,
+    rateLimitHeaders: headers?.rateLimitHeaders,
+  });
 }
 
 export class GroqProvider implements AIProvider {
@@ -125,8 +199,9 @@ export class GroqProvider implements AIProvider {
   ): Promise<DiscoveredModel[]> {
     const apiKey = configuration.apiKey.trim();
     if (!apiKey) {
-      throw new Error(
-        "Groq API key is missing. Add your Groq key in Settings > AI Provider."
+      throw new ProviderRequestError(
+        "Groq API key is missing. Add your Groq key in Settings > AI Chat APIs.",
+        { errorType: "auth", statusCode: 401 }
       );
     }
 
@@ -166,14 +241,17 @@ export class GroqProvider implements AIProvider {
       if (!res.ok) {
         const apiMessage =
           payload?.error?.message || `Groq API returned HTTP ${res.status}`;
-        throw new Error(
+        const clean = extractCleanErrorMessage(
           JSON.stringify({
-            error: {
-              code: res.status,
-              message: apiMessage,
-            },
-          })
+            error: { code: res.status, message: apiMessage },
+          }),
+          "Failed to discover available Groq models.",
+          this.name
         );
+        throw toProviderRequestError(clean, {
+          retryAfterHeader: res.headers.get("retry-after"),
+          rateLimitHeaders: extractDocumentedRateLimitHeaders(res.headers),
+        });
       }
 
       const items = Array.isArray(payload?.data) ? payload.data : [];
@@ -195,12 +273,13 @@ export class GroqProvider implements AIProvider {
       if (options?.signal?.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
+      if (err instanceof ProviderRequestError) throw err;
       const clean = extractCleanErrorMessage(
         err,
         "Failed to discover available Groq models.",
         this.name
       );
-      throw new Error(clean.message);
+      throw toProviderRequestError(clean);
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -208,9 +287,15 @@ export class GroqProvider implements AIProvider {
 
   selectCompatibleModel(
     models: DiscoveredModel[],
-    excludedModelIds?: ReadonlySet<string>
+    excludedModelIds?: ReadonlySet<string>,
+    requiredCapability?: RequestCapability
   ): DiscoveredModel | null {
-    return selectBestCompatibleModel(models, excludedModelIds);
+    const filtered = models.filter((m) => {
+      if (!m.compatible) return false;
+      if (requiredCapability === "vision") return Boolean(m.supportsVision);
+      return true;
+    });
+    return selectBestCompatibleModel(filtered, excludedModelIds);
   }
 
   async validateApiKey(
@@ -273,13 +358,24 @@ export class GroqProvider implements AIProvider {
     messages: ProviderChatMessage[],
     systemInstruction: string,
     externalSignal?: AbortSignal
-  ): Promise<string> {
+  ): Promise<{
+    reply: string;
+    rateLimitHeaders: Record<string, string> | null;
+  }> {
     const timeoutController = new AbortController();
     const timeoutId = window.setTimeout(() => timeoutController.abort(), 25000);
     const combinedSignal = combineAbortSignals(
       externalSignal,
       timeoutController.signal
     );
+
+    const formattedMessages = [
+      { role: "system", content: systemInstruction },
+      ...messages.map((m) => ({
+        role: m.role,
+        content: buildGroqMessageContent(m),
+      })),
+    ];
 
     try {
       const res = await fetch(endpoint, {
@@ -291,17 +387,13 @@ export class GroqProvider implements AIProvider {
         signal: combinedSignal,
         body: JSON.stringify({
           model: modelId,
-          messages: [
-            { role: "system", content: systemInstruction },
-            ...messages.map((m) => ({
-              role: m.role,
-              content: m.content,
-            })),
-          ],
+          messages: formattedMessages,
           temperature: 0.7,
         }),
       });
 
+      const rateLimitHeaders = extractDocumentedRateLimitHeaders(res.headers);
+      const retryAfterHeader = res.headers.get("retry-after");
       const payload = (await res
         .json()
         .catch(() => ({}))) as OpenAICompatibleResponse;
@@ -309,23 +401,32 @@ export class GroqProvider implements AIProvider {
       if (!res.ok) {
         const apiMessage =
           payload?.error?.message || `Groq API returned HTTP ${res.status}`;
-        throw new Error(
+        const clean = extractCleanErrorMessage(
           JSON.stringify({
             error: {
               code: res.status,
               message: apiMessage,
               status: payload?.error?.code ? String(payload.error.code) : undefined,
             },
-          })
+          }),
+          "Failed to generate response from Groq.",
+          this.name
         );
+        throw toProviderRequestError(clean, {
+          retryAfterHeader,
+          rateLimitHeaders,
+        });
       }
 
       const reply = payload?.choices?.[0]?.message?.content?.trim() || "";
       if (!reply) {
-        throw new Error("Groq returned an empty response. Please retry.");
+        throw new ProviderRequestError(
+          "Groq returned an empty response. Please retry.",
+          { errorType: "other", rateLimitHeaders }
+        );
       }
 
-      return reply;
+      return { reply, rateLimitHeaders };
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -335,27 +436,36 @@ export class GroqProvider implements AIProvider {
     messages: ProviderChatMessage[],
     systemInstruction: string,
     configuration: ProviderConfiguration,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: GenerateResponseOptions
   ): Promise<AIResponse> {
     const apiKey = configuration.apiKey.trim();
     if (!apiKey) {
-      throw new Error(
-        "Groq API key is missing. Add your Groq key in Settings > AI Provider."
+      throw new ProviderRequestError(
+        "Groq API key is missing. Add your Groq key in Settings > AI Chat APIs.",
+        { errorType: "auth", statusCode: 401 }
       );
     }
 
     const endpoint = this.resolveEndpoint(configuration.customEndpoint);
     const discovered = await this.discoverModels(configuration, { signal });
-    const primaryModel = this.selectCompatibleModel(discovered);
+    const primaryModel = this.selectCompatibleModel(
+      discovered,
+      undefined,
+      options?.requiredCapability
+    );
 
     if (!primaryModel) {
-      throw new Error(
-        "No compatible text-chat Groq models are currently available for this API key."
+      throw new ProviderRequestError(
+        options?.requiredCapability === "vision"
+          ? "No vision-capable Groq models are currently available for this API key. Switch Vision Provider to Google Gemini or OpenAI in Settings > Image & File APIs."
+          : "No compatible text-chat Groq models are currently available for this API key.",
+        { errorType: "unsupported" }
       );
     }
 
     try {
-      const reply = await this.sendCompletionRequest(
+      const result = await this.sendCompletionRequest(
         endpoint,
         apiKey,
         primaryModel.id,
@@ -365,19 +475,38 @@ export class GroqProvider implements AIProvider {
       );
 
       return {
-        reply,
+        reply: result.reply,
         providerId: "groq",
+        modelId: primaryModel.id,
+        rateLimitHeaders: result.rateLimitHeaders,
       };
     } catch (primaryErr) {
       if (signal?.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
+      if (
+        primaryErr instanceof ProviderRequestError &&
+        primaryErr.errorType === "unsupported"
+      ) {
+        throw primaryErr;
+      }
 
-      const cleanPrimary = extractCleanErrorMessage(
-        primaryErr,
-        "Failed to generate response from Groq.",
-        this.name
-      );
+      const cleanPrimary =
+        primaryErr instanceof ProviderRequestError
+          ? {
+              message: primaryErr.message,
+              statusCode: primaryErr.statusCode,
+              isAuthError: primaryErr.errorType === "auth",
+              isPermissionError: primaryErr.errorType === "auth",
+              isRateLimitError: primaryErr.errorType === "quota",
+              isNetworkError: primaryErr.errorType === "network",
+              isModelUnavailable: primaryErr.errorType === "model",
+            }
+          : extractCleanErrorMessage(
+              primaryErr,
+              "Failed to generate response from Groq.",
+              this.name
+            );
 
       const canFallback =
         cleanPrimary.isModelUnavailable &&
@@ -387,7 +516,8 @@ export class GroqProvider implements AIProvider {
         !cleanPrimary.isNetworkError;
 
       if (!canFallback) {
-        throw new Error(cleanPrimary.message);
+        if (primaryErr instanceof ProviderRequestError) throw primaryErr;
+        throw toProviderRequestError(cleanPrimary);
       }
 
       const refreshed = await this.discoverModels(configuration, {
@@ -396,15 +526,17 @@ export class GroqProvider implements AIProvider {
       });
       const fallbackModel = this.selectCompatibleModel(
         refreshed,
-        new Set([primaryModel.id])
+        new Set([primaryModel.id]),
+        options?.requiredCapability
       );
 
       if (!fallbackModel) {
-        throw new Error(cleanPrimary.message);
+        if (primaryErr instanceof ProviderRequestError) throw primaryErr;
+        throw toProviderRequestError(cleanPrimary);
       }
 
       try {
-        const retryReply = await this.sendCompletionRequest(
+        const retryResult = await this.sendCompletionRequest(
           endpoint,
           apiKey,
           fallbackModel.id,
@@ -414,19 +546,22 @@ export class GroqProvider implements AIProvider {
         );
 
         return {
-          reply: retryReply,
+          reply: retryResult.reply,
           providerId: "groq",
+          modelId: fallbackModel.id,
+          rateLimitHeaders: retryResult.rateLimitHeaders,
         };
       } catch (retryErr) {
         if (signal?.aborted) {
           throw new DOMException("Aborted", "AbortError");
         }
+        if (retryErr instanceof ProviderRequestError) throw retryErr;
         const cleanRetry = extractCleanErrorMessage(
           retryErr,
           "Failed to generate response from Groq.",
           this.name
         );
-        throw new Error(cleanRetry.message);
+        throw toProviderRequestError(cleanRetry);
       }
     }
   }

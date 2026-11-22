@@ -4,6 +4,7 @@ import {
   type GenerateContentResponse,
   type Model as GeminiApiModel,
 } from "@google/genai";
+import type { RequestCapability } from "../../types/jarvis";
 import { getCachedModels, setCachedModels } from "./modelCache";
 import {
   combineAbortSignals,
@@ -11,15 +12,17 @@ import {
   parseVersionScore,
   selectBestCompatibleModel,
 } from "./systemPromptBuilder";
-import type {
-  AIProvider,
-  AIResponse,
-  ConnectionTestResult,
-  DiscoveredModel,
-  KeyValidationResult,
-  ProviderChatMessage,
-  ProviderConfiguration,
-  ThinkingDepth,
+import {
+  ProviderRequestError,
+  type AIProvider,
+  type AIResponse,
+  type ConnectionTestResult,
+  type DiscoveredModel,
+  type GenerateResponseOptions,
+  type KeyValidationResult,
+  type ProviderChatMessage,
+  type ProviderConfiguration,
+  type ThinkingDepth,
 } from "./types";
 
 const INCOMPATIBLE_GEMINI_TOKENS = [
@@ -64,6 +67,11 @@ function classifyGeminiModel(raw: GeminiApiModel): DiscoveredModel | null {
   const supportsGenerateContent =
     supportedActions.length === 0 ||
     supportedActions.includes("generateContent");
+
+  const isImageGenModel =
+    lower.includes("image") ||
+    lower.includes("nano-banana") ||
+    lower.includes("imagen");
 
   const hasIncompatibleModality = INCOMPATIBLE_GEMINI_TOKENS.some((token) =>
     lower.includes(token)
@@ -116,9 +124,55 @@ function classifyGeminiModel(raw: GeminiApiModel): DiscoveredModel | null {
     outputTokenLimit: raw.outputTokenLimit,
     supportedActions,
     supportsThinking: Boolean(raw.thinking),
+    supportsVision: compatible && lower.startsWith("gemini-"),
+    supportsDocuments: compatible && lower.startsWith("gemini-"),
+    supportsImageGeneration: isImageGenModel && supportsGenerateContent,
     compatible,
     priorityScore,
   };
+}
+
+function buildGeminiParts(msg: ProviderChatMessage): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [];
+  if (Array.isArray(msg.attachments)) {
+    for (const att of msg.attachments) {
+      if (att.extractedText) {
+        parts.push({
+          text: `[Attached Document: ${att.name}]\n${att.extractedText.slice(0, 16000)}`,
+        });
+      } else if (att.base64Data) {
+        parts.push({
+          inlineData: {
+            mimeType: att.mimeType,
+            data: att.base64Data,
+          },
+        });
+      }
+    }
+  }
+  const text = msg.content.slice(0, 8000).trim();
+  if (text) {
+    parts.push({ text });
+  }
+  return parts.length > 0 ? parts : [{ text: " " }];
+}
+
+function toProviderRequestError(
+  clean: ReturnType<typeof extractCleanErrorMessage>
+): ProviderRequestError {
+  const errorType = clean.isAuthError || clean.isPermissionError
+    ? "auth"
+    : clean.isRateLimitError
+      ? "quota"
+      : clean.isModelUnavailable
+        ? "model"
+        : clean.isNetworkError
+          ? "network"
+          : "other";
+  return new ProviderRequestError(clean.message, {
+    errorType,
+    statusCode: clean.statusCode,
+  });
 }
 
 export class GeminiProvider implements AIProvider {
@@ -131,8 +185,9 @@ export class GeminiProvider implements AIProvider {
   ): Promise<DiscoveredModel[]> {
     const apiKey = configuration.apiKey.trim();
     if (!apiKey) {
-      throw new Error(
-        "Google Gemini API key is missing. Add your API key in Settings > AI Provider."
+      throw new ProviderRequestError(
+        "Google Gemini API key is missing. Add your API key in Settings > AI Chat APIs.",
+        { errorType: "auth", statusCode: 401 }
       );
     }
 
@@ -192,7 +247,7 @@ export class GeminiProvider implements AIProvider {
         "Failed to discover available Google Gemini models.",
         this.name
       );
-      throw new Error(clean.message);
+      throw toProviderRequestError(clean);
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -200,9 +255,18 @@ export class GeminiProvider implements AIProvider {
 
   selectCompatibleModel(
     models: DiscoveredModel[],
-    excludedModelIds?: ReadonlySet<string>
+    excludedModelIds?: ReadonlySet<string>,
+    requiredCapability?: RequestCapability
   ): DiscoveredModel | null {
-    return selectBestCompatibleModel(models, excludedModelIds);
+    const filtered = models.filter((m) => {
+      if (!m.compatible) return false;
+      if (requiredCapability === "vision") return m.supportsVision !== false;
+      if (requiredCapability === "document_analysis") {
+        return m.supportsDocuments !== false;
+      }
+      return true;
+    });
+    return selectBestCompatibleModel(filtered, excludedModelIds);
   }
 
   async validateApiKey(
@@ -268,11 +332,11 @@ export class GeminiProvider implements AIProvider {
   ): Promise<GenerateContentResponse> {
     const contents = messages.map((msg) => ({
       role: msg.role === "assistant" ? ("model" as const) : ("user" as const),
-      parts: [{ text: msg.content.slice(0, 8000) }],
+      parts: buildGeminiParts(msg),
     }));
 
     const timeoutController = new AbortController();
-    const timeoutId = window.setTimeout(() => timeoutController.abort(), 25000);
+    const timeoutId = window.setTimeout(() => timeoutController.abort(), 30000);
     const combinedSignal = combineAbortSignals(
       externalSignal,
       timeoutController.signal
@@ -304,22 +368,29 @@ export class GeminiProvider implements AIProvider {
     messages: ProviderChatMessage[],
     systemInstruction: string,
     configuration: ProviderConfiguration,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: GenerateResponseOptions
   ): Promise<AIResponse> {
     const apiKey = configuration.apiKey.trim();
     if (!apiKey) {
-      throw new Error(
-        "Google Gemini API key is missing. Add your API key in Settings > AI Provider."
+      throw new ProviderRequestError(
+        "Google Gemini API key is missing. Add your API key in Settings > AI Chat APIs.",
+        { errorType: "auth", statusCode: 401 }
       );
     }
 
     const ai = new GoogleGenAI({ apiKey });
     const discovered = await this.discoverModels(configuration, { signal });
-    const primaryModel = this.selectCompatibleModel(discovered);
+    const primaryModel = this.selectCompatibleModel(
+      discovered,
+      undefined,
+      options?.requiredCapability
+    );
 
     if (!primaryModel) {
-      throw new Error(
-        "No compatible text-generation Gemini models are available for this API key."
+      throw new ProviderRequestError(
+        "No compatible Google Gemini models are available for this request capability.",
+        { errorType: "unsupported" }
       );
     }
 
@@ -335,14 +406,16 @@ export class GeminiProvider implements AIProvider {
 
       const reply = (response.text || "").trim();
       if (!reply) {
-        throw new Error(
-          "Google Gemini returned an empty response. Please retry."
+        throw new ProviderRequestError(
+          "Google Gemini returned an empty response. Please retry.",
+          { errorType: "other" }
         );
       }
 
       return {
         reply,
         providerId: "gemini",
+        modelId: primaryModel.id,
       };
     } catch (primaryErr) {
       if (signal?.aborted) {
@@ -363,7 +436,7 @@ export class GeminiProvider implements AIProvider {
         !cleanPrimary.isNetworkError;
 
       if (!canFallback) {
-        throw new Error(cleanPrimary.message);
+        throw toProviderRequestError(cleanPrimary);
       }
 
       const refreshed = await this.discoverModels(configuration, {
@@ -372,11 +445,12 @@ export class GeminiProvider implements AIProvider {
       });
       const fallbackModel = this.selectCompatibleModel(
         refreshed,
-        new Set([primaryModel.id])
+        new Set([primaryModel.id]),
+        options?.requiredCapability
       );
 
       if (!fallbackModel) {
-        throw new Error(cleanPrimary.message);
+        throw toProviderRequestError(cleanPrimary);
       }
 
       try {
@@ -391,14 +465,16 @@ export class GeminiProvider implements AIProvider {
 
         const retryReply = (retryResponse.text || "").trim();
         if (!retryReply) {
-          throw new Error(
-            "Google Gemini returned an empty response. Please retry."
+          throw new ProviderRequestError(
+            "Google Gemini returned an empty response. Please retry.",
+            { errorType: "other" }
           );
         }
 
         return {
           reply: retryReply,
           providerId: "gemini",
+          modelId: fallbackModel.id,
         };
       } catch (retryErr) {
         if (signal?.aborted) {
@@ -409,7 +485,7 @@ export class GeminiProvider implements AIProvider {
           "Failed to generate response from Google Gemini.",
           this.name
         );
-        throw new Error(cleanRetry.message);
+        throw toProviderRequestError(cleanRetry);
       }
     }
   }

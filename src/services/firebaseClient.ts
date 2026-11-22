@@ -3,7 +3,13 @@ import { getAuth } from "firebase/auth";
 import { doc, getDocFromServer, getFirestore } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 
-const app = initializeApp(firebaseConfig);
+if (!firebaseConfig.projectId || !firebaseConfig.firestoreDatabaseId) {
+  throw new Error(
+    "Missing required projectId or firestoreDatabaseId in firebase-applet-config.json."
+  );
+}
+
+export const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 

@@ -1,5 +1,6 @@
-import { Mic, MicOff, PhoneOff } from "lucide-react";
+import { Mic, MicOff, PhoneOff, VolumeX } from "lucide-react";
 import { APP_NAME, APP_SUBTITLE } from "../constants/jarvisDefaults";
+import { unlockAudioPlayback } from "../services/voiceService";
 import { JarvisOrb } from "./JarvisOrb";
 
 interface VoiceOnlyScreenProps {
@@ -8,6 +9,7 @@ interface VoiceOnlyScreenProps {
   liveCaption: string;
   voiceError: string | null;
   onToggleMic: () => void;
+  onStopSpeaking: () => void;
   onEndSession: () => void;
 }
 
@@ -17,6 +19,7 @@ export function VoiceOnlyScreen({
   liveCaption,
   voiceError,
   onToggleMic,
+  onStopSpeaking,
   onEndSession,
 }: VoiceOnlyScreenProps) {
   const statusText =
@@ -27,6 +30,11 @@ export function VoiceOnlyScreen({
         : mode === "speaking"
           ? "Speaking..."
           : "Tap the orb or mic to speak";
+
+  const handleOrbOrMicTap = () => {
+    unlockAudioPlayback();
+    onToggleMic();
+  };
 
   return (
     <div className="flex h-full flex-col justify-between bg-[radial-gradient(circle_at_center,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_68%)] px-6 pt-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-top)))] pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
@@ -46,7 +54,7 @@ export function VoiceOnlyScreen({
           mode={mode}
           size="lg"
           useRingEmblem={useRingEmblem}
-          onClick={onToggleMic}
+          onClick={handleOrbOrMicTap}
         />
 
         <p className="mt-8 font-display text-xl font-medium text-white">
@@ -67,10 +75,10 @@ export function VoiceOnlyScreen({
       </div>
 
       {/* Voice Session Controls */}
-      <div className="flex items-center justify-center gap-6">
+      <div className="flex items-center justify-center gap-4">
         <button
           type="button"
-          onClick={onToggleMic}
+          onClick={handleOrbOrMicTap}
           aria-label={mode === "listening" ? "Stop listening" : "Start listening"}
           className={`flex h-14 w-14 items-center justify-center rounded-full border transition-colors ${
             mode === "listening"
@@ -84,6 +92,18 @@ export function VoiceOnlyScreen({
             <Mic className="h-6 w-6" />
           )}
         </button>
+
+        {mode === "speaking" && (
+          <button
+            type="button"
+            onClick={onStopSpeaking}
+            aria-label="Stop speaking"
+            className="flex h-14 items-center gap-2 rounded-full border border-sky-400/35 bg-sky-500/15 px-5 text-sm font-medium text-sky-200 hover:bg-sky-500/25 transition-colors"
+          >
+            <VolumeX className="h-5 w-5" />
+            <span>Mute</span>
+          </button>
+        )}
 
         <button
           type="button"

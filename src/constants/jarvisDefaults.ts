@@ -1,4 +1,15 @@
-import type { AssistantSettings, VoiceProfile } from "../types/jarvis";
+import type {
+  AssistantSettings,
+  CustomInstructionsProfile,
+  ImageFileSettings,
+  ImageGenSlotId,
+  MemoryLimitsConfig,
+  NeuralSettings,
+  VoiceApiSettings,
+  VoiceProfile,
+  VoiceProviderCapabilities,
+  VoiceProviderId,
+} from "../types/jarvis";
 
 export const APP_NAME = "JARVIS";
 export const APP_SUBTITLE = "Your Personal AI Assistant";
@@ -55,6 +66,144 @@ export const DEFAULT_SETTINGS: AssistantSettings = {
   saveChatHistory: true,
   appearanceTheme: "midnight",
   useRingEmblem: false,
+};
+
+export const DEFAULT_NEURAL_SETTINGS: NeuralSettings = {
+  enableProviderFallback: true,
+  enablePrivacyRedaction: true,
+  maxContextTurns: 8,
+  maxRetrievedMemories: 4,
+  includeMemoryInChat: true,
+  includeMemoryInVoice: true,
+  signOutRetentionPolicy: "preserve_uid_vault",
+};
+
+export const DEFAULT_MEMORY_LIMITS: MemoryLimitsConfig = {
+  maxItems: 100,
+  maxTotalBytes: 128 * 1024,
+  defaultTtlDays: null,
+  autoExtractExplicitCues: true,
+};
+
+export const DEFAULT_CUSTOM_INSTRUCTIONS: CustomInstructionsProfile = {
+  personaTone: "Balanced, sharp, respectful mobile assistant",
+  responseStyle:
+    "Give clear, helpful, well-structured answers tailored for quick mobile reading.",
+  alwaysFollowRules: "",
+  avoidRules: "",
+  includeInChat: true,
+  includeInVoice: true,
+  updatedAtMs: 0,
+};
+
+export const DEFAULT_IMAGE_FILE_SETTINGS: ImageFileSettings = {
+  visionProviderPreference: "active_chat",
+  documentProviderPreference: "active_chat",
+  autoImageGenFallbackOpenAI: false,
+  maxTempMediaItems: 8,
+};
+
+export const IMAGE_GEN_SLOT_ORDER: ImageGenSlotId[] = [
+  "gemini_image_primary",
+  "gemini_image_fallback_1",
+  "gemini_image_fallback_2",
+];
+
+export const IMAGE_GEN_SLOT_LABELS: Record<ImageGenSlotId, string> = {
+  gemini_image_primary: "Primary Gemini Image API",
+  gemini_image_fallback_1: "Fallback Gemini Image API 1",
+  gemini_image_fallback_2: "Fallback Gemini Image API 2",
+};
+
+export const DEFAULT_VOICE_API_SETTINGS: VoiceApiSettings = {
+  providerId: "device",
+  voiceOptionId: "liam",
+  speechRate: 1.0,
+  fallbackToDevice: true,
+  preferNativeVoiceModeAudio: true,
+};
+
+export const VOICE_PROVIDER_CATALOG: Record<
+  VoiceProviderId,
+  {
+    id: VoiceProviderId;
+    name: string;
+    requiresApiKey: boolean;
+    keyPlaceholder: string;
+    capabilities: VoiceProviderCapabilities;
+    defaultVoices: Array<{ id: string; label: string; description?: string }>;
+  }
+> = {
+  device: {
+    id: "device",
+    name: "Android / Device Speech",
+    requiresApiKey: false,
+    keyPlaceholder: "",
+    capabilities: {
+      speechRecognition: true,
+      textToSpeech: true,
+      realtimeConversation: false,
+    },
+    defaultVoices: VOICE_PROFILES.map((p) => ({
+      id: p.id,
+      label: `${p.name} (${p.tone})`,
+      description: p.langHint,
+    })),
+  },
+  gemini: {
+    id: "gemini",
+    name: "Google Gemini Speech (TTS)",
+    requiresApiKey: true,
+    keyPlaceholder: "AIza...",
+    capabilities: {
+      speechRecognition: false,
+      textToSpeech: true,
+      realtimeConversation: true,
+    },
+    defaultVoices: [
+      { id: "Kore", label: "Kore (Clear & articulate)" },
+      { id: "Puck", label: "Puck (Warm & expressive)" },
+      { id: "Charon", label: "Charon (Deep & steady)" },
+      { id: "Fenrir", label: "Fenrir (Bold & crisp)" },
+      { id: "Zephyr", label: "Zephyr (Bright & calm)" },
+    ],
+  },
+  elevenlabs: {
+    id: "elevenlabs",
+    name: "ElevenLabs Speech",
+    requiresApiKey: true,
+    keyPlaceholder: "sk_...",
+    capabilities: {
+      speechRecognition: false,
+      textToSpeech: true,
+      realtimeConversation: false,
+    },
+    defaultVoices: [
+      { id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah (Natural)" },
+      { id: "JBFqnCBsd6RMkjVDRZzb", label: "George (Warm)" },
+      { id: "TX3LPaxmHKxFdv7VOQHJ", label: "Liam (Crisp)" },
+      { id: "pFZP5JQG7iQjIQuC4Bku", label: "Lily (Refined)" },
+    ],
+  },
+  openai: {
+    id: "openai",
+    name: "OpenAI Speech",
+    requiresApiKey: true,
+    keyPlaceholder: "sk-...",
+    capabilities: {
+      speechRecognition: false,
+      textToSpeech: true,
+      realtimeConversation: false,
+    },
+    defaultVoices: [
+      { id: "alloy", label: "Alloy (Balanced)" },
+      { id: "echo", label: "Echo (Warm)" },
+      { id: "fable", label: "Fable (Expressive)" },
+      { id: "onyx", label: "Onyx (Deep)" },
+      { id: "nova", label: "Nova (Bright)" },
+      { id: "shimmer", label: "Shimmer (Calm)" },
+    ],
+  },
 };
 
 export const PROMPT_SUGGESTIONS = [

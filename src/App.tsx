@@ -13,6 +13,7 @@ import {
   APP_SUBTITLE,
   COMPANY_ATTRIBUTION,
   DEFAULT_SETTINGS,
+  DEFAULT_VOICE_API_SETTINGS,
   VOICE_PROFILES,
 } from "./constants/jarvisDefaults";
 import { useMobileNavigation } from "./hooks/useMobileNavigation";
@@ -22,6 +23,10 @@ import {
   subscribeToAuthState,
   updateUserDisplayName,
 } from "./services/authRepository";
+import {
+  bindGoogleDriveSessionToUid,
+  clearGoogleDriveToken,
+} from "./services/backup/googleDriveAuth";
 import {
   configureProvider,
   deleteProviderKey,
@@ -33,9 +38,18 @@ import {
   testProvider,
 } from "./services/chatRepository";
 import {
+  getSignOutRetentionPolicy,
+  getVoiceApiSettings,
+  wipeUidAccountData,
+} from "./services/localAccountStore";
+import { clearNeuralTraces } from "./services/neural/neuralController";
+import { PROVIDER_CATALOG } from "./services/providers/providerRegistry";
+import {
   getLocalActiveProvider,
   setLocalActiveProvider,
+  wipeUidKeystoreSecrets,
 } from "./services/secureKeyStorage";
+import { clearTempMediaItems } from "./services/storageBudgetService";
 import {
   addMessageToThread,
   clearAllUserThreads,
@@ -52,17 +66,18 @@ import {
   speakText,
   startVoiceDictation,
   stopSpeaking,
+  unlockAudioPlayback,
 } from "./services/voiceService";
 import type {
   AssistantSettings,
   AuthenticatedUser,
   AuthScreen,
+  ChatAttachment,
   ChatMessage,
   ConversationThread,
-  MobileScreen,
   ProviderId,
   PublicProviderView,
-  SettingsSection,
+  VoiceApiSettings,
   VoiceProfile,
 } from "./types/jarvis";
 
@@ -103,6 +118,9 @@ export default function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceCaption, setVoiceCaption] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceApiSettings, setVoiceApiSettings] = useState<VoiceApiSettings>(
+    DEFAULT_VOICE_API_SETTINGS
+  );
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const providerFetchSeqRef = useRef(0);
@@ -262,6 +280,16 @@ export default function App() {
     }
   }, [syncedUid]);
 
+  // Sync per-UID local voice & Google Drive session state immediately when activeUid changes
+  useEffect(() => {
+    bindGoogleDriveSessionToUid(activeUid);
+    if (activeUid) {
+      setVoiceApiSettings(getVoiceApiSettings(activeUid));
+    } else {
+      setVoiceApiSettings(DEFAULT_VOICE_API_SETTINGS);
+    }
+  }, [activeUid]);
+
   // Hydrate per-user Firestore profile, thread list, and provider vault once token claims are fresh
   useEffect(() => {
     const currentAuthUser = authUserRef.current;
@@ -382,15 +410,22 @@ export default function App() {
     VOICE_PROFILES.find((v) => v.id === settings.voiceId) || VOICE_PROFILES[2];
 
   const handleSpeak = useCallback(
-    (text: string) => {
+    (text: string, utteranceKey?: string) => {
+      setVoiceError(null);
       speakText(
         text,
         activeVoiceProfile,
         () => setIsSpeaking(true),
-        () => setIsSpeaking(false)
+        () => setIsSpeaking(false),
+        {
+          uid: activeUid,
+          voiceApiSettings,
+          utteranceKey,
+          onError: (msg) => setVoiceError(msg),
+        }
       );
     },
-    [activeVoiceProfile]
+    [activeVoiceProfile, activeUid, voiceApiSettings]
   );
 
   const handleStopSpeaking = useCallback(() => {
@@ -435,7 +470,11 @@ export default function App() {
     async (
       threadId: string,
       conversationHistory: ChatMessage[],
-      options?: { voiceOnly?: boolean }
+      options?: {
+        voiceOnly?: boolean;
+        attachments?: ChatAttachment[];
+        explicitImageGen?: boolean;
+      }
     ) => {
       if (!activeUid) return;
 
@@ -458,22 +497,51 @@ export default function App() {
           uid: activeUid,
           messages: conversationHistory,
           settings: effectiveSettings,
+          pendingAttachments: options?.attachments,
+          explicitImageGen: options?.explicitImageGen,
           voiceMode: Boolean(options?.voiceOnly),
           signal: controller.signal,
         });
 
         const assistantId = `msg_${Date.now()}_a`;
         const tsLabel = nowTimeLabel();
+        const providerDisplayName =
+          result.providerId === "google_gemini_image"
+            ? "Google Gemini Image"
+            : result.providerId === "local_gate"
+              ? "JARVIS Neural Gate"
+              : PROVIDER_CATALOG[result.providerId as ProviderId]?.name ||
+                result.providerId;
+
         const assistantMessage: ChatMessage = {
           id: assistantId,
           role: "assistant",
           content: result.reply,
           timestamp: tsLabel,
+          generatedImage: result.generatedMedia
+            ? {
+                id: result.generatedMedia.id,
+                mimeType: result.generatedMedia.mimeType,
+                dataUrl: result.generatedMedia.dataUrl,
+                promptSummary: result.generatedMedia.promptSummary,
+                slotUsed: result.slotUsed || result.generatedMedia.slotId,
+              }
+            : undefined,
+          neuralMeta: result.capability
+            ? {
+                providerLabel: `${providerDisplayName}${
+                  result.modelId ? ` (${result.modelId})` : ""
+                }`,
+                capability: result.capability,
+                memoriesUsed: result.memoriesUsed || 0,
+                fallbackUsed: result.fallbackUsed,
+              }
+            : undefined,
         };
 
         appendEphemeral(threadId, assistantMessage);
 
-        if (settings.saveChatHistory) {
+        if (settings.saveChatHistory && !result.generatedMedia) {
           await addMessageToThread({
             uid: activeUid,
             threadId,
@@ -486,9 +554,9 @@ export default function App() {
 
         if (options?.voiceOnly) {
           setVoiceCaption(result.reply);
-          handleSpeak(result.reply);
+          handleSpeak(result.reply, assistantId);
         } else if (settings.autoSpeakInChat) {
-          handleSpeak(result.reply);
+          handleSpeak(result.reply, assistantId);
         }
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") {
@@ -520,9 +588,22 @@ export default function App() {
   );
 
   const handleSendMessage = useCallback(
-    async (rawText: string, options?: { voiceOnly?: boolean }) => {
+    async (
+      rawText: string,
+      options?: {
+        voiceOnly?: boolean;
+        attachments?: ChatAttachment[];
+        explicitImageGen?: boolean;
+      }
+    ) => {
       const text = rawText.trim();
-      if (!text || isGenerating || !activeUid) return;
+      const hasAttachments = Boolean(
+        options?.attachments && options.attachments.length > 0
+      );
+      if ((!text && !hasAttachments) || isGenerating || !activeUid) return;
+
+      // Unlock WebView/Chrome audio playback inside the initiating user interaction
+      unlockAudioPlayback();
 
       const threadId = activeThreadId || createDraftId();
       if (!activeThreadId) {
@@ -536,11 +617,20 @@ export default function App() {
         role: "user",
         content: text,
         timestamp: tsLabel,
+        attachments: options?.attachments?.map((a) => ({
+          id: a.id,
+          kind: a.kind,
+          name: a.name,
+          mimeType: a.mimeType,
+          sizeBytes: a.sizeBytes,
+          previewDataUrl: a.previewDataUrl,
+        })),
       };
 
       const isFirst = activeMessages.length === 0;
       const derivedTitle = isFirst
-        ? text.slice(0, 40) + (text.length > 40 ? "..." : "")
+        ? (text || options?.attachments?.[0]?.name || "New Chat").slice(0, 40) +
+          (text.length > 40 ? "..." : "")
         : "New Chat";
 
       appendEphemeral(threadId, userMessage);
@@ -556,7 +646,7 @@ export default function App() {
           threadId,
           messageId: userMsgId,
           role: "user",
-          content: text,
+          content: text || "[Attachment]",
           timestampLabel: tsLabel,
         });
       }
@@ -821,8 +911,20 @@ export default function App() {
   );
 
   const handleLogout = useCallback(async () => {
+    const uidToSignOut = authUserRef.current?.uid || null;
     handleStopGeneration();
     cleanupVoiceSession();
+    clearGoogleDriveToken();
+
+    if (uidToSignOut) {
+      clearTempMediaItems(uidToSignOut);
+      clearNeuralTraces(uidToSignOut);
+      if (getSignOutRetentionPolicy(uidToSignOut) === "wipe_local_on_signout") {
+        wipeUidAccountData(uidToSignOut);
+        await wipeUidKeystoreSecrets(uidToSignOut);
+      }
+    }
+
     await logoutUser();
     setDrawerOpen(false);
     resetToHome();
@@ -914,17 +1016,18 @@ export default function App() {
                 activeProviderInfo={activeProviderInfo}
                 isGenerating={isGenerating}
                 isSpeaking={isSpeaking}
+                voiceError={voiceError}
                 onOpenMenu={() => setDrawerOpen(true)}
                 onOpenAiProvider={() =>
                   navigateTo("settings", { settingsSection: "ai_provider" })
                 }
                 onNewChat={handleNewChat}
-                onSendMessage={(text) => handleSendMessage(text)}
+                onSendMessage={(text, opts) => handleSendMessage(text, opts)}
                 onStopGeneration={handleStopGeneration}
                 onRegenerateMessage={handleRegenerateMessage}
                 onRetryFailedMessage={handleRetryFailedMessage}
                 onEnterVoiceMode={handleEnterVoiceMode}
-                onSpeakMessage={handleSpeak}
+                onSpeakMessage={(text) => handleSpeak(text)}
                 onStopSpeaking={handleStopSpeaking}
               />
             )}
@@ -936,6 +1039,7 @@ export default function App() {
                 liveCaption={voiceCaption}
                 voiceError={voiceError}
                 onToggleMic={handleToggleVoiceMic}
+                onStopSpeaking={handleStopSpeaking}
                 onEndSession={handleEndVoiceSession}
               />
             )}
@@ -951,6 +1055,7 @@ export default function App() {
                 section={settingsSection}
                 threadCount={threads.length}
                 isSpeaking={isSpeaking}
+                voiceError={voiceError}
                 closeModalRef={settingsCloseModalRef}
                 onSelectSection={(sec) =>
                   navigateTo("settings", { settingsSection: sec })
@@ -965,15 +1070,28 @@ export default function App() {
                 onConfigureProvider={handleConfigureProvider}
                 onTestProvider={handleTestProvider}
                 onRemoveProviderKey={handleRemoveProviderKey}
-                onPreviewVoice={(profile) =>
+                onPreviewVoice={(profile, overrideVoiceSettings) => {
+                  setVoiceError(null);
                   speakText(
                     `Hello ${settings.userName || authUser.displayName || "there"}, this is JARVIS, your personal AI assistant.`,
                     profile,
                     () => setIsSpeaking(true),
-                    () => setIsSpeaking(false)
-                  )
-                }
+                    () => setIsSpeaking(false),
+                    {
+                      uid: activeUid,
+                      voiceApiSettings: overrideVoiceSettings || voiceApiSettings,
+                      onError: (msg) => setVoiceError(msg),
+                    }
+                  );
+                }}
                 onStopSpeaking={handleStopSpeaking}
+                onVoiceSettingsChanged={(next) => setVoiceApiSettings(next)}
+                onRestoreComplete={() => {
+                  if (activeUid) {
+                    setVoiceApiSettings(getVoiceApiSettings(activeUid));
+                    void refreshProviders();
+                  }
+                }}
                 onClearAllHistory={handleClearAllHistory}
                 onLogout={handleLogout}
               />
