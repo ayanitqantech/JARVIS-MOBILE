@@ -1,11 +1,29 @@
-import { getSafeApiOriginLabel, resolveApiUrl } from "../config/apiConfig";
 import type {
   AssistantSettings,
   ChatMessage,
   ProviderId,
   PublicProviderView,
 } from "../types/jarvis";
-import { getFreshIdToken } from "./authRepository";
+import {
+  getProviderImplementation,
+  PROVIDER_CATALOG,
+  PROVIDER_IDS,
+  resolveModelForProvider,
+} from "./providers/providerRegistry";
+import {
+  buildJarvisSystemInstruction,
+  validateCustomEndpoint,
+} from "./providers/systemPromptBuilder";
+import {
+  getLocalApiKey,
+  getLocalProviderPrefs,
+  getStorageMode,
+  maskApiKey,
+  removeLocalApiKey,
+  sanitizeSecretString,
+  setLocalApiKey,
+  setLocalProviderPrefs,
+} from "./secureKeyStorage";
 
 export interface ProviderStatePayload {
   activeProvider: ProviderId;
@@ -17,182 +35,106 @@ export interface ChatCompletionResult {
   providerId: ProviderId;
 }
 
-export class ApiRequestError extends Error {
-  readonly status: number;
-  readonly code?: string;
+interface ProviderRuntimeStatus {
+  connectionStatus: "connected" | "configured" | "missing_key" | "error";
+  lastStatusMessage: string;
+}
 
-  constructor(message: string, status: number, code?: string) {
-    super(message);
-    this.name = "ApiRequestError";
-    this.status = status;
-    this.code = code;
-  }
+const runtimeStatusMap = new Map<string, ProviderRuntimeStatus>();
+
+function statusKey(uid: string, providerId: ProviderId): string {
+  return `${uid}:${providerId}`;
 }
 
 export function sanitizeDiagnosticMessage(raw: string): string {
-  return raw
-    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
-    .replace(
-      /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-[0-9A-Za-z\-_]{12,})\b/g,
-      "[REDACTED_KEY]"
-    )
-    .trim()
-    .slice(0, 260);
+  return sanitizeSecretString(raw);
 }
 
-function logApiDiagnostic(
-  method: string,
-  path: string,
-  status: number,
-  message: string
-): void {
-  console.warn("[JARVIS API]", {
-    method,
-    path,
-    status,
-    error: sanitizeDiagnosticMessage(message),
-  });
-}
+async function buildPublicProviders(
+  uid: string
+): Promise<PublicProviderView[]> {
+  const storageMode = getStorageMode();
 
-async function authHeaders(
-  forceRefresh = false,
-  extra?: Record<string, string>
-) {
-  const token = await getFreshIdToken(forceRefresh);
-  return {
-    Authorization: `Bearer ${token}`,
-    ...(extra || {}),
-  };
-}
+  return await Promise.all(
+    PROVIDER_IDS.map(async (id) => {
+      const meta = PROVIDER_CATALOG[id];
+      const apiKey = await getLocalApiKey(uid, id);
+      const prefs = getLocalProviderPrefs(uid, id);
+      const hasApiKey = Boolean(apiKey.trim());
+      const selectedModel = resolveModelForProvider(id, prefs.model);
+      const customEndpoint = meta.supportsCustomEndpoint
+        ? prefs.customEndpoint || ""
+        : "";
 
-async function fetchApiJson<T = Record<string, unknown>>(params: {
-  path: string;
-  method?: "GET" | "POST" | "DELETE";
-  body?: unknown;
-  signal?: AbortSignal;
-  allowStatusCodes?: number[];
-}): Promise<{ status: number; data: T }> {
-  const method = params.method || "GET";
-  const url = resolveApiUrl(params.path);
-  const extraHeaders =
-    params.body !== undefined ? { "Content-Type": "application/json" } : undefined;
-  const serializedBody =
-    params.body !== undefined ? JSON.stringify(params.body) : undefined;
+      const cached = runtimeStatusMap.get(statusKey(uid, id));
+      let connectionStatus: PublicProviderView["connectionStatus"];
+      let lastStatusMessage: string;
 
-  const execute = async (forceRefresh: boolean) =>
-    fetch(url, {
-      method,
-      headers: await authHeaders(forceRefresh, extraHeaders),
-      signal: params.signal,
-      body: serializedBody,
-    });
+      if (!hasApiKey) {
+        connectionStatus = "missing_key";
+        lastStatusMessage =
+          cached?.connectionStatus === "missing_key"
+            ? cached.lastStatusMessage
+            : `Add your own ${meta.name} API key to enable direct requests.`;
+      } else if (cached && cached.connectionStatus !== "missing_key") {
+        connectionStatus = cached.connectionStatus;
+        lastStatusMessage = cached.lastStatusMessage;
+      } else {
+        connectionStatus = "configured";
+        lastStatusMessage =
+          storageMode === "android_keystore"
+            ? "Encrypted locally with Android Keystore."
+            : "Stored in browser session memory.";
+      }
 
-  let res: Response;
-  try {
-    res = await execute(false);
-    if (res.status === 401 && !params.signal?.aborted) {
-      res = await execute(true);
-    }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw err;
-    }
-    const origin = getSafeApiOriginLabel();
-    const rawMsg =
-      err instanceof Error ? err.message : "Network request failed.";
-    const safeMsg = `Unable to reach the JARVIS backend (${origin}). Check your internet connection, CORS settings, and backend deployment.`;
-    logApiDiagnostic(method, params.path, 0, `${rawMsg} -> ${safeMsg}`);
-    throw new ApiRequestError(safeMsg, 0, "NETWORK_ERROR");
-  }
-
-  const contentType = (res.headers.get("content-type") || "").toLowerCase();
-  const isJson = contentType.includes("application/json");
-
-  if (!isJson) {
-    const origin = getSafeApiOriginLabel();
-    const msg =
-      res.status === 404
-        ? `Backend endpoint ${params.path} returned HTTP 404 from ${origin}. Ensure the JARVIS backend is deployed at this URL.`
-        : `Backend returned an unexpected non-JSON response (HTTP ${res.status}) from ${origin}. Check backend deployment and auth proxy settings.`;
-    logApiDiagnostic(
-      method,
-      params.path,
-      res.status,
-      `Non-JSON content-type="${contentType || "unknown"}"`
-    );
-    throw new ApiRequestError(msg, res.status || 502, "NON_JSON_RESPONSE");
-  }
-
-  const data = (await res.json().catch(() => null)) as
-    | (T & { error?: string; code?: string })
-    | null;
-
-  if (!data || typeof data !== "object") {
-    const msg = `Invalid JSON response from backend (HTTP ${res.status}).`;
-    logApiDiagnostic(method, params.path, res.status, msg);
-    throw new ApiRequestError(msg, res.status || 502, "INVALID_JSON");
-  }
-
-  const allowed = params.allowStatusCodes || [];
-  if (!res.ok && !allowed.includes(res.status)) {
-    const rawError =
-      typeof data.error === "string" && data.error.trim()
-        ? data.error.trim()
-        : `Request failed with HTTP ${res.status}.`;
-    const safeError = sanitizeDiagnosticMessage(rawError);
-    logApiDiagnostic(method, params.path, res.status, safeError);
-    throw new ApiRequestError(
-      safeError,
-      res.status,
-      typeof data.code === "string" ? data.code : undefined
-    );
-  }
-
-  return { status: res.status, data };
-}
-
-function parseProviderStatePayload(
-  data: Partial<ProviderStatePayload>,
-  path: string,
-  status: number
-): ProviderStatePayload {
-  if (!Array.isArray(data.providers)) {
-    const msg = `Backend response for ${path} did not include a provider list.`;
-    logApiDiagnostic("GET", path, status, msg);
-    throw new ApiRequestError(msg, status || 502, "MALFORMED_PROVIDER_PAYLOAD");
-  }
-
-  return {
-    activeProvider: data.activeProvider || "gemini",
-    providers: data.providers,
-  };
+      return {
+        providerId: id,
+        name: meta.name,
+        hasApiKey,
+        keySource: hasApiKey
+          ? storageMode === "android_keystore"
+            ? "local_keystore"
+            : "session_memory"
+          : "none",
+        storageMode,
+        maskedKey: maskApiKey(apiKey),
+        selectedModel,
+        supportedModels: meta.supportedModels,
+        customEndpoint,
+        supportsCustomEndpoint: meta.supportsCustomEndpoint,
+        connectionStatus,
+        lastStatusMessage,
+      };
+    })
+  );
 }
 
 export async function fetchProvidersState(
-  signal?: AbortSignal
+  uid: string,
+  activeProvider: ProviderId
 ): Promise<ProviderStatePayload> {
-  const { status, data } = await fetchApiJson<Partial<ProviderStatePayload>>({
-    path: "/api/providers",
-    method: "GET",
-    signal,
-  });
-  return parseProviderStatePayload(data, "/api/providers", status);
+  return {
+    activeProvider,
+    providers: await buildPublicProviders(uid),
+  };
 }
 
 export async function selectActiveProvider(
+  uid: string,
   providerId: ProviderId
 ): Promise<ProviderStatePayload> {
-  const { status, data } = await fetchApiJson<Partial<ProviderStatePayload>>({
-    path: "/api/providers/select",
-    method: "POST",
-    body: { providerId },
-  });
-  return parseProviderStatePayload(data, "/api/providers/select", status);
+  return {
+    activeProvider: providerId,
+    providers: await buildPublicProviders(uid),
+  };
 }
 
 export async function configureProvider(params: {
+  uid: string;
   providerId: ProviderId;
+  activeProvider: ProviderId;
   apiKey?: string;
+  model?: string;
   customEndpoint?: string;
   setActive?: boolean;
 }): Promise<{
@@ -201,116 +143,216 @@ export async function configureProvider(params: {
   activeProvider: ProviderId;
   providers: PublicProviderView[];
 }> {
-  const { status, data } = await fetchApiJson<
-    Partial<ProviderStatePayload> & { ok?: boolean; message?: string }
-  >({
-    path: "/api/providers/configure",
-    method: "POST",
-    body: params,
-  });
-  const parsed = parseProviderStatePayload(
-    data,
-    "/api/providers/configure",
-    status
+  const { uid, providerId } = params;
+  const meta = PROVIDER_CATALOG[providerId];
+  const provider = getProviderImplementation(providerId);
+  const existingPrefs = getLocalProviderPrefs(uid, providerId);
+
+  const nextModel = resolveModelForProvider(
+    providerId,
+    params.model ?? existingPrefs.model
   );
+
+  let nextEndpoint = existingPrefs.customEndpoint || "";
+  if (typeof params.customEndpoint === "string") {
+    nextEndpoint = meta.supportsCustomEndpoint
+      ? validateCustomEndpoint(params.customEndpoint) || ""
+      : "";
+  }
+
+  const incomingKey =
+    typeof params.apiKey === "string" ? params.apiKey.trim() : "";
+
+  if (incomingKey) {
+    const testResult = await provider.testConnection({
+      providerId,
+      apiKey: incomingKey,
+      model: nextModel,
+      customEndpoint: nextEndpoint || undefined,
+      thinkingLevel: "MEDIUM",
+      fallbackEnabled: true,
+    });
+
+    if (!testResult.ok) {
+      throw new Error(
+        `Key validation failed; existing configuration preserved. ${sanitizeDiagnosticMessage(
+          testResult.message
+        )}`
+      );
+    }
+
+    await setLocalApiKey(uid, providerId, incomingKey);
+    setLocalProviderPrefs(uid, providerId, {
+      model: nextModel,
+      customEndpoint: nextEndpoint || undefined,
+    });
+    runtimeStatusMap.set(statusKey(uid, providerId), {
+      connectionStatus: "connected",
+      lastStatusMessage: testResult.message,
+    });
+
+    const nextActive = params.setActive ? providerId : params.activeProvider;
+    return {
+      ok: true,
+      message: `${meta.name} API key validated and encrypted locally.`,
+      activeProvider: nextActive,
+      providers: await buildPublicProviders(uid),
+    };
+  }
+
+  setLocalProviderPrefs(uid, providerId, {
+    model: nextModel,
+    customEndpoint: nextEndpoint || undefined,
+  });
+
+  const existingKey = await getLocalApiKey(uid, providerId);
+  if (existingKey.trim()) {
+    runtimeStatusMap.set(statusKey(uid, providerId), {
+      connectionStatus: "configured",
+      lastStatusMessage: `Model set to ${nextModel}.`,
+    });
+  }
+
+  const nextActive = params.setActive ? providerId : params.activeProvider;
   return {
     ok: true,
-    message: data.message || "Configuration updated.",
-    activeProvider: parsed.activeProvider,
-    providers: parsed.providers,
+    message: `${meta.name} settings saved locally.`,
+    activeProvider: nextActive,
+    providers: await buildPublicProviders(uid),
   };
 }
 
-export async function testProvider(providerId: ProviderId): Promise<{
+export async function testProvider(
+  uid: string,
+  providerId: ProviderId,
+  activeProvider: ProviderId
+): Promise<{
   ok: boolean;
   latencyMs: number;
   message: string;
   activeProvider: ProviderId;
   providers: PublicProviderView[];
 }> {
-  const { status, data } = await fetchApiJson<
-    Partial<ProviderStatePayload> & {
-      ok?: boolean;
-      latencyMs?: number;
-      message?: string;
-      error?: string;
-    }
-  >({
-    path: "/api/providers/test",
-    method: "POST",
-    body: { providerId },
-    allowStatusCodes: [400],
+  const provider = getProviderImplementation(providerId);
+  const apiKey = await getLocalApiKey(uid, providerId);
+  const prefs = getLocalProviderPrefs(uid, providerId);
+  const selectedModel = resolveModelForProvider(providerId, prefs.model);
+
+  const result = await provider.testConnection({
+    providerId,
+    apiKey,
+    model: selectedModel,
+    customEndpoint: PROVIDER_CATALOG[providerId].supportsCustomEndpoint
+      ? prefs.customEndpoint || undefined
+      : undefined,
+    thinkingLevel: "MEDIUM",
+    fallbackEnabled: false,
   });
 
-  if (status === 400 && !Array.isArray(data.providers)) {
-    throw new ApiRequestError(
-      sanitizeDiagnosticMessage(
-        String(data.error || data.message || "Connection test failed.")
-      ),
-      status
-    );
-  }
+  const cleanMessage = sanitizeDiagnosticMessage(result.message);
+  runtimeStatusMap.set(statusKey(uid, providerId), {
+    connectionStatus: result.ok
+      ? "connected"
+      : result.status === "missing_key"
+        ? "missing_key"
+        : "error",
+    lastStatusMessage: cleanMessage,
+  });
 
-  const parsed = parseProviderStatePayload(
-    data,
-    "/api/providers/test",
-    status
-  );
   return {
-    ok: Boolean(data.ok),
-    latencyMs: Number(data.latencyMs || 0),
-    message: sanitizeDiagnosticMessage(
-      String(data.message || data.error || "Connection test finished.")
-    ),
-    activeProvider: parsed.activeProvider,
-    providers: parsed.providers,
+    ok: result.ok,
+    latencyMs: result.latencyMs,
+    message: cleanMessage,
+    activeProvider,
+    providers: await buildPublicProviders(uid),
   };
 }
 
 export async function deleteProviderKey(
-  providerId: ProviderId
+  uid: string,
+  providerId: ProviderId,
+  activeProvider: ProviderId
 ): Promise<ProviderStatePayload> {
-  const path = `/api/providers/${providerId}/key`;
-  const { status, data } = await fetchApiJson<Partial<ProviderStatePayload>>({
-    path,
-    method: "DELETE",
+  await removeLocalApiKey(uid, providerId);
+  runtimeStatusMap.set(statusKey(uid, providerId), {
+    connectionStatus: "missing_key",
+    lastStatusMessage: "API key deleted from device.",
   });
-  return parseProviderStatePayload(data, path, status);
+
+  return {
+    activeProvider,
+    providers: await buildPublicProviders(uid),
+  };
 }
 
 export async function requestChatCompletion(params: {
+  uid: string;
   messages: ChatMessage[];
   settings: AssistantSettings;
   voiceMode?: boolean;
   signal?: AbortSignal;
 }): Promise<ChatCompletionResult> {
-  const { data } = await fetchApiJson<{
-    reply?: string;
-    providerId?: ProviderId;
-  }>({
-    path: "/api/chat",
-    method: "POST",
-    signal: params.signal,
-    body: {
-      messages: params.messages
-        .filter((m) => !m.error)
-        .map((m) => ({ role: m.role, content: m.content })),
-      providerId: params.settings.activeProvider,
-      systemInstruction: params.settings.personalization,
-      userName: params.settings.userName,
-      language: params.settings.language,
-      maxMemoryFragments: params.settings.maxMemoryFragments,
-      voiceMode: Boolean(params.voiceMode),
-    },
+  const providerId = params.settings.activeProvider;
+  const meta = PROVIDER_CATALOG[providerId];
+  const provider = getProviderImplementation(providerId);
+
+  const apiKey = (await getLocalApiKey(params.uid, providerId)).trim();
+  if (!apiKey) {
+    throw new Error(
+      `${meta.name} API key is missing. Add your own key in Settings > AI Provider.`
+    );
+  }
+
+  const maxFragments = Math.min(
+    Math.max(Number(params.settings.maxMemoryFragments) || 12, 2),
+    24
+  );
+
+  const sanitizedMessages = params.messages
+    .filter((m) => !m.error && typeof m.content === "string" && m.content.trim())
+    .slice(-maxFragments)
+    .map((m) => ({
+      role: m.role,
+      content: m.content.slice(0, 8000),
+    }));
+
+  if (sanitizedMessages.length === 0) {
+    throw new Error("Message content cannot be empty.");
+  }
+
+  const prefs = getLocalProviderPrefs(params.uid, providerId);
+  const selectedModel = resolveModelForProvider(providerId, prefs.model);
+
+  const systemInstruction = buildJarvisSystemInstruction({
+    userName: params.settings.userName || "User",
+    language: params.settings.language,
+    customInstructions: params.settings.personalization || "",
+    voiceMode: Boolean(params.voiceMode),
   });
 
-  const reply = String(data?.reply || "").trim();
+  const result = await provider.generateResponse(
+    sanitizedMessages,
+    systemInstruction,
+    {
+      providerId,
+      apiKey,
+      model: selectedModel,
+      customEndpoint: meta.supportsCustomEndpoint
+        ? prefs.customEndpoint || undefined
+        : undefined,
+      thinkingLevel: "MEDIUM",
+      fallbackEnabled: true,
+    },
+    params.signal
+  );
+
+  const reply = result.reply.trim();
   if (!reply) {
     throw new Error("AI provider returned an empty response. Please retry.");
   }
 
   return {
     reply,
-    providerId: data.providerId || params.settings.activeProvider,
+    providerId: result.providerId,
   };
 }

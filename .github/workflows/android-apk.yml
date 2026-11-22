@@ -24,7 +24,6 @@ jobs:
           test -f android/gradlew
           test -f android/settings.gradle
           test -f android/app/build.gradle
-          test -f .env.android
 
       - name: Set up Node.js
         uses: actions/setup-node@v4

@@ -100,7 +100,6 @@ export default function App() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
-  const providerAbortRef = useRef<AbortController | null>(null);
   const providerFetchSeqRef = useRef(0);
   const stopDictationRef = useRef<(() => void) | null>(null);
   const settingsCloseModalRef = useRef<(() => boolean) | null>(null);
@@ -217,51 +216,42 @@ export default function App() {
   const refreshProviders = useCallback(async () => {
     if (!syncedUid) return;
 
-    providerAbortRef.current?.abort();
-    const controller = new AbortController();
-    providerAbortRef.current = controller;
     const seq = ++providerFetchSeqRef.current;
-
     setProvidersLoading(true);
     setProvidersError(null);
 
     try {
-      const payload = await fetchProvidersState(controller.signal);
-      if (seq !== providerFetchSeqRef.current || controller.signal.aborted) {
+      const payload = await fetchProvidersState(
+        syncedUid,
+        settings.activeProvider
+      );
+      if (seq !== providerFetchSeqRef.current) {
         return;
       }
       setProviders(payload.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return;
-      }
       if (seq !== providerFetchSeqRef.current) {
         return;
       }
       const message =
         err instanceof Error
           ? sanitizeDiagnosticMessage(err.message)
-          : "Unable to load AI providers.";
+          : "Unable to load local AI provider configuration.";
       setProvidersError(message);
     } finally {
       if (seq === providerFetchSeqRef.current) {
         setProvidersLoading(false);
-        if (providerAbortRef.current === controller) {
-          providerAbortRef.current = null;
-        }
       }
     }
-  }, [syncedUid]);
+  }, [syncedUid, settings.activeProvider]);
 
   // Hydrate per-user Firestore profile, thread list, and provider vault once token claims are fresh
   useEffect(() => {
     const currentAuthUser = authUserRef.current;
     if (!syncedUid || !currentAuthUser) {
       if (!activeUid) {
-        providerAbortRef.current?.abort();
-        providerAbortRef.current = null;
         providerFetchSeqRef.current += 1;
         setThreads([]);
         setPersistedMessages([]);
@@ -308,7 +298,6 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      providerAbortRef.current?.abort();
       unsubThreads();
     };
   }, [
@@ -427,6 +416,7 @@ export default function App() {
 
       try {
         const result = await requestChatCompletion({
+          uid: activeUid,
           messages: conversationHistory,
           settings,
           voiceMode: Boolean(options?.voiceOnly),
@@ -684,50 +674,79 @@ export default function App() {
 
   const handleSelectProvider = useCallback(
     async (providerId: ProviderId) => {
-      const data = await selectActiveProvider(providerId);
+      if (!activeUid) return;
+      const data = await selectActiveProvider(activeUid, providerId);
       setProviders(data.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
       handleUpdateSettings({ activeProvider: data.activeProvider });
     },
-    [handleUpdateSettings]
+    [activeUid, handleUpdateSettings]
   );
 
   const handleConfigureProvider = useCallback(
     async (params: {
       providerId: ProviderId;
       apiKey?: string;
+      model?: string;
       customEndpoint?: string;
       setActive?: boolean;
     }) => {
-      const result = await configureProvider(params);
+      if (!activeUid) {
+        throw new Error("Please sign in before configuring an AI provider.");
+      }
+      const result = await configureProvider({
+        ...params,
+        uid: activeUid,
+        activeProvider: settings.activeProvider,
+      });
       setProviders(result.providers);
       setProvidersLoaded(true);
       setProvidersError(null);
-      handleUpdateSettings({ activeProvider: result.activeProvider });
+      if (result.activeProvider !== settings.activeProvider) {
+        handleUpdateSettings({ activeProvider: result.activeProvider });
+      }
       return { ok: result.ok, message: result.message };
     },
-    [handleUpdateSettings]
+    [activeUid, settings.activeProvider, handleUpdateSettings]
   );
 
-  const handleTestProvider = useCallback(async (providerId: ProviderId) => {
-    const result = await testProvider(providerId);
-    setProviders(result.providers);
-    setProvidersLoaded(true);
-    setProvidersError(null);
-    return {
-      ok: result.ok,
-      latencyMs: result.latencyMs,
-      message: result.message,
-    };
-  }, []);
+  const handleTestProvider = useCallback(
+    async (providerId: ProviderId) => {
+      if (!activeUid) {
+        throw new Error("Please sign in before testing an AI provider.");
+      }
+      const result = await testProvider(
+        activeUid,
+        providerId,
+        settings.activeProvider
+      );
+      setProviders(result.providers);
+      setProvidersLoaded(true);
+      setProvidersError(null);
+      return {
+        ok: result.ok,
+        latencyMs: result.latencyMs,
+        message: result.message,
+      };
+    },
+    [activeUid, settings.activeProvider]
+  );
 
-  const handleRemoveProviderKey = useCallback(async (providerId: ProviderId) => {
-    const data = await deleteProviderKey(providerId);
-    setProviders(data.providers);
-    setProvidersLoaded(true);
-    setProvidersError(null);
-  }, []);
+  const handleRemoveProviderKey = useCallback(
+    async (providerId: ProviderId) => {
+      if (!activeUid) return;
+      const data = await deleteProviderKey(
+        activeUid,
+        providerId,
+        settings.activeProvider
+      );
+      setProviders(data.providers);
+      setProvidersLoaded(true);
+      setProvidersError(null);
+    },
+    [activeUid, settings.activeProvider]
+  );
 
   const handleUpdateDisplayName = useCallback(
     async (nextName: string) => {

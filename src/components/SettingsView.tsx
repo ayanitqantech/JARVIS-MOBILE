@@ -60,6 +60,7 @@ interface SettingsViewProps {
   onConfigureProvider: (params: {
     providerId: ProviderId;
     apiKey?: string;
+    model?: string;
     customEndpoint?: string;
     setActive?: boolean;
   }) => Promise<{ ok: boolean; message: string }>;
@@ -111,6 +112,7 @@ export function SettingsView({
   const [editingProvider, setEditingProvider] =
     useState<PublicProviderView | null>(null);
   const [draftApiKey, setDraftApiKey] = useState("");
+  const [draftModel, setDraftModel] = useState("");
   const [draftEndpoint, setDraftEndpoint] = useState("");
   const [providerBusyId, setProviderBusyId] = useState<ProviderId | null>(null);
   const [providerFeedback, setProviderFeedback] = useState<{
@@ -189,6 +191,7 @@ export function SettingsView({
     clearModalTimer();
     setEditingProvider(provider);
     setDraftApiKey("");
+    setDraftModel(provider.selectedModel);
     setDraftEndpoint(provider.customEndpoint);
     setModalFeedback(null);
   };
@@ -197,6 +200,7 @@ export function SettingsView({
     clearModalTimer();
     setEditingProvider(null);
     setDraftApiKey("");
+    setDraftModel("");
     setModalFeedback(null);
   };
 
@@ -212,7 +216,10 @@ export function SettingsView({
       const result = await onConfigureProvider({
         providerId: editingProvider.providerId,
         apiKey: draftApiKey.trim() || undefined,
-        customEndpoint: draftEndpoint.trim(),
+        model: draftModel || editingProvider.selectedModel,
+        customEndpoint: editingProvider.supportsCustomEndpoint
+          ? draftEndpoint.trim()
+          : undefined,
       });
       setModalFeedback({ ok: true, text: result.message });
       setDraftApiKey("");
@@ -476,7 +483,7 @@ export function SettingsView({
                   AI Providers
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Select your active AI provider, test connectivity, or manage API credentials. Switching providers preserves your chat history and personalization.
+                  Add your own API key, pick a model, and send requests directly to your chosen provider. Keys stay encrypted on your device and are never stored on any server.
                 </p>
               </div>
               {providersLoading && providers.length > 0 && (
@@ -667,11 +674,19 @@ export function SettingsView({
                         <span className="font-mono text-slate-200 truncate">
                           {provider.hasApiKey
                             ? `${provider.maskedKey}${
-                                provider.keySource === "environment"
-                                  ? " (Default)"
-                                  : ""
+                                provider.storageMode === "android_keystore"
+                                  ? " (Keystore)"
+                                  : " (Session)"
                               }`
                             : "Not set"}
+                        </span>
+                      </div>
+
+                      {/* Selected Model */}
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
+                        <span className="text-slate-400 shrink-0">Model</span>
+                        <span className="font-mono text-sky-200 truncate">
+                          {provider.selectedModel}
                         </span>
                       </div>
 
@@ -988,7 +1003,7 @@ export function SettingsView({
               Your profile, personalization preferences, and chat history are strictly isolated to your authenticated UID—whether in a verified account or an anonymous guest session—and can never be accessed by another user.
             </p>
             <p>
-              Provider API keys are never stored in browser storage, never saved to user profile documents, and are handled strictly on the server with masked display only.
+              Your API keys are stored strictly on your device—encrypted with Android Keystore on Android (or held only in active browser session memory during web preview)—and sent directly to your chosen AI provider. They are never saved to Firestore, Firebase Auth, or any backend server.
             </p>
           </div>
         )}
@@ -1040,6 +1055,27 @@ export function SettingsView({
 
             <div>
               <label
+                htmlFor="modal-provider-model"
+                className="block text-xs font-medium text-slate-300 mb-1.5"
+              >
+                Model
+              </label>
+              <select
+                id="modal-provider-model"
+                value={draftModel}
+                onChange={(e) => setDraftModel(e.target.value)}
+                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+              >
+                {editingProvider.supportedModels.map((modelOption) => (
+                  <option key={modelOption.id} value={modelOption.id}>
+                    {modelOption.label} — {modelOption.note}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
                 htmlFor="modal-api-key"
                 className="block text-xs font-medium text-slate-300 mb-1.5"
               >
@@ -1062,9 +1098,14 @@ export function SettingsView({
                 }
                 className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
               />
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                {editingProvider.storageMode === "android_keystore"
+                  ? "Encrypted locally using Android Keystore. Never sent to any intermediate server."
+                  : "Held in browser session memory only during web preview. Never sent to any intermediate server."}
+              </p>
             </div>
 
-            {editingProvider.providerId !== "gemini" ? (
+            {editingProvider.supportsCustomEndpoint ? (
               <div>
                 <label
                   htmlFor="modal-endpoint"
@@ -1083,7 +1124,7 @@ export function SettingsView({
               </div>
             ) : (
               <p className="text-[11px] text-slate-400">
-                Google Gemini uses the official Google AI API endpoint.
+                Google Gemini uses the official Google AI API endpoint directly from your device.
               </p>
             )}
 
