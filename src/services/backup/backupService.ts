@@ -332,9 +332,6 @@ export async function restoreFromEncryptedEnvelope(params: {
       if (prefs.neuralSettings) saveNeuralSettings(uid, prefs.neuralSettings);
       if (prefs.memoryLimits) saveMemoryLimitsConfig(uid, prefs.memoryLimits);
       if (prefs.voiceApiSettings) saveVoiceApiSettings(uid, prefs.voiceApiSettings);
-      if (prefs.imageFileSettings) {
-        saveImageFileSettings(uid, prefs.imageFileSettings);
-      }
       if (prefs.activeProvider) {
         setLocalActiveProvider(uid, prefs.activeProvider);
       }
@@ -343,6 +340,9 @@ export async function restoreFromEncryptedEnvelope(params: {
       }
       if (prefs.capabilityDefaults) {
         saveCapabilityDefaults(uid, prefs.capabilityDefaults);
+      }
+      if (prefs.imageFileSettings) {
+        saveImageFileSettings(uid, prefs.imageFileSettings);
       }
     }
 
@@ -403,9 +403,9 @@ export async function restoreFromEncryptedEnvelope(params: {
     saveNeuralSettings(uid, snapshot.neuralSettings);
     saveMemoryLimitsConfig(uid, snapshot.memoryLimits);
     saveVoiceApiSettings(uid, snapshot.voiceApiSettings);
-    saveImageFileSettings(uid, snapshot.imageFileSettings);
     saveStoredUniversalProviders(uid, snapshot.universalProviders);
     saveCapabilityDefaults(uid, snapshot.capabilityDefaults);
+    saveImageFileSettings(uid, snapshot.imageFileSettings);
     if (snapshot.activeProvider) {
       setLocalActiveProvider(uid, snapshot.activeProvider);
     }

@@ -361,10 +361,42 @@ export function getImageFileSettings(uid: string): ImageFileSettings {
 
 export function saveImageFileSettings(
   uid: string,
-  patch: Partial<ImageFileSettings>
+  patch: Partial<ImageFileSettings>,
+  options?: { skipCapabilitySync?: boolean }
 ): ImageFileSettings {
   const next = { ...getImageFileSettings(uid), ...patch };
   writeAccountJson(uid, "image_file_settings", next);
+
+  if (
+    !options?.skipCapabilitySync &&
+    (patch.imageGenProvider !== undefined ||
+      patch.imageGenInstanceId !== undefined ||
+      patch.imageGenModelId !== undefined ||
+      patch.allowExplicitImageFallback !== undefined ||
+      patch.strictFreeImageProtection !== undefined)
+  ) {
+    const currentCaps = getCapabilityDefaults(uid);
+    const resolvedInstanceId =
+      next.imageGenInstanceId?.trim() ||
+      (next.imageGenProvider === "google_gemini"
+        ? "gemini"
+        : next.imageGenProvider);
+    const updatedCaps: CapabilityDefaultsMap = {
+      ...currentCaps,
+      image_generation: {
+        ...currentCaps.image_generation,
+        providerInstanceId: resolvedInstanceId,
+        modelId: next.imageGenModelId,
+        allowFallback: Boolean(next.allowExplicitImageFallback),
+        strictFreeOnly:
+          next.strictFreeImageProtection ??
+          (next.imageGenProvider === "cloudflare" &&
+            !next.allowExplicitImageFallback),
+      },
+    };
+    writeAccountJson(uid, "capability_defaults", updatedCaps);
+  }
+
   return next;
 }
 
@@ -591,14 +623,18 @@ export function saveCapabilityDefaults(
           ? (imgBinding.providerInstanceId as ImageProviderId)
           : getImageFileSettings(uid).imageGenProvider;
 
-    saveImageFileSettings(uid, {
-      imageGenProvider: mappedImageProvider,
-      imageGenInstanceId: imgBinding.providerInstanceId,
-      imageGenModelId: imgBinding.modelId,
-      allowExplicitImageFallback: Boolean(imgBinding.allowFallback),
-      strictFreeImageProtection: imgBinding.strictFreeOnly ?? true,
-      userCustomizedImageDefault: true,
-    });
+    saveImageFileSettings(
+      uid,
+      {
+        imageGenProvider: mappedImageProvider,
+        imageGenInstanceId: imgBinding.providerInstanceId,
+        imageGenModelId: imgBinding.modelId,
+        allowExplicitImageFallback: Boolean(imgBinding.allowFallback),
+        strictFreeImageProtection: imgBinding.strictFreeOnly ?? true,
+        userCustomizedImageDefault: true,
+      },
+      { skipCapabilitySync: true }
+    );
   }
 
   return next;
@@ -621,14 +657,18 @@ export function bootstrapDefaultCapabilities(uid: string): {
   let appliedFreeImageDefault = false;
 
   if (!hasSavedImagePrefs && !hasSavedCapDefaults) {
-    imageSettings = saveImageFileSettings(uid, {
-      imageGenProvider: VERIFIED_FREE_IMAGE_DEFAULT.providerId,
-      imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-      imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
-      allowExplicitImageFallback: false,
-      strictFreeImageProtection: true,
-      userCustomizedImageDefault: false,
-    });
+    imageSettings = saveImageFileSettings(
+      uid,
+      {
+        imageGenProvider: VERIFIED_FREE_IMAGE_DEFAULT.providerId,
+        imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
+        imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+        allowExplicitImageFallback: false,
+        strictFreeImageProtection: true,
+        userCustomizedImageDefault: false,
+      },
+      { skipCapabilitySync: true }
+    );
     capDefaults = {
       ...capDefaults,
       image_generation: {

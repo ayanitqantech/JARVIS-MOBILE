@@ -442,11 +442,17 @@ export async function executeOpenAICompatibleImageGen(params: {
   prompt: string;
   aspectRatio: ImageAspectRatio;
   quality: ImageQualityTier;
+  numberOfImages?: number;
   referenceImage?: { mimeType: string; base64Data: string };
   extraHeaders?: Record<string, string>;
   useProxy?: boolean;
   signal?: AbortSignal;
-}): Promise<{ dataUrl: string; mimeType: string; modelId: string }> {
+}): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  modelId: string;
+  images?: Array<{ dataUrl: string; mimeType: string }>;
+}> {
   const isEdit = Boolean(params.referenceImage?.base64Data) && !params.baseUrl.includes("together.xyz");
   const url = resolveOpenAIEndpointUrl(
     params.baseUrl,
@@ -454,7 +460,7 @@ export async function executeOpenAICompatibleImageGen(params: {
   );
 
   const headers: Record<string, string> = {
-    Authorization: `Bearer ${params.apiKey.trim()}`,
+    ...(params.apiKey.trim() ? { Authorization: `Bearer ${params.apiKey.trim()}` } : {}),
     ...(params.extraHeaders || {}),
   };
 
@@ -462,6 +468,11 @@ export async function executeOpenAICompatibleImageGen(params: {
     params.aspectRatio,
     params.quality,
     params.modelId
+  );
+
+  const count = Math.min(
+    Math.max(Number(params.numberOfImages) || 1, 1),
+    params.modelId.toLowerCase().includes("dall-e-3") ? 1 : 4
   );
 
   const { signal, cleanup } = withTimeoutSignal(params.signal, 60_000);
@@ -472,6 +483,7 @@ export async function executeOpenAICompatibleImageGen(params: {
       form.set("model", params.modelId);
       form.set("prompt", params.prompt.slice(0, 2000));
       form.set("size", size);
+      if (count > 1) form.set("n", String(count));
       const binStr = atob(params.referenceImage.base64Data);
       const bytes = new Uint8Array(binStr.length);
       for (let i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
@@ -487,7 +499,7 @@ export async function executeOpenAICompatibleImageGen(params: {
       body = {
         model: params.modelId,
         prompt: params.prompt.slice(0, 2000),
-        n: 1,
+        n: count,
         ...(isTogether
           ? {
               width: Number(size.split("x")[0]) || 1024,
@@ -535,36 +547,52 @@ export async function executeOpenAICompatibleImageGen(params: {
       );
     }
 
-    const first = payload.data?.[0];
-    if (first?.b64_json) {
-      return {
-        dataUrl: `data:image/png;base64,${first.b64_json}`,
-        mimeType: "image/png",
-        modelId: params.modelId,
-      };
+    const collected: Array<{ dataUrl: string; mimeType: string }> = [];
+    for (const item of payload.data || []) {
+      if (item?.b64_json) {
+        collected.push({
+          dataUrl: `data:image/png;base64,${item.b64_json}`,
+          mimeType: "image/png",
+        });
+      } else if (item?.url) {
+        if (item.url.startsWith("data:")) {
+          const m = item.url.match(/^data:([^;]+);base64,/);
+          collected.push({
+            dataUrl: item.url,
+            mimeType: m?.[1] || "image/png",
+          });
+        } else {
+          const imgResp = await smartProviderFetch({
+            url: item.url,
+            method: "GET",
+            responseMode: "binary_base64",
+            useProxy: true,
+            signal,
+          });
+          if (!imgResp.ok) {
+            throw new Error(`Failed to fetch generated image URL (HTTP ${imgResp.status}).`);
+          }
+          const imgData = (await imgResp.json().catch(() => null)) as {
+            dataUrl?: string;
+            mimeType?: string;
+          } | null;
+          if (imgData?.dataUrl) {
+            collected.push({
+              dataUrl: imgData.dataUrl,
+              mimeType: imgData.mimeType || "image/png",
+            });
+          }
+        }
+      }
     }
-    if (first?.url) {
-      const imgResp = await smartProviderFetch({
-        url: first.url,
-        method: "GET",
-        responseMode: "binary_base64",
-        useProxy: true,
-        signal,
-      });
-      if (!imgResp.ok) {
-        throw new Error(`Failed to fetch generated image URL (HTTP ${imgResp.status}).`);
-      }
-      const imgData = (await imgResp.json().catch(() => null)) as {
-        dataUrl?: string;
-        mimeType?: string;
-      } | null;
-      if (imgData?.dataUrl) {
-        return {
-          dataUrl: imgData.dataUrl,
-          mimeType: imgData.mimeType || "image/png",
-          modelId: params.modelId,
-        };
-      }
+
+    if (collected.length > 0) {
+      return {
+        dataUrl: collected[0].dataUrl,
+        mimeType: collected[0].mimeType,
+        modelId: params.modelId,
+        images: collected,
+      };
     }
 
     throw new ProviderRequestError(
@@ -637,12 +665,14 @@ export async function transcribeOpenAICompatibleAudio(params: {
 
   const { signal, cleanup } = withTimeoutSignal(params.signal, 45_000);
   try {
-    const res = await fetch(url, {
+    const res = await smartProviderFetch({
+      url,
       method: "POST",
       headers: {
         Authorization: `Bearer ${params.apiKey.trim()}`,
       },
       body: form,
+      useProxy: false,
       signal,
     });
     const payload = (await res.json().catch(() => ({}))) as { text?: string };

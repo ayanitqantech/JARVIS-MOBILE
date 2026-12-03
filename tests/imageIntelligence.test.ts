@@ -27,6 +27,10 @@ import {
   selectImageModelOrder,
 } from "../src/services/imageGenService";
 import {
+  saveImageFileSettings,
+  wipeUidAccountData,
+} from "../src/services/localAccountStore";
+import {
   clearAllInMemoryMediaCache,
   clearUidMediaStore,
   getThreadImageInteractionState,
@@ -134,8 +138,15 @@ function resetAllTestState() {
   setApiClientFetchForTests(null);
   setApiClientTokenProviderForTests(null);
   clearAllInMemoryMediaCache();
+  wipeUidAccountData(UID_A);
+  wipeUidAccountData(UID_B);
   clearUidSessionSecrets(UID_A);
   clearUidSessionSecrets(UID_B);
+  saveImageFileSettings(UID_A, {
+    imageGenProvider: "google_gemini",
+    imageGenInstanceId: "gemini",
+    imageGenModelId: "gemini-3.1-flash-lite-image",
+  });
   resetSlotAttention(UID_A, "gemini");
   resetSlotAttention(UID_A, "voice_gemini");
   resetSlotAttention(UID_A, "gemini_image_primary");

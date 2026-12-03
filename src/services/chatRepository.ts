@@ -17,6 +17,12 @@ import {
   PROVIDER_IDS,
 } from "./providers/providerRegistry";
 import { validateCustomEndpoint } from "./providers/systemPromptBuilder";
+import {
+  ensureUniversalProvidersInitialized,
+  removeProviderKeySlot,
+  saveProviderKeySlot,
+  syncLegacyActiveProviderToUniversal,
+} from "./providers/universalProviderService";
 import { recordSlotFailure, recordSlotSuccess, resetSlotAttention } from "./quotaManager";
 import {
   getLocalActiveProvider,
@@ -46,6 +52,7 @@ export interface ChatCompletionResult {
   fallbackUsed?: boolean;
   slotUsed?: string;
   generatedMedia?: GeneratedMediaItem;
+  generatedMediaList?: GeneratedMediaItem[];
 }
 
 interface ProviderRuntimeStatus {
@@ -178,8 +185,9 @@ export async function selectActiveProvider(
     throw new Error(`Unsupported AI provider: ${String(providerId)}`);
   }
 
-  // Persist locally immediately as single source of truth
+  // Persist locally immediately as single source of truth & mirror into Universal chat binding
   setLocalActiveProvider(uid, providerId);
+  syncLegacyActiveProviderToUniversal(uid, providerId);
 
   // Sync preference to user's Firestore profile without blocking or reverting local selection if offline
   const syncPromise = updateUserProfileSettings(uid, {
@@ -262,6 +270,13 @@ export async function configureProvider(params: {
     }
 
     await setLocalApiKey(uid, providerId, incomingKey);
+    await ensureUniversalProvidersInitialized(uid);
+    await saveProviderKeySlot(uid, providerId, {
+      slotId: "primary",
+      label: "Primary Key",
+      apiKey: incomingKey,
+      makePrimary: true,
+    });
     resetSlotAttention(uid, providerId);
     recordSlotSuccess(uid, providerId);
     setLocalProviderPrefs(uid, providerId, {
@@ -384,6 +399,7 @@ export async function deleteProviderKey(
   activeProvider: ProviderId
 ): Promise<ProviderStatePayload> {
   await removeLocalApiKey(uid, providerId);
+  await removeProviderKeySlot(uid, providerId, "primary").catch(() => undefined);
   invalidateProviderModelCache(uid, providerId);
   resetSlotAttention(uid, providerId);
   runtimeStatusMap.set(statusKey(uid, providerId), {
@@ -409,8 +425,13 @@ export async function requestChatCompletion(params: {
   explicitImageGen?: boolean;
   aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
   imageProviderId?: ImageProviderId;
+  imageInstanceId?: string;
   imageModelId?: string;
   imageQuality?: ImageQualityTier;
+  numberOfImages?: number;
+  reasoningMode?: boolean;
+  overrideProviderInstanceId?: string;
+  overrideModelId?: string;
   voiceMode?: boolean;
   signal?: AbortSignal;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
@@ -424,8 +445,13 @@ export async function requestChatCompletion(params: {
     explicitImageGen: params.explicitImageGen,
     aspectRatio: params.aspectRatio,
     imageProviderId: params.imageProviderId,
+    imageInstanceId: params.imageInstanceId,
     imageModelId: params.imageModelId,
     imageQuality: params.imageQuality,
+    numberOfImages: params.numberOfImages,
+    reasoningMode: params.reasoningMode,
+    overrideProviderInstanceId: params.overrideProviderInstanceId,
+    overrideModelId: params.overrideModelId,
     voiceMode: params.voiceMode,
     signal: params.signal,
     onStreamText: params.onStreamText,
@@ -440,5 +466,6 @@ export async function requestChatCompletion(params: {
     fallbackUsed: res.fallbackUsed,
     slotUsed: res.slotUsed,
     generatedMedia: res.generatedMedia,
+    generatedMediaList: res.generatedMediaList,
   };
 }

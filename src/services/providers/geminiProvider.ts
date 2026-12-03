@@ -194,6 +194,9 @@ export class GeminiProvider implements AIProvider {
           systemInstruction,
           thinkingLevel: configuration.thinkingLevel || "MEDIUM",
           requiredCapability: options?.requiredCapability,
+          ...(options?.preferredModelId
+            ? { preferredModelId: options.preferredModelId }
+            : {}),
         }),
       });
 

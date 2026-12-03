@@ -467,8 +467,20 @@ export interface ChatMessage {
     mode?: "generate" | "edit" | "variation";
     aspectRatio?: ImageAspectRatio;
   };
+  generatedImages?: Array<{
+    id: string;
+    mimeType: string;
+    dataUrl: string;
+    promptSummary: string;
+    slotUsed: string;
+    modelId?: string;
+    interactionId?: string;
+    mode?: "generate" | "edit" | "variation";
+    aspectRatio?: ImageAspectRatio;
+  }>;
   neuralMeta?: {
     providerLabel: string;
+    modelId?: string;
     capability: RequestCapability;
     memoriesUsed: number;
     fallbackUsed?: boolean;

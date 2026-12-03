@@ -298,6 +298,7 @@ const DEFAULT_FALLBACK_CHAT_MODEL: DiscoveredModel = {
 
 async function resolveChatModel(params: {
   requiredCapability?: RequestCapability;
+  preferredModelId?: string;
   excluded?: ReadonlySet<string>;
   forceRefresh?: boolean;
   signal?: AbortSignal;
@@ -306,6 +307,18 @@ async function resolveChatModel(params: {
     forceRefresh: params.forceRefresh,
     signal: params.signal,
   });
+  if (params.preferredModelId?.trim()) {
+    const cleanPref = params.preferredModelId.replace(/^models\//, "").trim();
+    const matched = models.find(
+      (m) =>
+        m.id === cleanPref &&
+        m.compatible &&
+        !(params.excluded && params.excluded.has(m.id))
+    );
+    if (matched) {
+      return matched;
+    }
+  }
   const selected = selectBestModel(
     models,
     params.excluded,
@@ -346,6 +359,7 @@ export async function generateServerGeminiChat(params: {
   systemInstruction: string;
   thinkingLevel?: ThinkingDepth;
   requiredCapability?: RequestCapability;
+  preferredModelId?: string;
   signal?: AbortSignal;
 }): Promise<{ reply: string; providerId: "gemini"; modelId: string }> {
   const ai = getServerGeminiClient();
@@ -356,6 +370,7 @@ export async function generateServerGeminiChat(params: {
 
   const primaryModel = await resolveChatModel({
     requiredCapability: params.requiredCapability,
+    preferredModelId: params.preferredModelId,
     signal: params.signal,
   });
 
@@ -446,6 +461,7 @@ export async function generateServerGeminiChatStream(params: {
   systemInstruction: string;
   thinkingLevel?: ThinkingDepth;
   requiredCapability?: RequestCapability;
+  preferredModelId?: string;
   signal?: AbortSignal;
   onMeta?: (modelId: string) => void;
   onChunk: (textChunk: string) => void;
@@ -458,6 +474,7 @@ export async function generateServerGeminiChatStream(params: {
 
   const primaryModel = await resolveChatModel({
     requiredCapability: params.requiredCapability,
+    preferredModelId: params.preferredModelId,
     signal: params.signal,
   });
 

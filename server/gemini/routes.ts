@@ -104,6 +104,7 @@ export function createGeminiRouter(): Router {
         systemInstruction?: string;
         thinkingLevel?: ThinkingDepth;
         requiredCapability?: RequestCapability;
+        preferredModelId?: string;
       };
       if (!Array.isArray(body.messages) || body.messages.length === 0) {
         res.status(400).json({
@@ -121,6 +122,10 @@ export function createGeminiRouter(): Router {
             : "You are JARVIS, a helpful AI assistant.",
         thinkingLevel: body.thinkingLevel,
         requiredCapability: body.requiredCapability,
+        preferredModelId:
+          typeof body.preferredModelId === "string"
+            ? body.preferredModelId
+            : undefined,
         signal: ctrl.signal,
       });
       res.json(result);
@@ -136,6 +141,7 @@ export function createGeminiRouter(): Router {
       systemInstruction?: string;
       thinkingLevel?: ThinkingDepth;
       requiredCapability?: RequestCapability;
+      preferredModelId?: string;
     };
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       res.status(400).json({
@@ -165,6 +171,10 @@ export function createGeminiRouter(): Router {
             : "You are JARVIS, a helpful AI assistant.",
         thinkingLevel: body.thinkingLevel,
         requiredCapability: body.requiredCapability,
+        preferredModelId:
+          typeof body.preferredModelId === "string"
+            ? body.preferredModelId
+            : undefined,
         signal: ctrl.signal,
         onMeta: (modelId) => {
           writeEvent({ type: "meta", modelId });

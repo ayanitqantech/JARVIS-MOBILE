@@ -114,9 +114,9 @@ export const VERIFIED_FREE_IMAGE_DEFAULT = {
 export const DEFAULT_IMAGE_FILE_SETTINGS: ImageFileSettings = {
   visionProviderPreference: "active_chat",
   documentProviderPreference: "active_chat",
-  imageGenProvider: "google_gemini",
-  imageGenInstanceId: "google_gemini",
-  imageGenModelId: "gemini-3.1-flash-lite-image",
+  imageGenProvider: VERIFIED_FREE_IMAGE_DEFAULT.providerId,
+  imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
+  imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
   imageGenQuality: "balanced",
   defaultAspectRatio: "1:1",
   allowExplicitImageFallback: false,

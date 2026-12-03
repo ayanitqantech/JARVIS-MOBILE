@@ -1,5 +1,7 @@
 import type { VoiceApiSettings, VoiceProfile } from "../types/jarvis";
-import { synthesizeExternalTtsAudio } from "./voice/voiceProviders";
+import { getCapabilityDefaults } from "./localAccountStore";
+import { transcribeWithUniversalStt } from "./providers/universalProviderService";
+import { synthesizeTtsForCapabilityOrSettings } from "./voice/voiceProviders";
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -490,29 +492,32 @@ export async function speakQueueRequest(req: SpeakTextRequest): Promise<void> {
   };
 
   const voiceSettings = req.voiceApiSettings;
-  const externalProvider =
-    voiceSettings &&
-    voiceSettings.providerId !== "device" &&
-    req.uid
-      ? voiceSettings.providerId
-      : null;
+  const boundTts = req.uid ? getCapabilityDefaults(req.uid).tts : undefined;
+  const shouldUseExternal = Boolean(
+    req.uid &&
+      ((voiceSettings && voiceSettings.providerId !== "device") ||
+        (boundTts?.providerInstanceId && boundTts.providerInstanceId !== "device"))
+  );
 
-  if (externalProvider && req.uid) {
+  if (shouldUseExternal && req.uid) {
     const abortCtrl = new AbortController();
     activeFetchAbort = abortCtrl;
     try {
-      const synthesized = await synthesizeExternalTtsAudio({
+      const synthesized = await synthesizeTtsForCapabilityOrSettings({
         uid: req.uid,
-        providerId: externalProvider,
+        voiceApiProviderId: voiceSettings?.providerId || "device",
         text: cleaned,
-        voiceOptionId: voiceSettings!.voiceOptionId,
-        speechRate: voiceSettings!.speechRate,
+        voiceOptionId:
+          voiceSettings?.voiceOptionId || boundTts?.modelId || "alloy",
+        speechRate: voiceSettings?.speechRate ?? 1.0,
         signal: abortCtrl.signal,
       });
-      if (myToken !== activeSessionToken) return;
-      await playAudioDataUrl(synthesized.audioDataUrl, myToken, req.onStart);
-      finishNormally();
-      return;
+      if (synthesized) {
+        if (myToken !== activeSessionToken) return;
+        await playAudioDataUrl(synthesized.audioDataUrl, myToken, req.onStart);
+        finishNormally();
+        return;
+      }
     } catch (err) {
       if (myToken !== activeSessionToken) return;
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -626,6 +631,113 @@ export function startVoiceDictation(options: {
       recognition.stop();
     } catch {
       // ignore already stopped
+    }
+  };
+}
+
+export function startUniversalVoiceDictation(options: {
+  uid?: string | null;
+  lang?: string;
+  onTranscript: (text: string, isFinal: boolean) => void;
+  onError: (message: string) => void;
+  onEnd: () => void;
+}): () => void {
+  const sttBinding = options.uid
+    ? getCapabilityDefaults(options.uid).stt
+    : undefined;
+  const wantsCloudStt = Boolean(
+    options.uid &&
+      sttBinding?.providerInstanceId &&
+      sttBinding.providerInstanceId !== "device"
+  );
+
+  if (
+    !wantsCloudStt ||
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof MediaRecorder === "undefined"
+  ) {
+    return startVoiceDictation({
+      lang: options.lang,
+      onTranscript: options.onTranscript,
+      onError: options.onError,
+      onEnd: options.onEnd,
+    });
+  }
+
+  let stopped = false;
+  let mediaStream: MediaStream | null = null;
+  let recorder: MediaRecorder | null = null;
+  const chunks: BlobPart[] = [];
+  const uid = options.uid!;
+
+  navigator.mediaDevices
+    .getUserMedia({ audio: true })
+    .then((stream) => {
+      if (stopped) {
+        stream.getTracks().forEach((t) => t.stop());
+        options.onEnd();
+        return;
+      }
+      mediaStream = stream;
+      recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onerror = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        options.onError("Audio capture failed.");
+        options.onEnd();
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (chunks.length === 0) {
+          options.onEnd();
+          return;
+        }
+        try {
+          const blob = new Blob(chunks, {
+            type: recorder?.mimeType || "audio/webm",
+          });
+          const res = await transcribeWithUniversalStt({
+            uid,
+            audioBlob: blob,
+            language: options.lang?.split("-")[0],
+          });
+          if (res.text) {
+            options.onTranscript(res.text, true);
+          }
+        } catch (err) {
+          options.onError(
+            err instanceof Error
+              ? err.message
+              : "Cloud speech transcription failed."
+          );
+        } finally {
+          options.onEnd();
+        }
+      };
+      recorder.start();
+    })
+    .catch(() => {
+      options.onError(
+        "Microphone permission was denied or unavailable. Falling back or type below."
+      );
+      options.onEnd();
+    });
+
+  return () => {
+    stopped = true;
+    try {
+      if (recorder && recorder.state !== "inactive") {
+        recorder.stop();
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => t.stop());
     }
   };
 }

@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Brain,
-  CheckCircle2,
   ChevronRight,
   CloudUpload,
   Database,
@@ -10,7 +9,6 @@ import {
   Image as ImageIcon,
   Info,
   KeyRound,
-  Loader2,
   LogOut,
   Palette,
   RefreshCw,
@@ -20,8 +18,6 @@ import {
   UserCircle2,
   UserPlus,
   Volume2,
-  X,
-  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import {
@@ -44,6 +40,7 @@ import {
 import type {
   AssistantSettings,
   AuthenticatedUser,
+  CapabilityDefaultsMap,
   ImageFileSettings,
   KeystoreDiagnosticsReport,
   ProviderId,
@@ -59,6 +56,7 @@ import { CustomInstructionsPanel } from "./settings/CustomInstructionsPanel";
 import { ImageFileSettingsPanel } from "./settings/ImageFileSettingsPanel";
 import { MemorySettingsPanel } from "./settings/MemorySettingsPanel";
 import { NeuralManagementPanel } from "./settings/NeuralManagementPanel";
+import { UniversalProvidersPanel } from "./settings/UniversalProvidersPanel";
 import { VoiceApiSettingsPanel } from "./settings/VoiceApiSettingsPanel";
 
 interface SettingsViewProps {
@@ -68,6 +66,7 @@ interface SettingsViewProps {
   providersLoading: boolean;
   providersError: string | null;
   providersLoaded: boolean;
+  capabilityDefaults?: CapabilityDefaultsMap;
   section: SettingsSection;
   threadCount: number;
   isSpeaking: boolean;
@@ -80,17 +79,17 @@ interface SettingsViewProps {
   onOpenAbout: () => void;
   onUpdateSettings: (patch: Partial<AssistantSettings>) => void;
   onRetryProviders: () => Promise<void>;
-  onSelectProvider: (providerId: ProviderId) => Promise<void>;
-  onConfigureProvider: (params: {
+  onSelectProvider?: (providerId: ProviderId) => Promise<void>;
+  onConfigureProvider?: (params: {
     providerId: ProviderId;
     apiKey?: string;
     customEndpoint?: string;
     setActive?: boolean;
   }) => Promise<{ ok: boolean; message: string }>;
-  onTestProvider: (
+  onTestProvider?: (
     providerId: ProviderId
   ) => Promise<{ ok: boolean; latencyMs: number; message: string }>;
-  onRemoveProviderKey: (providerId: ProviderId) => Promise<void>;
+  onRemoveProviderKey?: (providerId: ProviderId) => Promise<void>;
   onPreviewVoice: (
     profile: VoiceProfile,
     voiceApiSettings?: VoiceApiSettings
@@ -98,6 +97,7 @@ interface SettingsViewProps {
   onStopSpeaking: () => void;
   onVoiceSettingsChanged: (next: VoiceApiSettings) => void;
   onImageFileSettingsChanged?: (next: ImageFileSettings) => void;
+  onUniversalStateChanged?: () => void;
   onRestoreComplete?: () => void;
   onClearAllHistory: () => Promise<void>;
   onLogout: () => Promise<void>;
@@ -107,9 +107,7 @@ export function SettingsView({
   user,
   settings,
   providers,
-  providersLoading,
-  providersError,
-  providersLoaded,
+  capabilityDefaults,
   section,
   threadCount,
   isSpeaking,
@@ -122,14 +120,11 @@ export function SettingsView({
   onOpenAbout,
   onUpdateSettings,
   onRetryProviders,
-  onSelectProvider,
-  onConfigureProvider,
-  onTestProvider,
-  onRemoveProviderKey,
   onPreviewVoice,
   onStopSpeaking,
   onVoiceSettingsChanged,
   onImageFileSettingsChanged,
+  onUniversalStateChanged,
   onRestoreComplete,
   onClearAllHistory,
   onLogout,
@@ -145,36 +140,7 @@ export function SettingsView({
   const [keystoreDiagnostics, setKeystoreDiagnostics] =
     useState<KeystoreDiagnosticsReport | null>(null);
   const [clearingSlotKey, setClearingSlotKey] = useState<string | null>(null);
-
-  // Provider configuration modal state
-  const [editingProvider, setEditingProvider] =
-    useState<PublicProviderView | null>(null);
-  const [draftApiKey, setDraftApiKey] = useState("");
-  const [draftEndpoint, setDraftEndpoint] = useState("");
-  const [providerBusyId, setProviderBusyId] = useState<ProviderId | null>(null);
-  const [providerFeedback, setProviderFeedback] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
-  const [modalFeedback, setModalFeedback] = useState<{
-    ok: boolean;
-    text: string;
-  } | null>(null);
-  const [modalSaving, setModalSaving] = useState(false);
-  const modalCloseTimerRef = useRef<number | null>(null);
-
-  const clearModalTimer = () => {
-    if (modalCloseTimerRef.current !== null) {
-      window.clearTimeout(modalCloseTimerRef.current);
-      modalCloseTimerRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      clearModalTimer();
-    };
-  }, []);
+  const universalModalCloseRef = useRef<(() => boolean) | null>(null);
 
   const refreshKeystoreDiagnostics = useCallback(() => {
     void getKeystoreDiagnostics(user.uid).then(setKeystoreDiagnostics).catch(() => {
@@ -183,7 +149,6 @@ export function SettingsView({
   }, [user.uid]);
 
   useEffect(() => {
-    setProviderFeedback(null);
     setRetentionPolicy(getNeuralSettings(user.uid).signOutRetentionPolicy);
     if (section === "ai_provider" || section === "privacy") {
       refreshKeystoreDiagnostics();
@@ -193,11 +158,7 @@ export function SettingsView({
   useEffect(() => {
     if (!closeModalRef) return;
     closeModalRef.current = () => {
-      if (editingProvider) {
-        clearModalTimer();
-        setEditingProvider(null);
-        setDraftApiKey("");
-        setModalFeedback(null);
+      if (universalModalCloseRef.current?.()) {
         return true;
       }
       if (confirmClearOpen) {
@@ -209,7 +170,7 @@ export function SettingsView({
     return () => {
       closeModalRef.current = null;
     };
-  }, [closeModalRef, editingProvider, confirmClearOpen]);
+  }, [closeModalRef, confirmClearOpen]);
 
   const activeProviderView = providers.find(
     (p) => p.providerId === settings.activeProvider
@@ -217,7 +178,7 @@ export function SettingsView({
 
   const sectionTitle: Record<SettingsSection, string> = {
     main: "Settings",
-    ai_provider: "AI Chat APIs",
+    ai_provider: "AI Providers & Models",
     image_file_apis: "Image & File APIs",
     voice: "Voice APIs",
     memory: "Local Memory",
@@ -231,130 +192,7 @@ export function SettingsView({
   };
 
   const handleBack = () => {
-    setProviderFeedback(null);
     onBack();
-  };
-
-  const openConfigureModal = (provider: PublicProviderView) => {
-    clearModalTimer();
-    setEditingProvider(provider);
-    setDraftApiKey("");
-    setDraftEndpoint(provider.customEndpoint);
-    setModalFeedback(null);
-  };
-
-  const closeConfigureModal = () => {
-    clearModalTimer();
-    setEditingProvider(null);
-    setDraftApiKey("");
-    setModalFeedback(null);
-  };
-
-  const handleSaveProviderConfig = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingProvider || modalSaving) return;
-
-    clearModalTimer();
-    setModalSaving(true);
-    setModalFeedback(null);
-
-    try {
-      const result = await onConfigureProvider({
-        providerId: editingProvider.providerId,
-        apiKey: draftApiKey.trim() || undefined,
-        customEndpoint: editingProvider.supportsCustomEndpoint
-          ? draftEndpoint.trim()
-          : undefined,
-      });
-      setModalFeedback({ ok: true, text: result.message });
-      setDraftApiKey("");
-      modalCloseTimerRef.current = window.setTimeout(() => {
-        modalCloseTimerRef.current = null;
-        setEditingProvider(null);
-        setModalFeedback(null);
-      }, 900);
-    } catch (err) {
-      setModalFeedback({
-        ok: false,
-        text:
-          err instanceof Error
-            ? err.message
-            : "Failed to validate configuration. Existing configuration preserved.",
-      });
-    } finally {
-      setModalSaving(false);
-    }
-  };
-
-  const handleRemoveKeyFromModal = async () => {
-    if (!editingProvider || modalSaving) return;
-    clearModalTimer();
-    setModalSaving(true);
-    setModalFeedback(null);
-    try {
-      await onRemoveProviderKey(editingProvider.providerId);
-      setProviderFeedback({
-        ok: true,
-        text: `Removed saved API key for ${editingProvider.name}.`,
-      });
-      closeConfigureModal();
-    } catch (err) {
-      setModalFeedback({
-        ok: false,
-        text:
-          err instanceof Error
-            ? err.message
-            : "Failed to remove saved API key.",
-      });
-    } finally {
-      setModalSaving(false);
-    }
-  };
-
-  const handleTest = async (providerId: ProviderId) => {
-    setProviderBusyId(providerId);
-    setProviderFeedback(null);
-    try {
-      const res = await onTestProvider(providerId);
-      setProviderFeedback({
-        ok: res.ok,
-        text: res.ok
-          ? `${res.message} (${res.latencyMs} ms)`
-          : res.message,
-      });
-    } catch (err) {
-      setProviderFeedback({
-        ok: false,
-        text:
-          err instanceof Error
-            ? err.message
-            : "Unable to test provider connection.",
-      });
-    } finally {
-      setProviderBusyId(null);
-    }
-  };
-
-  const handleSwitchProvider = async (providerId: ProviderId) => {
-    setProviderBusyId(providerId);
-    setProviderFeedback(null);
-    try {
-      await onSelectProvider(providerId);
-      const name =
-        providers.find((p) => p.providerId === providerId)?.name || providerId;
-      setProviderFeedback({
-        ok: true,
-        text: `Active Chat provider switched to ${name}.`,
-      });
-    } catch (err) {
-      setProviderFeedback({
-        ok: false,
-        text:
-          err instanceof Error ? err.message : "Unable to switch provider.",
-      });
-    } finally {
-      setProviderBusyId(null);
-    }
   };
 
   const storageUsage =
@@ -376,10 +214,12 @@ export function SettingsView({
     },
     {
       id: "ai_provider",
-      label: "AI Chat APIs",
-      subtitle: activeProviderView
-        ? `Active: ${activeProviderView.name}`
-        : "Gemini, Groq, OpenAI keys & endpoints",
+      label: "AI Providers & Models",
+      subtitle: capabilityDefaults
+        ? `Chat: ${capabilityDefaults.chat.providerInstanceId} · Image: ${capabilityDefaults.image_generation.providerInstanceId}`
+        : activeProviderView
+          ? `Active: ${activeProviderView.name}`
+          : "All providers, OpenRouter, custom endpoints & capability defaults",
       icon: KeyRound,
     },
     {
@@ -556,82 +396,6 @@ export function SettingsView({
 
         {section === "ai_provider" && (
           <div className="space-y-4">
-            <div className="flex items-start justify-between gap-3 px-1">
-              <div>
-                <h2 className="font-display text-base font-semibold text-white">
-                  AI Chat APIs
-                </h2>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Google Gemini works automatically via the server. Add your own API keys for Groq or OpenAI, which stay encrypted on your device.
-                </p>
-              </div>
-              {providersLoading && providers.length > 0 && (
-                <span
-                  aria-label="Refreshing AI providers"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/20 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-200"
-                >
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  <span>Syncing</span>
-                </span>
-              )}
-            </div>
-
-            {activeProviderView && (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs">
-                <div className="min-w-0">
-                  <span className="text-slate-300">Active for Chat: </span>
-                  <span className="font-semibold text-white">
-                    {activeProviderView.name}
-                  </span>
-                </div>
-                <span
-                  className={`shrink-0 font-medium ${
-                    activeProviderView.hasApiKey
-                      ? "text-emerald-300"
-                      : "text-amber-300"
-                  }`}
-                >
-                  {activeProviderView.keySource === "server_env"
-                    ? "Server Ready"
-                    : activeProviderView.hasApiKey
-                      ? "Key Ready"
-                      : "Missing Key"}
-                </span>
-              </div>
-            )}
-
-            {providersError && (
-              <div
-                role="alert"
-                className="rounded-2xl border border-rose-400/35 bg-rose-500/10 p-4 space-y-3"
-              >
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300 mt-0.5" />
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-sm font-semibold text-rose-100">
-                      Unable to Load AI Providers
-                    </p>
-                    <p className="text-xs text-rose-200/90 leading-relaxed break-words">
-                      {providersError}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={providersLoading}
-                  onClick={() => void onRetryProviders()}
-                  className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-rose-300/30 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500/30 disabled:opacity-60 transition-colors"
-                >
-                  {providersLoading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  <span>{providersLoading ? "Retrying..." : "Retry"}</span>
-                </button>
-              </div>
-            )}
-
             {keystoreDiagnostics &&
               (keystoreDiagnostics.corruptedSlotsDetected.length > 0 ||
                 keystoreDiagnostics.corruptedKeys.length > 0 ||
@@ -681,172 +445,14 @@ export function SettingsView({
                 </div>
               )}
 
-            {providerFeedback && (
-              <div
-                className={`flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
-                  providerFeedback.ok
-                    ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
-                    : "border-rose-400/30 bg-rose-500/10 text-rose-200"
-                }`}
-              >
-                {providerFeedback.ok ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
-                ) : (
-                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                )}
-                <span className="break-words">{providerFeedback.text}</span>
-              </div>
-            )}
-
-            {providersLoading && providers.length === 0 ? (
-              <div className="space-y-3" aria-live="polite">
-                <div className="flex items-center gap-2.5 rounded-2xl border border-sky-400/20 bg-[#081326] px-4 py-3 text-xs text-sky-200">
-                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-400" />
-                  <span>Loading supported AI providers...</span>
-                </div>
-              </div>
-            ) : !providersError &&
-              !providersLoading &&
-              providersLoaded &&
-              providers.length === 0 ? (
-              <div className="rounded-2xl border border-white/10 bg-[#081326] p-5 text-center space-y-3">
-                <KeyRound className="mx-auto h-6 w-6 text-slate-400" />
-                <p className="text-sm font-semibold text-white">
-                  No AI Providers Available
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {providers.map((provider) => {
-                  const isActive =
-                    settings.activeProvider === provider.providerId;
-                  const isBusy = providerBusyId === provider.providerId;
-
-                  return (
-                    <div
-                      key={provider.providerId}
-                      className={`rounded-2xl border p-4 space-y-3 transition-colors ${
-                        isActive
-                          ? "border-sky-400/50 bg-[#0B1B36]"
-                          : "border-white/10 bg-[#081326]"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="font-display text-base font-semibold text-white">
-                              {provider.name}
-                            </h3>
-                            {isActive && (
-                              <span className="text-xs font-medium text-sky-300">
-                                · Active
-                              </span>
-                            )}
-                          </div>
-                          <p className="mt-0.5 text-xs text-slate-400">
-                            Status:{" "}
-                            <span
-                              className={
-                                provider.connectionStatus === "connected"
-                                  ? "text-emerald-300"
-                                  : provider.connectionStatus === "configured"
-                                    ? "text-sky-300"
-                                    : provider.connectionStatus === "error"
-                                      ? "text-rose-300"
-                                      : "text-amber-300"
-                              }
-                            >
-                              {provider.connectionStatus === "connected"
-                                ? "Connected"
-                                : provider.connectionStatus === "configured"
-                                  ? "Configured"
-                                  : provider.connectionStatus === "error"
-                                    ? "Error"
-                                    : "Missing API Key"}
-                            </span>
-                          </p>
-                          {provider.lastStatusMessage && (
-                            <p className="mt-1 text-[11px] text-slate-400 leading-relaxed break-words">
-                              {provider.lastStatusMessage}
-                            </p>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={isActive || isBusy}
-                          onClick={() =>
-                            handleSwitchProvider(provider.providerId)
-                          }
-                          className={`min-h-[38px] shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
-                            isActive
-                              ? "bg-sky-500/20 text-sky-200 border border-sky-400/30"
-                              : "bg-sky-500 text-slate-950 hover:bg-sky-400"
-                          }`}
-                        >
-                          {isActive ? "Active" : "Set Active"}
-                        </button>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
-                        <span className="text-slate-400 shrink-0">
-                          {provider.keySource === "server_env"
-                            ? "Access"
-                            : "API Key"}
-                        </span>
-                        <span className="font-mono text-slate-200 truncate">
-                          {provider.keySource === "server_env"
-                            ? "Server-Managed"
-                            : provider.hasApiKey
-                              ? `${provider.maskedKey}${
-                                  provider.storageMode === "android_keystore"
-                                    ? " (Keystore)"
-                                    : " (Session)"
-                                }`
-                              : "Not set"}
-                        </span>
-                      </div>
-
-                      {provider.customEndpoint && (
-                        <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-[11px]">
-                          <span className="text-slate-400 shrink-0">
-                            Endpoint
-                          </span>
-                          <span className="font-mono text-slate-300 truncate">
-                            {provider.customEndpoint}
-                          </span>
-                        </div>
-                      )}
-
-                      <div className="flex items-center gap-2 pt-1">
-                        {provider.keySource !== "server_env" && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => openConfigureModal(provider)}
-                            className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-white/10 transition-colors"
-                          >
-                            Configure
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => handleTest(provider.providerId)}
-                          className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/20 transition-colors"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : null}
-                          <span>Test Connection</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <UniversalProvidersPanel
+              uid={user.uid}
+              closeModalRef={universalModalCloseRef}
+              onStateChanged={() => {
+                void onRetryProviders();
+                onUniversalStateChanged?.();
+              }}
+            />
           </div>
         )}
 
@@ -1142,131 +748,6 @@ export function SettingsView({
           </div>
         )}
       </div>
-
-      {/* Configure Chat Provider Modal */}
-      {editingProvider && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
-        >
-          <form
-            onSubmit={handleSaveProviderConfig}
-            className="w-full max-w-[400px] max-h-[85dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="font-display text-lg font-semibold text-white">
-                  Configure {editingProvider.name}
-                </h2>
-                <p className="text-xs text-slate-400">
-                  {editingProvider.hasApiKey
-                    ? `Current key: ${editingProvider.maskedKey}`
-                    : "No API key configured"}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closeConfigureModal}
-                aria-label="Close modal"
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {modalFeedback && (
-              <div
-                className={`rounded-xl border px-3 py-2 text-xs break-words ${
-                  modalFeedback.ok
-                    ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
-                    : "border-rose-400/30 bg-rose-500/10 text-rose-200"
-                }`}
-              >
-                {modalFeedback.text}
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor="modal-api-key"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                {editingProvider.hasApiKey
-                  ? "Replace API Key (validated before saving)"
-                  : "Add API Key"}
-              </label>
-              <input
-                id="modal-api-key"
-                type="password"
-                autoComplete="off"
-                value={draftApiKey}
-                onChange={(e) => setDraftApiKey(e.target.value)}
-                placeholder={
-                  editingProvider.providerId === "groq"
-                    ? "gsk_..."
-                    : editingProvider.providerId === "openai"
-                      ? "sk-..."
-                      : "AIza..."
-                }
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-              />
-              <p className="mt-1.5 text-[11px] text-slate-400">
-                {editingProvider.storageMode === "android_keystore"
-                  ? "Encrypted locally using Android Keystore. Never sent to any intermediate server."
-                  : "Held in browser session memory only during web preview. Never sent to any intermediate server."}
-              </p>
-            </div>
-
-            {editingProvider.supportsCustomEndpoint ? (
-              <div>
-                <label
-                  htmlFor="modal-endpoint"
-                  className="block text-xs font-medium text-slate-300 mb-1.5"
-                >
-                  Optional Custom HTTPS Endpoint
-                </label>
-                <input
-                  id="modal-endpoint"
-                  type="url"
-                  value={draftEndpoint}
-                  onChange={(e) => setDraftEndpoint(e.target.value)}
-                  placeholder="Leave blank for official endpoint"
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-                />
-              </div>
-            ) : (
-              <p className="text-[11px] text-slate-400">
-                Google Gemini uses the official Google AI API endpoint directly from your device.
-              </p>
-            )}
-
-            <div className="flex flex-col gap-2 pt-1">
-              <button
-                type="submit"
-                disabled={modalSaving}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
-              >
-                {modalSaving && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>
-                  {modalSaving ? "Validating..." : "Save Configuration"}
-                </span>
-              </button>
-
-              {editingProvider.hasApiKey && (
-                <button
-                  type="button"
-                  disabled={modalSaving}
-                  onClick={() => void handleRemoveKeyFromModal()}
-                  className="min-h-[44px] w-full rounded-xl border border-rose-400/30 bg-rose-500/10 text-xs font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-60"
-                >
-                  Remove Saved API Key
-                </button>
-              )}
-            </div>
-          </form>
-        </div>
-      )}
 
       {/* Clear Chat History Confirmation Dialog */}
       {confirmClearOpen && (

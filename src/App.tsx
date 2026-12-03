@@ -39,6 +39,7 @@ import {
   testProvider,
 } from "./services/chatRepository";
 import {
+  getCapabilityDefaults,
   getImageFileSettings,
   getSignOutRetentionPolicy,
   getVoiceApiSettings,
@@ -47,6 +48,10 @@ import {
 } from "./services/localAccountStore";
 import { clearNeuralTraces } from "./services/neural/neuralController";
 import { PROVIDER_CATALOG } from "./services/providers/providerRegistry";
+import {
+  ensureUniversalProvidersInitialized,
+  syncLegacyActiveProviderToUniversal,
+} from "./services/providers/universalProviderService";
 import {
   getLocalActiveProvider,
   setLocalActiveProvider,
@@ -75,7 +80,7 @@ import {
 } from "./services/userDataRepository";
 import {
   speakText,
-  startVoiceDictation,
+  startUniversalVoiceDictation,
   stopSpeaking,
   unlockAudioPlayback,
 } from "./services/voiceService";
@@ -83,6 +88,7 @@ import type {
   AssistantSettings,
   AuthenticatedUser,
   AuthScreen,
+  CapabilityDefaultsMap,
   ChatAttachment,
   ChatMessage,
   ConversationThread,
@@ -92,6 +98,7 @@ import type {
   ImageQualityTier,
   ProviderId,
   PublicProviderView,
+  UniversalProviderInstance,
   VoiceApiSettings,
   VoiceProfile,
 } from "./types/jarvis";
@@ -140,6 +147,12 @@ export default function App() {
   const [imageFileSettings, setImageFileSettings] = useState<ImageFileSettings>(
     DEFAULT_IMAGE_FILE_SETTINGS
   );
+  const [universalProviders, setUniversalProviders] = useState<
+    UniversalProviderInstance[]
+  >([]);
+  const [capabilityDefaults, setCapabilityDefaults] = useState<
+    CapabilityDefaultsMap | undefined
+  >(undefined);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const providerFetchSeqRef = useRef(0);
@@ -159,8 +172,13 @@ export default function App() {
         explicitImageGen?: boolean;
         aspectRatio?: ImageAspectRatio;
         imageProviderId?: ImageProviderId;
+        imageInstanceId?: string;
         imageModelId?: string;
         imageQuality?: ImageQualityTier;
+        numberOfImages?: number;
+        reasoningMode?: boolean;
+        overrideProviderInstanceId?: string;
+        overrideModelId?: string;
       }
     >
   >(new Map());
@@ -292,6 +310,17 @@ export default function App() {
   const isAiProviderScreenRef = useRef(isAiProviderScreen);
   isAiProviderScreenRef.current = isAiProviderScreen;
 
+  const refreshUniversalState = useCallback(async (uid: string) => {
+    try {
+      const list = await ensureUniversalProvidersInitialized(uid);
+      setUniversalProviders(list);
+      setCapabilityDefaults(getCapabilityDefaults(uid));
+      setImageFileSettings(getImageFileSettings(uid));
+    } catch {
+      // Non-fatal fallback to snapshot
+    }
+  }, []);
+
   const refreshProviders = useCallback(async () => {
     if (!syncedUid) return;
 
@@ -339,9 +368,12 @@ export default function App() {
     if (activeUid) {
       setVoiceApiSettings(getVoiceApiSettings(activeUid));
       setImageFileSettings(getImageFileSettings(activeUid));
+      setCapabilityDefaults(getCapabilityDefaults(activeUid));
     } else {
       setVoiceApiSettings(DEFAULT_VOICE_API_SETTINGS);
       setImageFileSettings(DEFAULT_IMAGE_FILE_SETTINGS);
+      setUniversalProviders([]);
+      setCapabilityDefaults(undefined);
     }
   }, [activeUid]);
 
@@ -359,6 +391,8 @@ export default function App() {
         setProvidersError(null);
         setProvidersLoaded(false);
         setSettings(DEFAULT_SETTINGS);
+        setUniversalProviders([]);
+        setCapabilityDefaults(undefined);
       }
       return;
     }
@@ -392,6 +426,7 @@ export default function App() {
         console.error("Failed to load user profile:", err);
       });
 
+    void refreshUniversalState(syncedUid);
     if (!isAiProviderScreenRef.current) {
       void refreshProviders();
     }
@@ -520,6 +555,8 @@ export default function App() {
       if (patch.activeProvider && activeUid) {
         providerSelectionSeqRef.current += 1;
         setLocalActiveProvider(activeUid, patch.activeProvider);
+        syncLegacyActiveProviderToUniversal(activeUid, patch.activeProvider);
+        setCapabilityDefaults(getCapabilityDefaults(activeUid));
       }
       setSettings((prev) => ({ ...prev, ...patch }));
       if (activeUid) {
@@ -541,8 +578,13 @@ export default function App() {
         explicitImageGen?: boolean;
         aspectRatio?: ImageAspectRatio;
         imageProviderId?: ImageProviderId;
+        imageInstanceId?: string;
         imageModelId?: string;
         imageQuality?: ImageQualityTier;
+        numberOfImages?: number;
+        reasoningMode?: boolean;
+        overrideProviderInstanceId?: string;
+        overrideModelId?: string;
       }
     ) => {
       if (!activeUid) return;
@@ -574,8 +616,13 @@ export default function App() {
           explicitImageGen: options?.explicitImageGen,
           aspectRatio: options?.aspectRatio,
           imageProviderId: options?.imageProviderId,
+          imageInstanceId: options?.imageInstanceId,
           imageModelId: options?.imageModelId,
           imageQuality: options?.imageQuality,
+          numberOfImages: options?.numberOfImages,
+          reasoningMode: options?.reasoningMode,
+          overrideProviderInstanceId: options?.overrideProviderInstanceId,
+          overrideModelId: options?.overrideModelId,
           voiceMode: Boolean(options?.voiceOnly),
           signal: controller.signal,
           onStreamText: (accumulatedText) => {
@@ -602,19 +649,32 @@ export default function App() {
 
         const assistantId = `msg_${Date.now()}_a`;
         const tsLabel = nowTimeLabel();
+        const universalMatch = universalProviders.find(
+          (p) =>
+            p.instanceId === result.providerId ||
+            p.providerType === result.providerId
+        );
         const providerDisplayName =
-          result.providerId === "cloudflare"
+          universalMatch?.displayName ||
+          (result.providerId === "cloudflare"
             ? "Cloudflare Workers AI"
             : result.providerId === "google_gemini_image"
               ? "Google Gemini Image"
               : result.providerId === "local_gate"
                 ? "JARVIS Neural Gate"
                 : PROVIDER_CATALOG[result.providerId as ProviderId]?.name ||
-                  result.providerId;
+                  result.providerId);
 
-        if (result.generatedMedia) {
+        const mediaItems =
+          result.generatedMediaList && result.generatedMediaList.length > 0
+            ? result.generatedMediaList
+            : result.generatedMedia
+              ? [result.generatedMedia]
+              : [];
+
+        for (const item of mediaItems) {
           await addTempMediaItem(activeUid, {
-            ...result.generatedMedia,
+            ...item,
             threadId,
             messageId: assistantId,
           });
@@ -638,11 +698,26 @@ export default function App() {
                 aspectRatio: result.generatedMedia.aspectRatio,
               }
             : undefined,
+          generatedImages:
+            mediaItems.length > 1
+              ? mediaItems.map((m) => ({
+                  id: m.id,
+                  mimeType: m.mimeType,
+                  dataUrl: m.dataUrl,
+                  promptSummary: m.promptSummary,
+                  slotUsed: result.slotUsed || m.slotId,
+                  modelId: m.modelId,
+                  interactionId: m.interactionId,
+                  mode: m.mode,
+                  aspectRatio: m.aspectRatio,
+                }))
+              : undefined,
           neuralMeta: result.capability
             ? {
                 providerLabel: `${providerDisplayName}${
                   result.modelId ? ` (${result.modelId})` : ""
                 }`,
+                modelId: result.modelId,
                 capability: result.capability,
                 memoriesUsed: result.memoriesUsed || 0,
                 fallbackUsed: result.fallbackUsed,
@@ -712,7 +787,7 @@ export default function App() {
         }
       }
     },
-    [activeUid, settings, appendEphemeral, removeEphemeral, handleSpeak]
+    [activeUid, settings, universalProviders, appendEphemeral, removeEphemeral, handleSpeak]
   );
 
   const handleSendMessage = useCallback(
@@ -724,8 +799,13 @@ export default function App() {
         explicitImageGen?: boolean;
         aspectRatio?: ImageAspectRatio;
         imageProviderId?: ImageProviderId;
+        imageInstanceId?: string;
         imageModelId?: string;
         imageQuality?: ImageQualityTier;
+        numberOfImages?: number;
+        reasoningMode?: boolean;
+        overrideProviderInstanceId?: string;
+        overrideModelId?: string;
       }
     ) => {
       const text = rawText.trim();
@@ -910,7 +990,8 @@ export default function App() {
     setVoiceError(null);
     setIsListening(true);
 
-    stopDictationRef.current = startVoiceDictation({
+    stopDictationRef.current = startUniversalVoiceDictation({
+      uid: activeUid,
       lang: settings.language === "bn" ? "bn-BD" : "en-US",
       onTranscript: (text, isFinal) => {
         setVoiceCaption(text);
@@ -928,7 +1009,7 @@ export default function App() {
         setIsListening(false);
       },
     });
-  }, [handleSendMessage, handleStopSpeaking, isSpeaking, settings.language]);
+  }, [activeUid, handleSendMessage, handleStopSpeaking, isSpeaking, settings.language]);
 
   const handleToggleVoiceMic = useCallback(() => {
     if (isListening) {
@@ -1200,10 +1281,13 @@ export default function App() {
           <>
             {screen === "chat" && (
               <ChatWorkspace
+                uid={activeUid}
                 messages={activeMessages}
                 settings={settings}
                 imageSettings={imageFileSettings}
                 activeProviderInfo={activeProviderInfo}
+                universalProviders={universalProviders}
+                capabilityDefaults={capabilityDefaults}
                 isGenerating={isGenerating}
                 isGeneratingImage={isGeneratingImage}
                 isSpeaking={isSpeaking}
@@ -1243,6 +1327,7 @@ export default function App() {
                 providersLoading={providersLoading}
                 providersError={providersError}
                 providersLoaded={providersLoaded}
+                capabilityDefaults={capabilityDefaults}
                 section={settingsSection}
                 threadCount={threads.length}
                 isSpeaking={isSpeaking}
@@ -1277,11 +1362,22 @@ export default function App() {
                 }}
                 onStopSpeaking={handleStopSpeaking}
                 onVoiceSettingsChanged={(next) => setVoiceApiSettings(next)}
-                onImageFileSettingsChanged={(next) => setImageFileSettings(next)}
+                onImageFileSettingsChanged={(next) => {
+                  setImageFileSettings(next);
+                  if (activeUid) {
+                    void refreshUniversalState(activeUid);
+                  }
+                }}
+                onUniversalStateChanged={() => {
+                  if (activeUid) {
+                    void refreshUniversalState(activeUid);
+                  }
+                }}
                 onRestoreComplete={() => {
                   if (activeUid) {
                     setVoiceApiSettings(getVoiceApiSettings(activeUid));
                     setImageFileSettings(getImageFileSettings(activeUid));
+                    void refreshUniversalState(activeUid);
                     void refreshProviders();
                   }
                 }}

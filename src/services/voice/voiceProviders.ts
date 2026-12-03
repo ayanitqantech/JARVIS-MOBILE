@@ -4,6 +4,8 @@ import type {
   VoiceProviderId,
 } from "../../types/jarvis";
 import { apiFetch, parseApiErrorResponse } from "../apiClient";
+import { getCapabilityDefaults } from "../localAccountStore";
+import { synthesizeWithUniversalTts } from "../providers/universalProviderService";
 import {
   getQuotaSlotState,
   recordSlotFailure,
@@ -11,6 +13,7 @@ import {
   resetSlotAttention,
 } from "../quotaManager";
 import {
+  getLocalApiKey,
   getScopedApiKey,
   getStorageMode,
   maskApiKey,
@@ -388,7 +391,10 @@ export async function synthesizeExternalTtsAudio(params: {
       };
     }
 
-    const apiKey = (await getScopedApiKey(uid, slotId)).trim();
+    let apiKey = (await getScopedApiKey(uid, slotId)).trim();
+    if (!apiKey && providerId === "openai") {
+      apiKey = (await getLocalApiKey(uid, "openai")).trim();
+    }
     if (!apiKey) {
       throw new Error(
         `${VOICE_PROVIDER_CATALOG[providerId].name} API key is missing.`
@@ -509,6 +515,60 @@ export async function synthesizeExternalTtsAudio(params: {
     }
     throw new Error(cleanMsg);
   }
+}
+
+export async function synthesizeTtsForCapabilityOrSettings(params: {
+  uid: string;
+  voiceApiProviderId: VoiceProviderId;
+  text: string;
+  voiceOptionId: string;
+  speechRate: number;
+  signal?: AbortSignal;
+}): Promise<{ audioDataUrl: string; mimeType: string } | null> {
+  const ttsBinding = getCapabilityDefaults(params.uid).tts;
+  const boundInstance = ttsBinding?.providerInstanceId;
+
+  if (
+    boundInstance &&
+    boundInstance !== "device" &&
+    boundInstance !== "gemini" &&
+    boundInstance !== "elevenlabs" &&
+    boundInstance !== "openai"
+  ) {
+    return synthesizeWithUniversalTts({
+      uid: params.uid,
+      instanceId: boundInstance,
+      modelId: ttsBinding.modelId || undefined,
+      voice: params.voiceOptionId,
+      text: params.text,
+      speed: params.speechRate,
+      signal: params.signal,
+    });
+  }
+
+  if (params.voiceApiProviderId !== "device") {
+    return synthesizeExternalTtsAudio({
+      uid: params.uid,
+      providerId: params.voiceApiProviderId,
+      text: params.text,
+      voiceOptionId: params.voiceOptionId,
+      speechRate: params.speechRate,
+      signal: params.signal,
+    });
+  }
+
+  if (boundInstance === "gemini" || boundInstance === "openai") {
+    return synthesizeExternalTtsAudio({
+      uid: params.uid,
+      providerId: boundInstance,
+      text: params.text,
+      voiceOptionId: params.voiceOptionId,
+      speechRate: params.speechRate,
+      signal: params.signal,
+    });
+  }
+
+  return null;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

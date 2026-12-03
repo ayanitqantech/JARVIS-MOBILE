@@ -53,6 +53,7 @@ export function classifyRequest(params: {
   prompt: string;
   attachments?: ChatAttachment[];
   explicitImageGen?: boolean;
+  reasoningMode?: boolean;
   hasThreadGeneratedImage?: boolean;
   hasThreadImageContext?: boolean;
 }): RequestClassification {
@@ -60,6 +61,7 @@ export function classifyRequest(params: {
     prompt,
     attachments = [],
     explicitImageGen = false,
+    reasoningMode = false,
     hasThreadGeneratedImage = false,
     hasThreadImageContext = false,
   } = params;
@@ -211,7 +213,7 @@ export function classifyRequest(params: {
 
   return {
     type: "chat",
-    requiredCapability: "text_chat",
+    requiredCapability: reasoningMode ? "reasoning" : "text_chat",
     hasImages: false,
     hasBinaryPdf: false,
     hasTextDocuments: false,

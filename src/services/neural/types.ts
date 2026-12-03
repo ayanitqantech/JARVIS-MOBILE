@@ -50,8 +50,13 @@ export interface NeuralExecuteInput {
   explicitImageGen?: boolean;
   aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
   imageProviderId?: ImageProviderId;
+  imageInstanceId?: string;
   imageModelId?: string;
   imageQuality?: ImageQualityTier;
+  numberOfImages?: number;
+  reasoningMode?: boolean;
+  overrideProviderInstanceId?: string;
+  overrideModelId?: string;
   voiceMode?: boolean;
   signal?: AbortSignal;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
@@ -66,6 +71,7 @@ export interface NeuralExecuteOutput {
   fallbackUsed: boolean;
   slotUsed?: string;
   generatedMedia?: GeneratedMediaItem;
+  generatedMediaList?: GeneratedMediaItem[];
   autoSavedMemory?: LocalMemoryItem | null;
   disclosure: OutboundDisclosureSummary;
   blocked?: boolean;

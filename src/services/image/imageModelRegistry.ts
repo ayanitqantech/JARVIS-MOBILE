@@ -3,9 +3,78 @@ import type {
   ImageModelSpec,
   ImageProviderId,
   ImageQualityTier,
+  UniversalModelRecord,
 } from "../../types/jarvis";
 
 const STANDARD_RATIOS: ImageAspectRatio[] = ["1:1", "4:3", "3:4", "16:9", "9:16"];
+
+export const CLOUDFLARE_IMAGE_MODELS: ImageModelSpec[] = [
+  {
+    id: "@cf/black-forest-labs/flux-1-schnell",
+    providerId: "cloudflare",
+    displayName: "FLUX.1 Schnell (Verified Free Tier)",
+    tier: "lightweight",
+    recommended: true,
+    capabilities: {
+      textToImage: true,
+      imageToImage: false,
+      imageEditing: false,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: ["1:1"],
+    supportedQualities: ["fast", "balanced", "high"],
+    pricingNote: "Cloudflare Workers AI · 10,000 free Neurons/day (resets 00:00 UTC)",
+    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+  },
+  {
+    id: "@cf/black-forest-labs/flux-2-dev",
+    providerId: "cloudflare",
+    displayName: "FLUX.2 Dev (Text + Reference Edit)",
+    tier: "capable",
+    capabilities: {
+      textToImage: true,
+      imageToImage: true,
+      imageEditing: true,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["fast", "balanced", "high"],
+    pricingNote: "Cloudflare Workers AI · 10,000 free Neurons/day (higher Neuron cost)",
+    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+  },
+  {
+    id: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+    providerId: "cloudflare",
+    displayName: "Stable Diffusion XL 1.0 Base",
+    tier: "capable",
+    capabilities: {
+      textToImage: true,
+      imageToImage: true,
+      imageEditing: true,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["fast", "balanced", "high"],
+    pricingNote: "Cloudflare Workers AI · 10,000 free Neurons/day",
+    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+  },
+  {
+    id: "@cf/bytedance/stable-diffusion-xl-lightning",
+    providerId: "cloudflare",
+    displayName: "SDXL Lightning (ByteDance Fast)",
+    tier: "lightweight",
+    capabilities: {
+      textToImage: true,
+      imageToImage: false,
+      imageEditing: false,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["fast", "balanced"],
+    pricingNote: "Cloudflare Workers AI · Ultra-fast free-tier Neurons",
+    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+  },
+];
 
 export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
   {
@@ -91,11 +160,83 @@ export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
   },
 ];
 
-export const CLOUDFLARE_IMAGE_MODELS: ImageModelSpec[] = [
+export const OPENROUTER_IMAGE_MODELS: ImageModelSpec[] = [
   {
-    id: "@cf/black-forest-labs/flux-1-schnell",
-    providerId: "cloudflare",
-    displayName: "FLUX.1 Schnell (Black Forest Labs)",
+    id: "google/gemini-3.1-flash-lite-image",
+    providerId: "openrouter",
+    displayName: "Gemini 3.1 Flash Lite Image (OpenRouter)",
+    tier: "lightweight",
+    recommended: true,
+    capabilities: {
+      textToImage: true,
+      imageToImage: true,
+      imageEditing: true,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["fast", "balanced", "high"],
+    pricingNote: "Paid OpenRouter credits (multimodal image output)",
+    authRequirement: "OpenRouter API key",
+  },
+  {
+    id: "black-forest-labs/flux.2-pro",
+    providerId: "openrouter",
+    displayName: "FLUX.2 Pro (OpenRouter Images API)",
+    tier: "capable",
+    capabilities: {
+      textToImage: true,
+      imageToImage: false,
+      imageEditing: false,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["balanced", "high"],
+    pricingNote: "Paid OpenRouter credits (/v1/images endpoint)",
+    authRequirement: "OpenRouter API key",
+  },
+];
+
+export const OPENAI_IMAGE_MODELS: ImageModelSpec[] = [
+  {
+    id: "gpt-image-1",
+    providerId: "openai",
+    displayName: "GPT Image 1",
+    tier: "capable",
+    recommended: true,
+    capabilities: {
+      textToImage: true,
+      imageToImage: true,
+      imageEditing: true,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["fast", "balanced", "high"],
+    pricingNote: "Paid OpenAI API credits (supports n=1..4 & image editing)",
+    authRequirement: "OpenAI API key",
+  },
+  {
+    id: "dall-e-3",
+    providerId: "openai",
+    displayName: "DALL·E 3",
+    tier: "capable",
+    capabilities: {
+      textToImage: true,
+      imageToImage: false,
+      imageEditing: false,
+      multiTurnSession: false,
+    },
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["balanced", "high"],
+    pricingNote: "Paid OpenAI API credits",
+    authRequirement: "OpenAI API key",
+  },
+];
+
+export const TOGETHER_IMAGE_MODELS: ImageModelSpec[] = [
+  {
+    id: "black-forest-labs/FLUX.1-schnell",
+    providerId: "together",
+    displayName: "FLUX.1 Schnell (Together)",
     tier: "lightweight",
     recommended: true,
     capabilities: {
@@ -104,47 +245,55 @@ export const CLOUDFLARE_IMAGE_MODELS: ImageModelSpec[] = [
       imageEditing: false,
       multiTurnSession: false,
     },
-    supportedAspectRatios: ["1:1"],
-    supportedQualities: ["fast", "balanced", "high"],
-    pricingNote: "Cloudflare Workers AI · 10,000 free Neurons/day (resets 00:00 UTC)",
-    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+    supportedAspectRatios: STANDARD_RATIOS,
+    supportedQualities: ["fast", "balanced"],
+    pricingNote: "Paid Together AI credits",
+    authRequirement: "Together API key",
   },
+];
+
+export const HUGGINGFACE_IMAGE_MODELS: ImageModelSpec[] = [
   {
-    id: "@cf/black-forest-labs/flux-2-dev",
-    providerId: "cloudflare",
-    displayName: "FLUX.2 Dev (Text + Reference Edit)",
-    tier: "capable",
+    id: "black-forest-labs/FLUX.1-schnell",
+    providerId: "huggingface",
+    displayName: "FLUX.1 Schnell (HF Router)",
+    tier: "lightweight",
+    recommended: true,
     capabilities: {
       textToImage: true,
-      imageToImage: true,
-      imageEditing: true,
+      imageToImage: false,
+      imageEditing: false,
       multiTurnSession: false,
     },
     supportedAspectRatios: STANDARD_RATIOS,
-    supportedQualities: ["fast", "balanced", "high"],
-    pricingNote: "Cloudflare Workers AI · 10,000 free Neurons/day (higher Neuron cost)",
-    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+    supportedQualities: ["fast", "balanced"],
+    pricingNote: "HF PRO ($2/mo credit) or prepaid credits ($0 returns 402)",
+    authRequirement: "Hugging Face token",
   },
+];
+
+export const POLLINATIONS_IMAGE_MODELS: ImageModelSpec[] = [
   {
-    id: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-    providerId: "cloudflare",
-    displayName: "Stable Diffusion XL 1.0 Base",
-    tier: "capable",
+    id: "flux",
+    providerId: "pollinations",
+    displayName: "Flux (Pollinations)",
+    tier: "lightweight",
+    recommended: true,
     capabilities: {
       textToImage: true,
-      imageToImage: true,
-      imageEditing: true,
+      imageToImage: false,
+      imageEditing: false,
       multiTurnSession: false,
     },
     supportedAspectRatios: STANDARD_RATIOS,
-    supportedQualities: ["fast", "balanced", "high"],
-    pricingNote: "Cloudflare Workers AI · 10,000 free Neurons/day",
-    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+    supportedQualities: ["fast", "balanced"],
+    pricingNote: "Pollen API key from enter.pollinations.ai",
+    authRequirement: "Pollinations API key",
   },
   {
-    id: "@cf/bytedance/stable-diffusion-xl-lightning",
-    providerId: "cloudflare",
-    displayName: "SDXL Lightning (ByteDance Fast)",
+    id: "zimage",
+    providerId: "pollinations",
+    displayName: "Z-Image Turbo (Pollinations)",
     tier: "lightweight",
     capabilities: {
       textToImage: true,
@@ -154,22 +303,60 @@ export const CLOUDFLARE_IMAGE_MODELS: ImageModelSpec[] = [
     },
     supportedAspectRatios: STANDARD_RATIOS,
     supportedQualities: ["fast", "balanced"],
-    pricingNote: "Cloudflare Workers AI · Ultra-fast free-tier Neurons",
-    authRequirement: "Server proxy or BYOK Cloudflare Account ID + API Token",
+    pricingNote: "Pollen API key from enter.pollinations.ai",
+    authRequirement: "Pollinations API key",
   },
 ];
 
 export const ALL_CURATED_IMAGE_MODELS: ImageModelSpec[] = [
-  ...GEMINI_IMAGE_MODELS,
   ...CLOUDFLARE_IMAGE_MODELS,
+  ...GEMINI_IMAGE_MODELS,
+  ...OPENROUTER_IMAGE_MODELS,
+  ...OPENAI_IMAGE_MODELS,
+  ...TOGETHER_IMAGE_MODELS,
+  ...HUGGINGFACE_IMAGE_MODELS,
+  ...POLLINATIONS_IMAGE_MODELS,
 ];
 
 export function getImageModelsForProvider(
-  providerId: ImageProviderId
+  providerId: ImageProviderId,
+  discoveredModels?: UniversalModelRecord[]
 ): ImageModelSpec[] {
-  return providerId === "cloudflare"
-    ? CLOUDFLARE_IMAGE_MODELS
-    : GEMINI_IMAGE_MODELS;
+  const curatedMap = new Map<ImageProviderId, ImageModelSpec[]>([
+    ["cloudflare", CLOUDFLARE_IMAGE_MODELS],
+    ["google_gemini", GEMINI_IMAGE_MODELS],
+    ["openrouter", OPENROUTER_IMAGE_MODELS],
+    ["openai", OPENAI_IMAGE_MODELS],
+    ["together", TOGETHER_IMAGE_MODELS],
+    ["huggingface", HUGGINGFACE_IMAGE_MODELS],
+    ["pollinations", POLLINATIONS_IMAGE_MODELS],
+  ]);
+  const base = [...(curatedMap.get(providerId) || [])];
+  if (!discoveredModels || discoveredModels.length === 0) return base;
+
+  const seen = new Set(base.map((m) => m.id.toLowerCase()));
+  for (const m of discoveredModels) {
+    if (!m.capabilities.image_generation) continue;
+    if (seen.has(m.id.toLowerCase())) continue;
+    seen.add(m.id.toLowerCase());
+    base.push({
+      id: m.id,
+      providerId,
+      displayName: m.displayName || m.id,
+      tier: "capable",
+      capabilities: {
+        textToImage: true,
+        imageToImage: Boolean(m.inputModalities?.includes("image")),
+        imageEditing: Boolean(m.inputModalities?.includes("image")),
+        multiTurnSession: providerId === "google_gemini",
+      },
+      supportedAspectRatios: STANDARD_RATIOS,
+      supportedQualities: ["fast", "balanced", "high"],
+      pricingNote: m.pricingSummary || "Discovered model",
+      authRequirement: "Provider credentials",
+    });
+  }
+  return base;
 }
 
 export function findImageModelSpec(modelId: string): ImageModelSpec | undefined {
@@ -182,9 +369,43 @@ export function findImageModelSpec(modelId: string): ImageModelSpec | undefined 
 export function getDefaultImageModelForProvider(
   providerId: ImageProviderId
 ): string {
-  return providerId === "cloudflare"
-    ? CLOUDFLARE_IMAGE_MODELS[0].id
-    : GEMINI_IMAGE_MODELS[0].id;
+  const list = getImageModelsForProvider(providerId);
+  return list[0]?.id || CLOUDFLARE_IMAGE_MODELS[0].id;
+}
+
+export function supportsMultiImageOutput(
+  providerId: ImageProviderId,
+  modelId?: string
+): boolean {
+  if (providerId === "openai") {
+    return !(modelId || "").toLowerCase().includes("dall-e-3");
+  }
+  return providerId === "together";
+}
+
+export function getImageProviderDisplayName(providerId: ImageProviderId | string): string {
+  switch (providerId) {
+    case "cloudflare":
+      return "Cloudflare Workers AI";
+    case "google_gemini":
+      return "Google Gemini Image";
+    case "openrouter":
+      return "OpenRouter";
+    case "openai":
+      return "OpenAI Images";
+    case "together":
+      return "Together AI";
+    case "fireworks":
+      return "Fireworks AI";
+    case "huggingface":
+      return "Hugging Face";
+    case "pollinations":
+      return "Pollinations AI";
+    case "custom_http":
+      return "Custom HTTPS API";
+    default:
+      return String(providerId);
+  }
 }
 
 export function isCloudflareModelId(modelId: string): boolean {

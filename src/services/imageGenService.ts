@@ -13,7 +13,7 @@ import {
   extractDataUrlParts,
   validateBase64ImageIntegrity,
 } from "./fileProcessor";
-import { getImageFileSettings, saveImageFileSettings } from "./localAccountStore";
+import { getCapabilityDefaults, getImageFileSettings, saveImageFileSettings } from "./localAccountStore";
 import {
   getLatestThreadGeneratedMedia,
   getThreadImageInteractionState,
@@ -21,6 +21,7 @@ import {
   saveThreadImageInteractionState,
 } from "./mediaStore";
 import { extractCleanErrorMessage } from "./providers/systemPromptBuilder";
+import { executeUniversalDirectImageGeneration } from "./providers/universalProviderService";
 import {
   recordSlotFailure,
   recordSlotSuccess,
@@ -754,14 +755,37 @@ export async function runPaidServerImageGenTest(uid: string): Promise<{
 
 export interface ImageGenerationResult {
   media: GeneratedMediaItem;
+  mediaList?: GeneratedMediaItem[];
   caption: string;
   providerId: ImageProviderId;
-  slotId: ImageGenSlotId | "cloudflare_image";
+  slotId: ImageGenSlotId | "cloudflare_image" | string;
   modelId: string;
   interactionId?: string;
   mode: "generate" | "edit" | "variation";
   fallbackUsed: boolean;
-  attemptedSlots: Array<ImageGenSlotId | "cloudflare_image">;
+  attemptedSlots: Array<ImageGenSlotId | "cloudflare_image" | string>;
+}
+
+function mapUniversalProviderTypeToImageProviderId(raw?: string): ImageProviderId | null {
+  switch (raw) {
+    case "gemini":
+    case "google_gemini":
+      return "google_gemini";
+    case "cloudflare":
+      return "cloudflare";
+    case "openrouter":
+    case "openai":
+    case "together":
+    case "fireworks":
+    case "huggingface":
+    case "pollinations":
+    case "custom_http":
+      return raw;
+    case "openai_compatible":
+      return "openai";
+    default:
+      return null;
+  }
 }
 
 export async function generateImageWithSlots(params: {
@@ -773,8 +797,10 @@ export async function generateImageWithSlots(params: {
   mode?: "generate" | "edit" | "variation";
   aspectRatio?: ImageAspectRatio;
   providerId?: ImageProviderId;
+  instanceId?: string;
   modelId?: string;
   quality?: ImageQualityTier;
+  numberOfImages?: number;
   signal?: AbortSignal;
 }): Promise<ImageGenerationResult> {
   const {
@@ -787,17 +813,36 @@ export async function generateImageWithSlots(params: {
   } = params;
 
   const savedPrefs = getImageFileSettings(uid);
+  const capDefaults = getCapabilityDefaults(uid);
+  const imgBinding = capDefaults.image_generation;
+
+  const resolvedInstanceId =
+    params.instanceId ||
+    (params.providerId
+      ? params.providerId === "google_gemini"
+        ? "gemini"
+        : params.providerId
+      : savedPrefs.imageGenInstanceId || imgBinding?.providerInstanceId || savedPrefs.imageGenProvider);
+
+  const mappedFromBinding = mapUniversalProviderTypeToImageProviderId(
+    imgBinding?.providerInstanceId
+  );
   const targetProvider: ImageProviderId =
-    params.providerId || savedPrefs.imageGenProvider || "google_gemini";
+    params.providerId ||
+    savedPrefs.imageGenProvider ||
+    mappedFromBinding ||
+    "cloudflare";
+
   const targetQuality: ImageQualityTier =
     params.quality || savedPrefs.imageGenQuality || "balanced";
   const aspectRatio: ImageAspectRatio =
     params.aspectRatio || savedPrefs.defaultAspectRatio || "1:1";
+  const requestedCount = Math.min(Math.max(Number(params.numberOfImages) || 1, 1), 4);
   const requestedModelId =
     params.modelId ||
     (params.providerId && params.providerId !== savedPrefs.imageGenProvider
       ? undefined
-      : savedPrefs.imageGenModelId);
+      : savedPrefs.imageGenModelId || imgBinding?.modelId);
 
   const imageAttachments = attachments.filter(
     (a) => a.kind === "image" && (a.base64Data || a.previewDataUrl)
@@ -970,6 +1015,76 @@ export async function generateImageWithSlots(params: {
     return { payload, slotId };
   };
 
+  const isServerManagedImageProvider =
+    (targetProvider === "cloudflare" || targetProvider === "google_gemini") &&
+    (resolvedInstanceId === "cloudflare" ||
+      resolvedInstanceId === "gemini" ||
+      resolvedInstanceId === "google_gemini");
+
+  if (!isServerManagedImageProvider) {
+    const universalInstanceId =
+      resolvedInstanceId === "google_gemini" ? "gemini" : resolvedInstanceId;
+    const referenceImage =
+      serializedAttachments[0] || fallbackImage || undefined;
+
+    const directResult = await executeUniversalDirectImageGeneration({
+      uid,
+      instanceId: universalInstanceId,
+      modelId: requestedModelId,
+      prompt: prompt.slice(0, 2000).trim(),
+      aspectRatio,
+      quality: targetQuality,
+      numberOfImages: requestedCount,
+      referenceImage,
+      signal,
+    });
+
+    const resolvedMode = mode;
+    const savedMediaList: GeneratedMediaItem[] = [];
+    for (let i = 0; i < directResult.images.length; i += 1) {
+      const img = directResult.images[i];
+      const parts = extractDataUrlParts(img.dataUrl);
+      const mediaId = `img_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+      const item: GeneratedMediaItem = {
+        id: mediaId,
+        kind: "image",
+        mimeType: img.mimeType || parts.mimeType || "image/png",
+        dataUrl: img.dataUrl,
+        promptSummary: prompt.trim().slice(0, 140),
+        createdAtMs: Date.now(),
+        slotId: `${directResult.instanceId}:${directResult.slotId}`,
+        modelId: directResult.modelId,
+        threadId,
+        messageId,
+        mode: resolvedMode,
+        aspectRatio,
+      };
+      await saveGeneratedMediaRecord(uid, item);
+      savedMediaList.push(item);
+    }
+
+    const actionVerb =
+      resolvedMode === "edit"
+        ? "Edited"
+        : resolvedMode === "variation"
+          ? "Created variation"
+          : savedMediaList.length > 1
+            ? `Generated ${savedMediaList.length} images`
+            : "Generated";
+
+    return {
+      media: savedMediaList[0],
+      mediaList: savedMediaList,
+      caption: `${actionVerb} with ${directResult.providerLabel} (${directResult.modelId}).`,
+      providerId: targetProvider,
+      slotId: `${directResult.instanceId}:${directResult.slotId}`,
+      modelId: directResult.modelId,
+      mode: resolvedMode,
+      fallbackUsed: false,
+      attemptedSlots: [`${directResult.instanceId}:${directResult.slotId}`],
+    };
+  }
+
   const attemptedSlots: Array<ImageGenSlotId | "cloudflare_image"> = [];
   let activeProviderUsed: ImageProviderId = targetProvider;
   let fallbackUsed = false;
@@ -998,10 +1113,14 @@ export async function generateImageWithSlots(params: {
         typedErr.statusCode === 401 ||
         typedErr.statusCode === 403;
 
+      const strictFreeGuard =
+        savedPrefs.strictFreeImageProtection ?? imgBinding?.strictFreeOnly ?? true;
+
       // Never silently switch from Cloudflare free tier to paid Google Gemini on quota/429 or auth errors
       if (
         targetProvider === "cloudflare" &&
         savedPrefs.allowExplicitImageFallback &&
+        !strictFreeGuard &&
         !isQuotaOrAuth
       ) {
         attemptedSlots.push("gemini_image_primary");
@@ -1079,6 +1198,7 @@ export async function generateImageWithSlots(params: {
 
     return {
       media,
+      mediaList: [media],
       caption:
         payload.caption ||
         `${actionVerb} with ${providerLabel} (${resolvedModelId}).`,

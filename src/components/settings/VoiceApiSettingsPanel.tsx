@@ -9,9 +9,15 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { VOICE_PROFILES } from "../../constants/jarvisDefaults";
 import {
+  getCapabilityDefaults,
   getVoiceApiSettings,
   saveVoiceApiSettings,
 } from "../../services/localAccountStore";
+import { selectDefaultModelForCapability } from "../../services/providers/universalModelRegistry";
+import {
+  ensureUniversalProvidersInitialized,
+  setCapabilityDefaultBinding,
+} from "../../services/providers/universalProviderService";
 import {
   configureVoiceProviderKey,
   listVoiceProviders,
@@ -22,6 +28,7 @@ import { unlockAudioPlayback } from "../../services/voiceService";
 import type {
   AssistantSettings,
   PublicVoiceProviderView,
+  UniversalProviderInstance,
   VoiceApiSettings,
   VoiceProfile,
   VoiceProviderId,
@@ -65,11 +72,25 @@ export function VoiceApiSettingsPanel({
   const [modalSaving, setModalSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
+  const [sttProviderId, setSttProviderId] = useState<string>(
+    () => getCapabilityDefaults(uid).stt.providerInstanceId
+  );
+  const [sttCapableInstances, setSttCapableInstances] = useState<
+    UniversalProviderInstance[]
+  >([]);
+
   const refreshProviders = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await listVoiceProviders(uid);
+      const [list, universal] = await Promise.all([
+        listVoiceProviders(uid),
+        ensureUniversalProvidersInitialized(uid),
+      ]);
       setProviders(list);
+      setSttCapableInstances(
+        universal.filter((p) => p.enabled && p.capabilities.stt)
+      );
+      setSttProviderId(getCapabilityDefaults(uid).stt.providerInstanceId);
     } finally {
       setLoading(false);
     }
@@ -79,6 +100,24 @@ export function VoiceApiSettingsPanel({
     setVoiceSettings(getVoiceApiSettings(uid));
     void refreshProviders();
   }, [uid, refreshProviders]);
+
+  const handleSttChange = async (instanceId: string) => {
+    setSttProviderId(instanceId);
+    const current = getCapabilityDefaults(uid).stt;
+    const inst = sttCapableInstances.find((p) => p.instanceId === instanceId);
+    const modelId =
+      instanceId === "device"
+        ? "device_speech_recognition"
+        : selectDefaultModelForCapability(inst?.discoveredModels || [], "stt")?.id ||
+          (inst?.providerType === "groq"
+            ? "whisper-large-v3-turbo"
+            : "whisper-1");
+    await setCapabilityDefaultBinding(uid, "stt", {
+      ...current,
+      providerInstanceId: instanceId,
+      modelId,
+    });
+  };
 
   const updateVoicePrefs = (patch: Partial<VoiceApiSettings>) => {
     const next = saveVoiceApiSettings(uid, patch);
@@ -225,6 +264,28 @@ export function VoiceApiSettingsPanel({
             }
             className="w-full accent-sky-400"
           />
+        </div>
+
+        <div>
+          <label
+            htmlFor="voice-stt-engine-select"
+            className="block text-xs font-medium text-slate-300 mb-1.5"
+          >
+            Voice Input (Speech-to-Text Engine)
+          </label>
+          <select
+            id="voice-stt-engine-select"
+            value={sttProviderId}
+            onChange={(e) => void handleSttChange(e.target.value)}
+            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+          >
+            <option value="device">Android / Device Speech Recognition</option>
+            {sttCapableInstances.map((inst) => (
+              <option key={inst.instanceId} value={inst.instanceId}>
+                {inst.displayName} (Cloud Whisper STT)
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 

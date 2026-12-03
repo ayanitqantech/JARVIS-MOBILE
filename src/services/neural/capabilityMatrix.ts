@@ -68,6 +68,8 @@ export function getCompatibleFallbackProviders(
 
 export function describeCapabilityLabel(cap: RequestCapability): string {
   switch (cap) {
+    case "reasoning":
+      return "Deep Reasoning";
     case "vision":
       return "Vision Analysis";
     case "image_generation":
@@ -76,8 +78,14 @@ export function describeCapabilityLabel(cap: RequestCapability): string {
       return "Document Analysis";
     case "tts":
       return "Voice Speech";
+    case "stt":
+      return "Voice Input (STT)";
+    case "video":
+      return "Video Understanding";
+    case "embeddings":
+      return "Embeddings";
     case "text_chat":
     default:
-      return "Chat Reasoning";
+      return "Chat";
   }
 }

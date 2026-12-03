@@ -30,6 +30,8 @@ import {
   getImageFileSettings,
   saveImageFileSettings,
 } from "../../services/localAccountStore";
+import { getMergedModelsForInstance } from "../../services/providers/universalModelRegistry";
+import { ensureUniversalProvidersInitialized } from "../../services/providers/universalProviderService";
 import {
   clearTempMediaItems,
   formatBytesCompact,
@@ -43,6 +45,7 @@ import type {
   ImageQualityTier,
   ImageSlotValidationStatus,
   ProviderId,
+  UniversalProviderInstance,
 } from "../../types/jarvis";
 
 interface ImageFileSettingsPanelProps {
@@ -119,11 +122,19 @@ export function ImageFileSettingsPanel({
     () => getImageFileSettings(uid).cloudflareWorkerUrl
   );
 
+  const [universalInstances, setUniversalInstances] = useState<
+    UniversalProviderInstance[]
+  >([]);
+
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const status = await fetchUnifiedImageStatus(uid);
+      const [status, instances] = await Promise.all([
+        fetchUnifiedImageStatus(uid),
+        ensureUniversalProvidersInitialized(uid),
+      ]);
       setUnifiedStatus(status);
+      setUniversalInstances(instances);
       const usage = getStorageUsageReport(uid);
       setTempUsageLabel(
         `${usage.tempMediaCount} cached image(s) (${formatBytesCompact(
@@ -150,8 +161,33 @@ export function ImageFileSettingsPanel({
     onSettingsChanged?.(next);
   };
 
-  const handleSelectImageProvider = (nextProvider: ImageProviderId) => {
-    const models = getImageModelsForProvider(nextProvider);
+  const toImageProviderId = (providerType: string): ImageProviderId => {
+    switch (providerType) {
+      case "gemini":
+        return "google_gemini";
+      case "cloudflare":
+      case "openrouter":
+      case "openai":
+      case "together":
+      case "fireworks":
+      case "huggingface":
+      case "pollinations":
+      case "custom_http":
+        return providerType;
+      default:
+        return "openai";
+    }
+  };
+
+  const handleSelectImageInstance = (nextInstanceId: string) => {
+    const inst = universalInstances.find((p) => p.instanceId === nextInstanceId);
+    const nextProvider: ImageProviderId = inst
+      ? toImageProviderId(inst.providerType)
+      : nextInstanceId === "gemini"
+        ? "google_gemini"
+        : (nextInstanceId as ImageProviderId);
+    const merged = inst ? getMergedModelsForInstance(uid, inst) : undefined;
+    const models = getImageModelsForProvider(nextProvider, merged);
     const currentSpec = findImageModelSpec(imageFileSettings.imageGenModelId);
     const nextModelId =
       currentSpec && currentSpec.providerId === nextProvider
@@ -160,7 +196,12 @@ export function ImageFileSettingsPanel({
 
     updateRoutingPref({
       imageGenProvider: nextProvider,
+      imageGenInstanceId: nextInstanceId,
       imageGenModelId: nextModelId,
+      userCustomizedImageDefault: true,
+      ...(nextProvider !== "cloudflare"
+        ? { strictFreeImageProtection: false }
+        : {}),
     });
   };
 
@@ -273,10 +314,33 @@ export function ImageFileSettingsPanel({
     VALIDATION_BADGE_MAP[
       serverStatus?.validationStatus || "key_authenticated"
     ];
+  const activeImageInstanceId =
+    imageFileSettings.imageGenInstanceId ||
+    (imageFileSettings.imageGenProvider === "google_gemini"
+      ? "gemini"
+      : imageFileSettings.imageGenProvider);
+  const selectedImageInstance = universalInstances.find(
+    (p) => p.instanceId === activeImageInstanceId
+  );
+  const imageCapableInstances = universalInstances.filter(
+    (p) => p.enabled && p.capabilities.image_generation
+  );
+  const visionCapableInstances = universalInstances.filter(
+    (p) => p.enabled && p.capabilities.vision
+  );
+  const docCapableInstances = universalInstances.filter(
+    (p) => p.enabled && (p.capabilities.document_analysis || p.capabilities.chat)
+  );
   const modelsForSelectedProvider = getImageModelsForProvider(
-    imageFileSettings.imageGenProvider
+    imageFileSettings.imageGenProvider,
+    selectedImageInstance
+      ? getMergedModelsForInstance(uid, selectedImageInstance)
+      : undefined
   );
   const selectedModelSpec =
+    modelsForSelectedProvider.find(
+      (m) => m.id === imageFileSettings.imageGenModelId
+    ) ||
     findImageModelSpec(imageFileSettings.imageGenModelId) ||
     modelsForSelectedProvider[0];
 
@@ -289,40 +353,37 @@ export function ImageFileSettingsPanel({
             Default Image Generation Engine
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Choose between Cloudflare Workers AI (10,000 free Neurons/day) or Google Gemini Nano Banana models. Text chat routing stays completely separate.
+            Defaults to Cloudflare FLUX.1 Schnell (10,000 free Neurons/day). Switch anytime to Gemini, OpenRouter, OpenAI, Together, Hugging Face, Pollinations, or Custom HTTPS.
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => handleSelectImageProvider("google_gemini")}
-            className={`min-h-[46px] rounded-xl border px-3 py-2 text-left transition-colors ${
-              imageFileSettings.imageGenProvider === "google_gemini"
-                ? "border-sky-400 bg-sky-500/20 text-white"
-                : "border-white/10 bg-[#040B18] text-slate-300"
-            }`}
+        <div>
+          <label
+            htmlFor="default-image-provider-select"
+            className="block text-xs font-medium text-slate-300 mb-1.5"
           >
-            <span className="block text-xs font-semibold">Google Gemini</span>
-            <span className="block text-[10px] text-slate-400">
-              Nano Banana &amp; Multi-Turn
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleSelectImageProvider("cloudflare")}
-            className={`min-h-[46px] rounded-xl border px-3 py-2 text-left transition-colors ${
-              imageFileSettings.imageGenProvider === "cloudflare"
-                ? "border-sky-400 bg-sky-500/20 text-white"
-                : "border-white/10 bg-[#040B18] text-slate-300"
-            }`}
+            Default Provider
+          </label>
+          <select
+            id="default-image-provider-select"
+            value={activeImageInstanceId}
+            onChange={(e) => handleSelectImageInstance(e.target.value)}
+            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
           >
-            <span className="block text-xs font-semibold">Cloudflare AI</span>
-            <span className="block text-[10px] text-slate-400">
-              FLUX &amp; SDXL Free Tier
-            </span>
-          </button>
+            {imageCapableInstances.length > 0 ? (
+              imageCapableInstances.map((inst) => (
+                <option key={inst.instanceId} value={inst.instanceId}>
+                  {inst.displayName}
+                  {inst.providerType === "cloudflare" ? " (Verified Free)" : ""}
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="cloudflare">Cloudflare Workers AI (Free Tier)</option>
+                <option value="gemini">Google Gemini Image</option>
+              </>
+            )}
+          </select>
         </div>
 
         <div>
@@ -336,7 +397,10 @@ export function ImageFileSettingsPanel({
             id="default-image-model-select"
             value={selectedModelSpec?.id || imageFileSettings.imageGenModelId}
             onChange={(e) =>
-              updateRoutingPref({ imageGenModelId: e.target.value })
+              updateRoutingPref({
+                imageGenModelId: e.target.value,
+                userCustomizedImageDefault: true,
+              })
             }
             className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
           >
@@ -638,15 +702,26 @@ export function ImageFileSettingsPanel({
               updateRoutingPref({
                 visionProviderPreference: e.target.value as
                   | "active_chat"
-                  | ProviderId,
+                  | ProviderId
+                  | string,
               })
             }
             className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-sm text-white focus:border-sky-400 focus:outline-none"
           >
             <option value="active_chat">Follow Active Chat Provider</option>
-            <option value="gemini">Google Gemini (Vision)</option>
-            <option value="openai">OpenAI (Vision)</option>
-            <option value="groq">Groq (Vision Models Only)</option>
+            {visionCapableInstances.length > 0 ? (
+              visionCapableInstances.map((inst) => (
+                <option key={inst.instanceId} value={inst.instanceId}>
+                  {inst.displayName} (Vision)
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="gemini">Google Gemini (Vision)</option>
+                <option value="openai">OpenAI (Vision)</option>
+                <option value="groq">Groq (Vision Models)</option>
+              </>
+            )}
           </select>
         </div>
 
@@ -664,15 +739,29 @@ export function ImageFileSettingsPanel({
               updateRoutingPref({
                 documentProviderPreference: e.target.value as
                   | "active_chat"
-                  | ProviderId,
+                  | ProviderId
+                  | string,
               })
             }
             className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-sm text-white focus:border-sky-400 focus:outline-none"
           >
             <option value="active_chat">Follow Active Chat Provider</option>
-            <option value="gemini">Google Gemini (Native PDF + Text)</option>
-            <option value="openai">OpenAI (Extracted Text/Code Files)</option>
-            <option value="groq">Groq (Extracted Text/Code Files)</option>
+            {docCapableInstances.length > 0 ? (
+              docCapableInstances.map((inst) => (
+                <option key={inst.instanceId} value={inst.instanceId}>
+                  {inst.displayName}
+                  {inst.providerType === "gemini" || inst.providerType === "anthropic"
+                    ? " (Native PDF + Text)"
+                    : " (Extracted Text/Code)"}
+                </option>
+              ))
+            ) : (
+              <>
+                <option value="gemini">Google Gemini (Native PDF + Text)</option>
+                <option value="openai">OpenAI (Extracted Text/Code Files)</option>
+                <option value="groq">Groq (Extracted Text/Code Files)</option>
+              </>
+            )}
           </select>
         </div>
 

@@ -1,7 +1,7 @@
-import { apiFetch } from "../../services/apiClient";
-import { extractDocumentedRateLimitHeaders } from "../../services/quotaManager";
-import { ProviderRequestError } from "../types";
-import { combineAbortSignals, extractCleanErrorMessage } from "../systemPromptBuilder";
+import { apiFetch } from "../apiClient";
+import { extractDocumentedRateLimitHeaders } from "../quotaManager";
+import { ProviderRequestError } from "./types";
+import { combineAbortSignals, extractCleanErrorMessage } from "./systemPromptBuilder";
 
 export function withTimeoutSignal(
   externalSignal: AbortSignal | undefined,
@@ -182,6 +182,12 @@ export function buildProviderError(
   });
 }
 
+let customUniversalFetchForTests: typeof fetch | null = null;
+
+export function setUniversalFetchForTests(fetcher: typeof fetch | null): void {
+  customUniversalFetchForTests = fetcher;
+}
+
 export async function smartProviderFetch(params: {
   url: string;
   method?: "GET" | "POST";
@@ -233,7 +239,8 @@ export async function smartProviderFetch(params: {
       headers["Content-Type"] = "application/json";
     }
 
-    return await fetch(params.url, {
+    const fetcher = customUniversalFetchForTests || fetch;
+    return await fetcher(params.url, {
       method,
       headers,
       body: serialized,

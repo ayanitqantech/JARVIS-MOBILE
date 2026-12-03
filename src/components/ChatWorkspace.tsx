@@ -1,6 +1,7 @@
 import {
   ArrowUp,
   AudioLines,
+  Brain,
   Check,
   Copy,
   Download,
@@ -20,16 +21,19 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   APP_NAME,
   APP_SUBTITLE,
+  DEFAULT_IMAGE_FILE_SETTINGS,
   PROMPT_SUGGESTIONS,
 } from "../constants/jarvisDefaults";
 import {
   findImageModelSpec,
   getDefaultImageModelForProvider,
   getImageModelsForProvider,
+  getImageProviderDisplayName,
+  supportsMultiImageOutput,
 } from "../services/image/imageModelRegistry";
 import {
   attachmentFromDataUrl,
@@ -40,9 +44,16 @@ import {
   saveImageToGalleryOrShare,
   shareGeneratedImage,
 } from "../services/mediaStore";
+import {
+  filterModelsByCapability,
+  getMergedModelsForInstance,
+  isFreeOpenRouterTextOnlyModel,
+} from "../services/providers/universalModelRegistry";
 import { unlockAudioPlayback } from "../services/voiceService";
 import type {
   AssistantSettings,
+  BuiltInProviderId,
+  CapabilityDefaultsMap,
   ChatAttachment,
   ChatMessage,
   ImageAspectRatio,
@@ -50,6 +61,7 @@ import type {
   ImageProviderId,
   ImageQualityTier,
   PublicProviderView,
+  UniversalProviderInstance,
 } from "../types/jarvis";
 import { JarvisOrb } from "./JarvisOrb";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -68,11 +80,39 @@ const QUALITY_OPTIONS: Array<{ id: ImageQualityTier; label: string }> = [
   { id: "high", label: "High" },
 ];
 
+function mapUniversalToImageProviderId(
+  providerType: BuiltInProviderId
+): ImageProviderId {
+  switch (providerType) {
+    case "gemini":
+      return "google_gemini";
+    case "cloudflare":
+      return "cloudflare";
+    case "openrouter":
+      return "openrouter";
+    case "openai":
+      return "openai";
+    case "together":
+      return "together";
+    case "fireworks":
+      return "fireworks";
+    case "huggingface":
+      return "huggingface";
+    case "pollinations":
+      return "pollinations";
+    default:
+      return "custom_http";
+  }
+}
+
 interface ChatWorkspaceProps {
+  uid?: string | null;
   messages: ChatMessage[];
   settings: AssistantSettings;
   imageSettings?: ImageFileSettings;
   activeProviderInfo?: PublicProviderView;
+  universalProviders?: UniversalProviderInstance[];
+  capabilityDefaults?: CapabilityDefaultsMap;
   isGenerating: boolean;
   isGeneratingImage?: boolean;
   isSpeaking: boolean;
@@ -87,8 +127,13 @@ interface ChatWorkspaceProps {
       explicitImageGen?: boolean;
       aspectRatio?: ImageAspectRatio;
       imageProviderId?: ImageProviderId;
+      imageInstanceId?: string;
       imageModelId?: string;
       imageQuality?: ImageQualityTier;
+      numberOfImages?: number;
+      reasoningMode?: boolean;
+      overrideProviderInstanceId?: string;
+      overrideModelId?: string;
     }
   ) => void;
   onStopGeneration: () => void;
@@ -108,10 +153,13 @@ interface PreviewTarget {
 }
 
 export function ChatWorkspace({
+  uid,
   messages,
   settings,
   imageSettings,
   activeProviderInfo,
+  universalProviders = [],
+  capabilityDefaults,
   isGenerating,
   isGeneratingImage = false,
   isSpeaking,
@@ -131,22 +179,31 @@ export function ChatWorkspace({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [imageGenMode, setImageGenMode] = useState(false);
+  const [reasoningMode, setReasoningMode] = useState(false);
+  const [overrideInstanceId, setOverrideInstanceId] = useState("");
+  const [overrideModelId, setOverrideModelId] = useState("");
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(
-    () => imageSettings?.defaultAspectRatio || "1:1"
+    () => imageSettings?.defaultAspectRatio || DEFAULT_IMAGE_FILE_SETTINGS.defaultAspectRatio
   );
   const [imageProviderId, setImageProviderId] = useState<ImageProviderId>(
-    () => imageSettings?.imageGenProvider || "google_gemini"
+    () => imageSettings?.imageGenProvider || DEFAULT_IMAGE_FILE_SETTINGS.imageGenProvider
+  );
+  const [imageInstanceId, setImageInstanceId] = useState<string>(
+    () =>
+      imageSettings?.imageGenInstanceId ||
+      capabilityDefaults?.image_generation.providerInstanceId ||
+      DEFAULT_IMAGE_FILE_SETTINGS.imageGenInstanceId ||
+      "cloudflare"
   );
   const [imageModelId, setImageModelId] = useState<string>(
     () =>
       imageSettings?.imageGenModelId ||
-      getDefaultImageModelForProvider(
-        imageSettings?.imageGenProvider || "google_gemini"
-      )
+      DEFAULT_IMAGE_FILE_SETTINGS.imageGenModelId
   );
   const [imageQuality, setImageQuality] = useState<ImageQualityTier>(
-    () => imageSettings?.imageGenQuality || "balanced"
+    () => imageSettings?.imageGenQuality || DEFAULT_IMAGE_FILE_SETTINGS.imageGenQuality
   );
+  const [imageCount, setImageCount] = useState<number>(1);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [processingFile, setProcessingFile] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{
@@ -164,10 +221,17 @@ export function ChatWorkspace({
   useEffect(() => {
     if (!imageSettings) return;
     setImageProviderId(imageSettings.imageGenProvider);
+    setImageInstanceId(
+      imageSettings.imageGenInstanceId ||
+        capabilityDefaults?.image_generation.providerInstanceId ||
+        (imageSettings.imageGenProvider === "google_gemini"
+          ? "gemini"
+          : imageSettings.imageGenProvider)
+    );
     setImageModelId(imageSettings.imageGenModelId);
     setImageQuality(imageSettings.imageGenQuality);
     setAspectRatio(imageSettings.defaultAspectRatio);
-  }, [imageSettings]);
+  }, [imageSettings, capabilityDefaults]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -227,13 +291,19 @@ export function ChatWorkspace({
     const currentImageGenMode = imageGenMode;
     const currentAspectRatio = aspectRatio;
     const currentProvider = imageProviderId;
+    const currentImageInstance = imageInstanceId;
     const currentModel = imageModelId;
     const currentQuality = imageQuality;
+    const currentCount = imageCount;
+    const currentReasoning = reasoningMode;
+    const currentOverrideInstance = overrideInstanceId || undefined;
+    const currentOverrideModel = overrideModelId || undefined;
 
     setInput("");
     setAttachments([]);
     setAttachError(null);
     setImageGenMode(false);
+    setImageCount(1);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -241,11 +311,16 @@ export function ChatWorkspace({
       attachments: currentAttachments,
       explicitImageGen: currentImageGenMode,
       aspectRatio: currentAspectRatio,
+      reasoningMode: currentReasoning,
+      overrideProviderInstanceId: currentOverrideInstance,
+      overrideModelId: currentOverrideModel,
       ...(currentImageGenMode
         ? {
             imageProviderId: currentProvider,
+            imageInstanceId: currentImageInstance,
             imageModelId: currentModel,
             imageQuality: currentQuality,
+            numberOfImages: currentCount,
           }
         : {}),
     });
@@ -359,8 +434,86 @@ export function ChatWorkspace({
       ? "bg-[#05060A]"
       : "bg-[radial-gradient(ellipse_at_top,rgba(14,165,233,0.12)_0%,rgba(3,9,20,1)_55%)]";
 
-  const missingActiveKey =
-    activeProviderInfo && !activeProviderInfo.hasApiKey;
+  const enabledTextInstances = useMemo(
+    () =>
+      universalProviders.filter(
+        (p) =>
+          p.enabled &&
+          (reasoningMode ? p.capabilities.reasoning || p.capabilities.chat : p.capabilities.chat)
+      ),
+    [universalProviders, reasoningMode]
+  );
+
+  const selectedOverrideInstance = useMemo(
+    () => universalProviders.find((p) => p.instanceId === overrideInstanceId),
+    [universalProviders, overrideInstanceId]
+  );
+
+  const overrideModels = useMemo(() => {
+    if (!selectedOverrideInstance || !uid) return [];
+    const merged = getMergedModelsForInstance(uid, selectedOverrideInstance);
+    const filtered = filterModelsByCapability(
+      merged,
+      reasoningMode ? "reasoning" : "chat"
+    );
+    return filtered.length > 0 ? filtered : merged;
+  }, [selectedOverrideInstance, uid, reasoningMode]);
+
+  const enabledImageInstances = useMemo(
+    () =>
+      universalProviders.filter(
+        (p) => p.enabled && p.capabilities.image_generation
+      ),
+    [universalProviders]
+  );
+
+  const selectedImageInstance = useMemo(
+    () =>
+      enabledImageInstances.find((p) => p.instanceId === imageInstanceId) ||
+      enabledImageInstances.find(
+        (p) => mapUniversalToImageProviderId(p.providerType) === imageProviderId
+      ),
+    [enabledImageInstances, imageInstanceId, imageProviderId]
+  );
+
+  const availableImageModels = useMemo(() => {
+    const merged =
+      selectedImageInstance && uid
+        ? getMergedModelsForInstance(uid, selectedImageInstance)
+        : selectedImageInstance?.discoveredModels;
+    const raw = getImageModelsForProvider(imageProviderId, merged);
+    if (imageProviderId === "openrouter") {
+      return raw.filter((m) => !isFreeOpenRouterTextOnlyModel(m.id));
+    }
+    return raw;
+  }, [imageProviderId, selectedImageInstance, uid]);
+
+  const activeCapabilityKey = reasoningMode ? "reasoning" : "chat";
+  const effectiveChatInstanceId =
+    overrideInstanceId ||
+    capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId ||
+    settings.activeProvider;
+  const effectiveUniversalInstance = universalProviders.find(
+    (p) => p.instanceId === effectiveChatInstanceId
+  );
+
+  const missingActiveKey = effectiveUniversalInstance
+    ? effectiveUniversalInstance.requiresApiKey &&
+      !effectiveUniversalInstance.keySlots.some((s) => s.enabled && s.hasKey)
+    : Boolean(activeProviderInfo && !activeProviderInfo.hasApiKey);
+
+  const missingProviderDisplayName =
+    effectiveUniversalInstance?.displayName ||
+    activeProviderInfo?.name ||
+    "AI Provider";
+
+  const activeDefaultChatInstance = universalProviders.find(
+    (p) => p.instanceId === capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId
+  );
+  const activeDefaultLabel =
+    activeDefaultChatInstance?.displayName ||
+    activeProviderInfo?.name ||
+    "Auto";
 
   return (
     <div className={`flex h-full w-full flex-col overflow-hidden ${bgClass}`}>
@@ -399,14 +552,14 @@ export function ChatWorkspace({
         {missingActiveKey && (
           <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
             <span className="min-w-0">
-              {activeProviderInfo.name} API key is not configured yet.
+              {missingProviderDisplayName} API key is not configured yet.
             </span>
             <button
               type="button"
               onClick={onOpenAiProvider}
-              className="shrink-0 rounded-lg bg-amber-400 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-300"
+              className="shrink-0 whitespace-nowrap rounded-lg bg-amber-400 px-2.5 py-1.5 font-semibold text-slate-950 hover:bg-amber-300"
             >
-              AI Chat APIs
+              Configure
             </button>
           </div>
         )}
@@ -440,7 +593,12 @@ export function ChatWorkspace({
                     type="button"
                     onClick={() => {
                       unlockAudioPlayback();
-                      onSendMessage(item.prompt);
+                      onSendMessage(item.prompt, {
+                        reasoningMode,
+                        overrideProviderInstanceId:
+                          overrideInstanceId || undefined,
+                        overrideModelId: overrideModelId || undefined,
+                      });
                     }}
                     disabled={isGenerating}
                     className="min-h-[44px] w-full rounded-2xl border border-white/10 bg-[#0A152B]/80 px-3.5 py-2.5 text-left hover:border-sky-400/35 hover:bg-[#0E1D38] transition-colors"
@@ -551,7 +709,93 @@ export function ChatWorkspace({
                       </div>
                     ) : (
                       <div className="px-0.5 space-y-2.5">
-                        {msg.generatedImage && (
+                        {msg.generatedImages && msg.generatedImages.length > 1 ? (
+                          <div className="overflow-hidden rounded-2xl border border-sky-400/25 bg-[#081326] p-2.5 space-y-2.5">
+                            <div className="grid grid-cols-2 gap-2">
+                              {msg.generatedImages.map((imgItem, idx) => (
+                                <div
+                                  key={imgItem.id}
+                                  className="rounded-xl border border-white/10 bg-[#040B18] p-1.5 space-y-1.5"
+                                >
+                                  <div className="relative">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPreviewTarget({
+                                          id: imgItem.id,
+                                          dataUrl: imgItem.dataUrl,
+                                          mimeType: imgItem.mimeType,
+                                          title: `${imgItem.promptSummary} (#${idx + 1})`,
+                                          canEdit: true,
+                                        })
+                                      }
+                                      aria-label={`Preview generated image ${idx + 1}`}
+                                      className="block w-full overflow-hidden rounded-lg bg-black/30"
+                                    >
+                                      <img
+                                        src={imgItem.dataUrl}
+                                        alt={`${imgItem.promptSummary} (${idx + 1})`}
+                                        className="w-full h-36 rounded-lg object-cover"
+                                      />
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-3 gap-1">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleEditImageAgain({
+                                          id: imgItem.id,
+                                          dataUrl: imgItem.dataUrl,
+                                          name: `jarvis-${imgItem.id}`,
+                                        })
+                                      }
+                                      className="inline-flex min-h-[32px] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[10px] text-slate-200 hover:bg-white/10"
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleSaveToGallery(
+                                          imgItem.dataUrl,
+                                          imgItem.mimeType,
+                                          imgItem.id,
+                                          imgItem.promptSummary
+                                        )
+                                      }
+                                      className="inline-flex min-h-[32px] items-center justify-center rounded-lg bg-sky-500 text-[10px] font-semibold text-slate-950 hover:bg-sky-400"
+                                    >
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleShareImage(
+                                          imgItem.dataUrl,
+                                          imgItem.mimeType,
+                                          imgItem.id,
+                                          imgItem.promptSummary
+                                        )
+                                      }
+                                      className="inline-flex min-h-[32px] items-center justify-center rounded-lg border border-white/10 bg-white/5 text-[10px] text-slate-200 hover:bg-white/10"
+                                    >
+                                      Share
+                                    </button>
+                                  </div>
+                                  {saveFeedback?.id === imgItem.id && (
+                                    <p className="text-[10px] text-emerald-300 truncate">
+                                      {saveFeedback.text}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                            <p className="text-[11px] text-slate-400 truncate">
+                              Generated {msg.generatedImages.length} images · Saved locally ·{" "}
+                              {msg.generatedImages[0]?.slotUsed || "provider"}
+                            </p>
+                          </div>
+                        ) : msg.generatedImage ? (
                           <div className="overflow-hidden rounded-2xl border border-sky-400/25 bg-[#081326] p-2.5 space-y-2.5">
                             <div className="relative group">
                               <button
@@ -658,7 +902,7 @@ export function ChatWorkspace({
                               </button>
                             </div>
                           </div>
-                        )}
+                        ) : null}
 
                         <MarkdownMessage content={msg.content} />
 
@@ -826,28 +1070,57 @@ export function ChatWorkspace({
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <select
                     aria-label="Image provider"
-                    value={imageProviderId}
+                    value={selectedImageInstance?.instanceId || imageInstanceId}
                     onChange={(e) => {
-                      const nextProv = e.target.value as ImageProviderId;
-                      setImageProviderId(nextProv);
+                      const nextId = e.target.value;
+                      const inst = enabledImageInstances.find(
+                        (p) => p.instanceId === nextId
+                      );
+                      const mappedProv: ImageProviderId = inst
+                        ? mapUniversalToImageProviderId(inst.providerType)
+                        : (nextId as ImageProviderId);
+                      setImageInstanceId(nextId);
+                      setImageProviderId(mappedProv);
+                      setImageCount(1);
                       const spec = findImageModelSpec(imageModelId);
-                      if (!spec || spec.providerId !== nextProv) {
-                        setImageModelId(getDefaultImageModelForProvider(nextProv));
+                      if (!spec || spec.providerId !== mappedProv) {
+                        const candidates = getImageModelsForProvider(
+                          mappedProv,
+                          inst?.discoveredModels
+                        ).filter((m) =>
+                          mappedProv === "openrouter"
+                            ? !isFreeOpenRouterTextOnlyModel(m.id)
+                            : true
+                        );
+                        setImageModelId(
+                          candidates[0]?.id ||
+                            getDefaultImageModelForProvider(mappedProv)
+                        );
                       }
                     }}
-                    className="h-7 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] font-medium text-slate-200 focus:border-sky-400 focus:outline-none"
+                    className="h-8 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] font-medium text-slate-200 focus:border-sky-400 focus:outline-none"
                   >
-                    <option value="google_gemini">Gemini</option>
-                    <option value="cloudflare">Cloudflare</option>
+                    {enabledImageInstances.length > 0 ? (
+                      enabledImageInstances.map((inst) => (
+                        <option key={inst.instanceId} value={inst.instanceId}>
+                          {inst.displayName}
+                        </option>
+                      ))
+                    ) : (
+                      <>
+                        <option value="cloudflare">Cloudflare</option>
+                        <option value="google_gemini">Gemini</option>
+                      </>
+                    )}
                   </select>
 
                   <select
                     aria-label="Image model"
                     value={imageModelId}
                     onChange={(e) => setImageModelId(e.target.value)}
-                    className="h-7 min-w-0 max-w-[165px] flex-1 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+                    className="h-8 min-w-0 max-w-[165px] flex-1 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
                   >
-                    {getImageModelsForProvider(imageProviderId).map((m) => (
+                    {availableImageModels.map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.displayName}
                       </option>
@@ -860,7 +1133,7 @@ export function ChatWorkspace({
                     onChange={(e) =>
                       setImageQuality(e.target.value as ImageQualityTier)
                     }
-                    className="h-7 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+                    className="h-8 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
                   >
                     {QUALITY_OPTIONS.map((q) => (
                       <option key={q.id} value={q.id}>
@@ -868,6 +1141,19 @@ export function ChatWorkspace({
                       </option>
                     ))}
                   </select>
+
+                  {supportsMultiImageOutput(imageProviderId, imageModelId) && (
+                    <select
+                      aria-label="Number of images"
+                      value={imageCount}
+                      onChange={(e) => setImageCount(Number(e.target.value))}
+                      className="h-8 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+                    >
+                      <option value={1}>1x</option>
+                      <option value={2}>2x</option>
+                      <option value={4}>4x</option>
+                    </select>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-1.5 overflow-x-auto text-[11px]">
@@ -877,7 +1163,7 @@ export function ChatWorkspace({
                       key={ratio}
                       type="button"
                       onClick={() => setAspectRatio(ratio)}
-                      className={`rounded-lg px-2 py-0.5 font-mono transition-colors ${
+                      className={`whitespace-nowrap rounded-lg px-2 py-0.5 font-mono transition-colors ${
                         aspectRatio === ratio
                           ? "bg-sky-500 text-slate-950 font-semibold"
                           : "border border-white/10 bg-[#0A162C] text-slate-300 hover:bg-white/10"
@@ -887,7 +1173,70 @@ export function ChatWorkspace({
                     </button>
                   ))}
                 </div>
+
+                <p className="text-[10px] text-slate-400 px-0.5 truncate">
+                  {imageProviderId === "cloudflare"
+                    ? "Verified free default · Cloudflare Workers AI · 10,000 Neurons/day · no silent paid fallback"
+                    : `${getImageProviderDisplayName(imageProviderId)} · ${imageModelId}`}
+                </p>
               </div>
+            )}
+          </div>
+        )}
+
+        {!imageGenMode && (
+          <div className="flex items-center gap-1.5 overflow-x-auto px-1 text-[11px]">
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => setReasoningMode((v) => !v)}
+              aria-pressed={reasoningMode}
+              className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-medium transition-colors ${
+                reasoningMode
+                  ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                  : "border-white/12 bg-[#0A162C] text-slate-300 hover:bg-white/5"
+              }`}
+            >
+              <Brain className="h-3.5 w-3.5" />
+              <span>Reasoning</span>
+            </button>
+
+            {enabledTextInstances.length > 0 && (
+              <select
+                aria-label="Override chat provider"
+                disabled={isGenerating}
+                value={overrideInstanceId}
+                onChange={(e) => {
+                  setOverrideInstanceId(e.target.value);
+                  setOverrideModelId("");
+                }}
+                className="h-8 shrink-0 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+              >
+                <option value="">Default ({activeDefaultLabel})</option>
+                {enabledTextInstances.map((inst) => (
+                  <option key={inst.instanceId} value={inst.instanceId}>
+                    {inst.displayName}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {overrideInstanceId && overrideModels.length > 0 && (
+              <select
+                aria-label="Override chat model"
+                disabled={isGenerating}
+                value={overrideModelId}
+                onChange={(e) => setOverrideModelId(e.target.value)}
+                className="h-8 min-w-0 max-w-[175px] shrink-0 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+              >
+                <option value="">Auto model</option>
+                {overrideModels.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.displayName}
+                    {m.pricingTier === "free" ? " (Free)" : ""}
+                  </option>
+                ))}
+              </select>
             )}
           </div>
         )}

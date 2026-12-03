@@ -344,12 +344,19 @@ export async function removeLocalApiKey(
   await removeSecretByStorageKey(makeApiKeyStorageKey(uid, providerId));
 }
 
+function asLegacyProviderId(value: string): ProviderId | null {
+  return value === "groq" || value === "openai" || value === "gemini"
+    ? value
+    : null;
+}
+
 export async function getScopedApiKey(
   uid: string,
   slotId: Exclude<QuotaSlotId, "voice_device"> | "cloudflare_api_token"
 ): Promise<string> {
-  if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
-    return getLocalApiKey(uid, slotId);
+  const legacyProvider = asLegacyProviderId(slotId);
+  if (legacyProvider) {
+    return getLocalApiKey(uid, legacyProvider);
   }
   return readSecretByStorageKey(makeScopedSecretKey(uid, slotId), slotId);
 }
@@ -358,10 +365,10 @@ export async function readScopedApiKeyWithStatus(
   uid: string,
   slotId: Exclude<QuotaSlotId, "voice_device"> | "cloudflare_api_token"
 ): Promise<SecretReadResult> {
-  const storageKey =
-    slotId === "groq" || slotId === "openai" || slotId === "gemini"
-      ? makeApiKeyStorageKey(uid, slotId)
-      : makeScopedSecretKey(uid, slotId);
+  const legacyProvider = asLegacyProviderId(slotId);
+  const storageKey = legacyProvider
+    ? makeApiKeyStorageKey(uid, legacyProvider)
+    : makeScopedSecretKey(uid, slotId);
   return readSecretDetailed(storageKey, slotId);
 }
 
@@ -370,8 +377,9 @@ export async function setScopedApiKey(
   slotId: Exclude<QuotaSlotId, "voice_device"> | "cloudflare_api_token",
   apiKey: string
 ): Promise<void> {
-  if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
-    await setLocalApiKey(uid, slotId, apiKey);
+  const legacyProvider = asLegacyProviderId(slotId);
+  if (legacyProvider) {
+    await setLocalApiKey(uid, legacyProvider, apiKey);
     return;
   }
   await writeSecretByStorageKey(makeScopedSecretKey(uid, slotId), apiKey, slotId);
@@ -381,8 +389,9 @@ export async function removeScopedApiKey(
   uid: string,
   slotId: Exclude<QuotaSlotId, "voice_device"> | "cloudflare_api_token"
 ): Promise<void> {
-  if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
-    await removeLocalApiKey(uid, slotId);
+  const legacyProvider = asLegacyProviderId(slotId);
+  if (legacyProvider) {
+    await removeLocalApiKey(uid, legacyProvider);
     return;
   }
   await removeSecretByStorageKey(makeScopedSecretKey(uid, slotId));
