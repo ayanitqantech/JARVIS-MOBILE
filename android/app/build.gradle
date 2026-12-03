@@ -3,13 +3,13 @@ apply plugin: 'com.android.application'
 def resolvedVersionCode = (
     project.findProperty("JARVIS_VERSION_CODE")
         ?: System.getenv("JARVIS_VERSION_CODE")
-        ?: "2"
+        ?: "3"
 ).toInteger()
 
 def resolvedVersionName = (
     project.findProperty("JARVIS_VERSION_NAME")
         ?: System.getenv("JARVIS_VERSION_NAME")
-        ?: "1.1.0"
+        ?: "1.2.0"
 ).toString()
 
 def releaseKeystorePath = project.findProperty("ANDROID_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH")

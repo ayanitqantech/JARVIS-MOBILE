@@ -28,6 +28,7 @@ import {
 import {
   getNeuralSettings,
   saveNeuralSettings,
+  type UiColorMode,
 } from "../services/localAccountStore";
 import {
   clearCorruptedKeySlot,
@@ -62,6 +63,8 @@ import { VoiceApiSettingsPanel } from "./settings/VoiceApiSettingsPanel";
 interface SettingsViewProps {
   user: AuthenticatedUser;
   settings: AssistantSettings;
+  colorMode?: UiColorMode;
+  onChangeColorMode?: (mode: UiColorMode) => void;
   providers: PublicProviderView[];
   providersLoading: boolean;
   providersError: string | null;
@@ -106,6 +109,8 @@ interface SettingsViewProps {
 export function SettingsView({
   user,
   settings,
+  colorMode = "dark",
+  onChangeColorMode,
   providers,
   capabilityDefaults,
   section,
@@ -281,10 +286,11 @@ export function SettingsView({
     {
       id: "appearance",
       label: "Appearance",
-      subtitle:
+      subtitle: `${colorMode === "light" ? "Light" : "Dark"} mode · ${
         settings.appearanceTheme === "obsidian"
           ? "Deep Obsidian"
-          : "Midnight Sapphire",
+          : "Midnight Sapphire"
+      }`,
       icon: Palette,
     },
     {
@@ -301,20 +307,44 @@ export function SettingsView({
     },
   ];
 
+  const isLightShellSection = section === "main" || section === "appearance";
+
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-[#030914]">
+    <div
+      className={`flex h-full w-full flex-col overflow-hidden ${
+        isLightShellSection
+          ? "bg-white text-zinc-900 dark:bg-[#111215] dark:text-zinc-100"
+          : "bg-[#030914] text-slate-100"
+      }`}
+    >
       {/* Mobile Settings Top Bar */}
-      <header className="flex shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))]">
+      <header
+        className={`flex shrink-0 items-center justify-between border-b px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))] ${
+          isLightShellSection
+            ? "border-zinc-200 bg-white dark:border-white/8 dark:bg-[#111215]"
+            : "border-white/8 bg-[#030914]"
+        }`}
+      >
         <button
           type="button"
           onClick={handleBack}
           aria-label="Go back"
-          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-200 hover:bg-white/5"
+          className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl transition-colors ${
+            isLightShellSection
+              ? "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/5"
+              : "text-slate-200 hover:bg-white/5"
+          }`}
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
 
-        <h1 className="font-display text-base font-semibold text-white truncate px-2">
+        <h1
+          className={`font-display text-base font-semibold truncate px-2 ${
+            isLightShellSection
+              ? "text-zinc-950 dark:text-white"
+              : "text-white"
+          }`}
+        >
           {sectionTitle[section]}
         </h1>
 
@@ -326,19 +356,19 @@ export function SettingsView({
         {section === "main" && (
           <div className="space-y-4">
             {user.isAnonymous && (
-              <div className="rounded-2xl border border-sky-400/30 bg-sky-500/10 p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/10 dark:bg-[#191b20]">
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-white">
+                  <p className="text-sm font-semibold text-zinc-950 dark:text-white">
                     Guest Session Active
                   </p>
-                  <p className="text-xs text-slate-300">
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
                     Sign up to link this session and keep your chats.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={onStartUpgrade}
-                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-zinc-900 px-3 text-xs font-semibold text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white"
                 >
                   <UserPlus className="h-3.5 w-3.5" />
                   <span>Sign Up</span>
@@ -346,7 +376,7 @@ export function SettingsView({
               </div>
             )}
 
-            <div className="divide-y divide-white/8 rounded-2xl border border-white/10 bg-[#081326]">
+            <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white dark:divide-white/8 dark:border-white/10 dark:bg-[#17191e]">
               {mainRows.map((row) => {
                 const Icon = row.icon;
                 return (
@@ -362,22 +392,22 @@ export function SettingsView({
                         onSelectSection(row.id);
                       }
                     }}
-                    className="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03] transition-colors"
+                    className="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-zinc-50 dark:hover:bg-white/[0.03] transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-300">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-700 dark:bg-white/8 dark:text-zinc-200">
                         <Icon className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-white truncate">
+                        <p className="text-sm font-medium text-zinc-950 dark:text-white truncate">
                           {row.label}
                         </p>
-                        <p className="text-xs text-slate-400 truncate">
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                           {row.subtitle}
                         </p>
                       </div>
                     </div>
-                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
+                    <ChevronRight className="h-4 w-4 shrink-0 text-zinc-400 dark:text-zinc-500" />
                   </button>
                 );
               })}
@@ -386,7 +416,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onLogout}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-400/25 bg-rose-500/10 px-4 text-sm font-medium text-rose-200 hover:bg-rose-500/20 transition-colors"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-400/25 dark:bg-rose-500/10 dark:text-rose-200 dark:hover:bg-rose-500/20 transition-colors"
             >
               <LogOut className="h-4 w-4" />
               <span>Log Out</span>
@@ -503,8 +533,40 @@ export function SettingsView({
 
         {section === "appearance" && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
-              <p className="text-sm font-medium text-white">Surface Theme</p>
+            <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 dark:border-white/10 dark:bg-[#17191e]">
+              <p className="text-sm font-medium text-zinc-950 dark:text-white">
+                Color Theme
+              </p>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => onChangeColorMode?.("light")}
+                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                    colorMode === "light"
+                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
+                  }`}
+                >
+                  Light
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeColorMode?.("dark")}
+                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                    colorMode === "dark"
+                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
+                  }`}
+                >
+                  Dark
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 dark:border-white/10 dark:bg-[#17191e]">
+              <p className="text-sm font-medium text-zinc-950 dark:text-white">
+                Dark Accent Profile
+              </p>
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -513,8 +575,8 @@ export function SettingsView({
                   }
                   className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
                     settings.appearanceTheme === "midnight"
-                      ? "border-sky-400 bg-sky-500/20 text-white"
-                      : "border-white/10 bg-[#040B18] text-slate-300"
+                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                      : "border-zinc-200 bg-white text-zinc-700 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
                   }`}
                 >
                   Midnight Sapphire
@@ -526,8 +588,8 @@ export function SettingsView({
                   }
                   className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
                     settings.appearanceTheme === "obsidian"
-                      ? "border-sky-400 bg-sky-500/20 text-white"
-                      : "border-white/10 bg-[#040B18] text-slate-300"
+                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
+                      : "border-zinc-200 bg-white text-zinc-700 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
                   }`}
                 >
                   Deep Obsidian
@@ -535,13 +597,13 @@ export function SettingsView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#081326] p-4">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/10 dark:bg-[#17191e]">
               <div>
-                <p className="text-sm font-medium text-white">
-                  Classic Ring Emblem
+                <p className="text-sm font-medium text-zinc-950 dark:text-white">
+                  Classic Voice Ring Emblem
                 </p>
-                <p className="text-xs text-slate-400">
-                  Use the concentric blue ring artwork as orb visual
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  Use the concentric ring artwork inside Voice Mode
                 </p>
               </div>
               <SwitchButton
@@ -817,12 +879,12 @@ function SwitchButton({
       onClick={onClick}
       className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
         checked
-          ? "border-sky-400/40 bg-sky-500"
-          : "border-white/15 bg-[#040B18]"
+          ? "border-zinc-900 bg-zinc-900 dark:border-sky-400/40 dark:bg-sky-500"
+          : "border-zinc-300 bg-zinc-300 dark:border-white/15 dark:bg-zinc-700"
       }`}
     >
       <span
-        className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
+        className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-xs transition-transform ${
           checked ? "translate-x-7" : "translate-x-1"
         }`}
       />

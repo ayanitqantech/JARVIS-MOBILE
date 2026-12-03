@@ -51,6 +51,7 @@ export async function executeNeuralRequest(
     messages,
     settings,
     pendingAttachments = [],
+    allowImplicitImageGen = true,
     explicitImageGen = false,
     aspectRatio = "1:1",
     imageProviderId,
@@ -112,7 +113,8 @@ export async function executeNeuralRequest(
   const classification = classifyRequest({
     prompt: promptText,
     attachments: pendingAttachments,
-    explicitImageGen,
+    allowImplicitImageGen,
+    explicitImageGen: allowImplicitImageGen ? explicitImageGen : false,
     reasoningMode,
     hasThreadGeneratedImage,
     hasThreadImageContext,

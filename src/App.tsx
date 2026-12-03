@@ -4,7 +4,6 @@ import { AboutScreen } from "./components/AboutScreen";
 import { AccountProfileScreen } from "./components/AccountProfileScreen";
 import { AuthFlowScreens } from "./components/AuthFlowScreens";
 import { ChatWorkspace } from "./components/ChatWorkspace";
-import { JarvisOrb } from "./components/JarvisOrb";
 import { MobileDrawer } from "./components/MobileDrawer";
 import { SettingsView } from "./components/SettingsView";
 import { VoiceOnlyScreen } from "./components/VoiceOnlyScreen";
@@ -39,12 +38,16 @@ import {
   testProvider,
 } from "./services/chatRepository";
 import {
+  applyDocumentColorMode,
   getCapabilityDefaults,
   getImageFileSettings,
   getSignOutRetentionPolicy,
+  getUiColorMode,
   getVoiceApiSettings,
   hydrateAccountStoreFromNative,
+  saveUiColorMode,
   wipeUidAccountData,
+  type UiColorMode,
 } from "./services/localAccountStore";
 import { clearNeuralTraces } from "./services/neural/neuralController";
 import { PROVIDER_CATALOG } from "./services/providers/providerRegistry";
@@ -92,10 +95,7 @@ import type {
   ChatAttachment,
   ChatMessage,
   ConversationThread,
-  ImageAspectRatio,
   ImageFileSettings,
-  ImageProviderId,
-  ImageQualityTier,
   ProviderId,
   PublicProviderView,
   UniversalProviderInstance,
@@ -136,11 +136,11 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
-  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceCaption, setVoiceCaption] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [colorMode, setColorMode] = useState<UiColorMode>(() => getUiColorMode(null));
   const [voiceApiSettings, setVoiceApiSettings] = useState<VoiceApiSettings>(
     DEFAULT_VOICE_API_SETTINGS
   );
@@ -172,13 +172,6 @@ export default function App() {
       {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
-        explicitImageGen?: boolean;
-        aspectRatio?: ImageAspectRatio;
-        imageProviderId?: ImageProviderId;
-        imageInstanceId?: string;
-        imageModelId?: string;
-        imageQuality?: ImageQualityTier;
-        numberOfImages?: number;
         reasoningMode?: boolean;
         overrideProviderInstanceId?: string;
         overrideModelId?: string;
@@ -376,14 +369,28 @@ export default function App() {
     }
   }, [syncedUid]);
 
-  // Sync per-UID local voice, image & Google Drive session state immediately when activeUid changes
+  // Apply Dark/Light theme class to document root whenever colorMode changes
+  useEffect(() => {
+    applyDocumentColorMode(colorMode);
+  }, [colorMode]);
+
+  const handleChangeColorMode = useCallback(
+    (nextMode: UiColorMode) => {
+      setColorMode(saveUiColorMode(activeUid, nextMode));
+    },
+    [activeUid]
+  );
+
+  // Sync per-UID local voice, image, theme & Google Drive session state immediately when activeUid changes
   useEffect(() => {
     bindGoogleDriveSessionToUid(activeUid);
     if (activeUid) {
+      setColorMode(getUiColorMode(activeUid));
       setVoiceApiSettings(getVoiceApiSettings(activeUid));
       setImageFileSettings(getImageFileSettings(activeUid));
       setCapabilityDefaults(getCapabilityDefaults(activeUid));
     } else {
+      setColorMode(getUiColorMode(null));
       setVoiceApiSettings(DEFAULT_VOICE_API_SETTINGS);
       setImageFileSettings(DEFAULT_IMAGE_FILE_SETTINGS);
       setUniversalProviders([]);
@@ -632,13 +639,6 @@ export default function App() {
       options?: {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
-        explicitImageGen?: boolean;
-        aspectRatio?: ImageAspectRatio;
-        imageProviderId?: ImageProviderId;
-        imageInstanceId?: string;
-        imageModelId?: string;
-        imageQuality?: ImageQualityTier;
-        numberOfImages?: number;
         reasoningMode?: boolean;
         overrideProviderInstanceId?: string;
         overrideModelId?: string;
@@ -651,7 +651,6 @@ export default function App() {
       abortControllerRef.current = controller;
 
       setIsGenerating(true);
-      setIsGeneratingImage(Boolean(options?.explicitImageGen));
       const streamMsgId = `msg_${Date.now()}_stream`;
       let hasStreamedBubble = false;
 
@@ -670,13 +669,7 @@ export default function App() {
           messages: conversationHistory,
           settings: effectiveSettings,
           pendingAttachments: options?.attachments,
-          explicitImageGen: options?.explicitImageGen,
-          aspectRatio: options?.aspectRatio,
-          imageProviderId: options?.imageProviderId,
-          imageInstanceId: options?.imageInstanceId,
-          imageModelId: options?.imageModelId,
-          imageQuality: options?.imageQuality,
-          numberOfImages: options?.numberOfImages,
+          allowImplicitImageGen: false,
           reasoningMode: options?.reasoningMode,
           overrideProviderInstanceId: options?.overrideProviderInstanceId,
           overrideModelId: options?.overrideModelId,
@@ -838,7 +831,6 @@ export default function App() {
           removeEphemeral(threadId, streamMsgId);
         }
         setIsGenerating(false);
-        setIsGeneratingImage(false);
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
         }
@@ -853,13 +845,6 @@ export default function App() {
       options?: {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
-        explicitImageGen?: boolean;
-        aspectRatio?: ImageAspectRatio;
-        imageProviderId?: ImageProviderId;
-        imageInstanceId?: string;
-        imageModelId?: string;
-        imageQuality?: ImageQualityTier;
-        numberOfImages?: number;
         reasoningMode?: boolean;
         overrideProviderInstanceId?: string;
         overrideModelId?: string;
@@ -971,7 +956,6 @@ export default function App() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsGenerating(false);
-    setIsGeneratingImage(false);
   }, []);
 
   const resolveTurnOptionsForHistory = useCallback(
@@ -1330,24 +1314,30 @@ export default function App() {
   const isNativeMobile = Capacitor.isNativePlatform();
 
   return (
-    <div className="min-h-dvh w-full bg-[#02060F] flex justify-center overflow-x-hidden">
+    <div className="min-h-dvh w-full bg-zinc-100 text-zinc-900 dark:bg-[#090a0d] dark:text-zinc-100 flex justify-center overflow-x-hidden">
       <div
-        className={`relative flex h-dvh w-full flex-col overflow-hidden bg-[#030914] ${
+        className={`relative flex h-dvh w-full flex-col overflow-hidden bg-white dark:bg-[#111215] ${
           isNativeMobile
             ? ""
-            : "max-w-[430px] sm:border-x sm:border-white/10 shadow-2xl"
+            : "max-w-[430px] sm:border-x sm:border-zinc-200 dark:sm:border-white/10 shadow-xl"
         }`}
       >
         {authLoading ? (
-          <div className="flex h-full flex-col items-center justify-center gap-4 px-6 pt-[var(--jarvis-safe-top)] pb-[var(--jarvis-safe-bottom)] text-center">
-            <JarvisOrb mode="idle" size="sm" />
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 pt-[var(--jarvis-safe-top)] pb-[var(--jarvis-safe-bottom)] text-center">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full border border-zinc-200 bg-zinc-50 font-display text-base font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
+              J
+            </div>
             <div>
-              <h1 className="font-display text-2xl font-bold text-white">
+              <h1 className="font-display text-xl font-semibold text-zinc-950 dark:text-white">
                 {APP_NAME}
               </h1>
-              <p className="mt-1 text-xs text-slate-400">{APP_SUBTITLE}</p>
+              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                {APP_SUBTITLE}
+              </p>
             </div>
-            <p className="text-xs text-slate-500 mt-4">{COMPANY_ATTRIBUTION}</p>
+            <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-4">
+              {COMPANY_ATTRIBUTION}
+            </p>
           </div>
         ) : !authUser ? (
           <AuthFlowScreens
@@ -1405,12 +1395,10 @@ export default function App() {
                 uid={activeUid}
                 messages={activeMessages}
                 settings={settings}
-                imageSettings={imageFileSettings}
                 activeProviderInfo={activeProviderInfo}
                 universalProviders={universalProviders}
                 capabilityDefaults={capabilityDefaults}
                 isGenerating={isGenerating}
-                isGeneratingImage={isGeneratingImage}
                 isSpeaking={isSpeaking}
                 voiceError={voiceError}
                 selectedOverrideInstanceId={chatProviderOverride}
@@ -1451,6 +1439,8 @@ export default function App() {
               <SettingsView
                 user={authUser}
                 settings={settings}
+                colorMode={colorMode}
+                onChangeColorMode={handleChangeColorMode}
                 providers={providers}
                 providersLoading={providersLoading}
                 providersError={providersError}
@@ -1544,6 +1534,10 @@ export default function App() {
               displayName={settings.userName || authUser.displayName}
               threads={threads}
               activeThreadId={activeThreadId}
+              colorMode={colorMode}
+              onToggleColorMode={() =>
+                handleChangeColorMode(colorMode === "dark" ? "light" : "dark")
+              }
               onSelectThread={(id) => {
                 setActiveThreadId(id);
                 resetToHome();
@@ -1567,7 +1561,7 @@ export default function App() {
             aria-live="polite"
             className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+var(--jarvis-safe-bottom))] z-50 flex justify-center px-4"
           >
-            <div className="rounded-2xl border border-sky-400/25 bg-[#0A162C]/95 px-4 py-2.5 text-xs font-medium text-slate-100 shadow-xl backdrop-blur-md">
+            <div className="rounded-2xl border border-zinc-200 bg-white/95 px-4 py-2.5 text-xs font-medium text-zinc-900 shadow-xl backdrop-blur-md dark:border-white/15 dark:bg-[#1b1d23]/95 dark:text-zinc-100">
               Press back again to exit JARVIS
             </div>
           </div>

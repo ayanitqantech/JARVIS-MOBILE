@@ -52,6 +52,7 @@ const VISION_OVERRIDE_EXCLUSIONS: RegExp[] = [
 export function classifyRequest(params: {
   prompt: string;
   attachments?: ChatAttachment[];
+  allowImplicitImageGen?: boolean;
   explicitImageGen?: boolean;
   reasoningMode?: boolean;
   hasThreadGeneratedImage?: boolean;
@@ -60,6 +61,7 @@ export function classifyRequest(params: {
   const {
     prompt,
     attachments = [],
+    allowImplicitImageGen = true,
     explicitImageGen = false,
     reasoningMode = false,
     hasThreadGeneratedImage = false,
@@ -103,7 +105,7 @@ export function classifyRequest(params: {
     IMAGE_GEN_INTENT_PATTERNS.some((re) => re.test(trimmed));
 
   // 1. Explicit Image Gen Mode with attached reference image or thread generated image -> Edit / Generate
-  if (explicitImageGen && !hasBinaryPdf && !hasTextDocuments) {
+  if (allowImplicitImageGen && explicitImageGen && !hasBinaryPdf && !hasTextDocuments) {
     const isEdit = hasImages || (hasThreadGeneratedImage && hasExplicitEditCue);
     return {
       type: isEdit ? "image_editing" : "image_generation",
@@ -119,6 +121,7 @@ export function classifyRequest(params: {
 
   // 2. Attached image(s) + visual edit instruction (e.g. change background, make cartoon, add/remove object)
   if (
+    allowImplicitImageGen &&
     hasImages &&
     !hasBinaryPdf &&
     !hasTextDocuments &&
@@ -138,6 +141,7 @@ export function classifyRequest(params: {
 
   // 3. Follow-up multi-turn image edit on prior generated image in this thread (no new attachment)
   if (
+    allowImplicitImageGen &&
     !hasImages &&
     !hasBinaryPdf &&
     !hasTextDocuments &&
@@ -158,7 +162,7 @@ export function classifyRequest(params: {
   }
 
   // 4. Text-to-Image generation intent (English or Bengali)
-  if (!hasImages && !hasBinaryPdf && !hasTextDocuments && hasImageGenCue) {
+  if (allowImplicitImageGen && !hasImages && !hasBinaryPdf && !hasTextDocuments && hasImageGenCue) {
     return {
       type: "image_generation",
       requiredCapability: "image_generation",

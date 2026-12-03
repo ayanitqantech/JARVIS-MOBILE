@@ -44,7 +44,11 @@ export type AccountBucket =
   | "universal_providers"
   | "capability_defaults"
   | "universal_model_catalogs"
-  | "migration_diagnostics";
+  | "migration_diagnostics"
+  | "ui_color_mode";
+
+export type UiColorMode = "dark" | "light";
+const GLOBAL_COLOR_MODE_KEY = "jarvis_ui_color_mode";
 
 const NAMESPACE_PREFIX = "jarvis_v2_";
 const inMemoryFallbackStore = new Map<string, string>();
@@ -754,6 +758,7 @@ export function wipeUidAccountData(uid: string): void {
     "capability_defaults",
     "universal_model_catalogs",
     "migration_diagnostics",
+    "ui_color_mode",
   ];
   for (const bucket of buckets) {
     removeAccountBucket(uid, bucket);
@@ -784,4 +789,58 @@ export function wipeUidAccountData(uid: string): void {
   } catch {
     // ignore
   }
+}
+
+export function applyDocumentColorMode(mode: UiColorMode): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  if (!root?.classList) return;
+  if (mode === "light") {
+    root.classList.remove("dark");
+    root.classList.add("light");
+    root.style.colorScheme = "light";
+  } else {
+    root.classList.remove("light");
+    root.classList.add("dark");
+    root.style.colorScheme = "dark";
+  }
+}
+
+export function getUiColorMode(uid?: string | null): UiColorMode {
+  if (uid && uid.trim()) {
+    const stored = readAccountJson<string>(uid, "ui_color_mode", "");
+    if (stored === "light" || stored === "dark") {
+      return stored;
+    }
+  }
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const globalStored = window.localStorage.getItem(GLOBAL_COLOR_MODE_KEY);
+      if (globalStored === "light" || globalStored === "dark") {
+        return globalStored;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return "dark";
+}
+
+export function saveUiColorMode(
+  uid: string | null | undefined,
+  mode: UiColorMode
+): UiColorMode {
+  const normalized: UiColorMode = mode === "light" ? "light" : "dark";
+  if (uid && uid.trim()) {
+    writeAccountJson(uid, "ui_color_mode", normalized);
+  }
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(GLOBAL_COLOR_MODE_KEY, normalized);
+    }
+  } catch {
+    // ignore
+  }
+  applyDocumentColorMode(normalized);
+  return normalized;
 }

@@ -427,6 +427,7 @@ export async function requestChatCompletion(params: {
   messages: ChatMessage[];
   settings: AssistantSettings;
   pendingAttachments?: ChatAttachment[];
+  allowImplicitImageGen?: boolean;
   explicitImageGen?: boolean;
   aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
   imageProviderId?: ImageProviderId;
@@ -447,6 +448,7 @@ export async function requestChatCompletion(params: {
     messages: params.messages,
     settings: params.settings,
     pendingAttachments: params.pendingAttachments,
+    allowImplicitImageGen: params.allowImplicitImageGen,
     explicitImageGen: params.explicitImageGen,
     aspectRatio: params.aspectRatio,
     imageProviderId: params.imageProviderId,

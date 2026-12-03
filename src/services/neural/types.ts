@@ -47,6 +47,7 @@ export interface NeuralExecuteInput {
   messages: ChatMessage[];
   settings: AssistantSettings;
   pendingAttachments?: ChatAttachment[];
+  allowImplicitImageGen?: boolean;
   explicitImageGen?: boolean;
   aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
   imageProviderId?: ImageProviderId;
