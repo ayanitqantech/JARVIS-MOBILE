@@ -21,6 +21,7 @@ import { JarvisOrb } from "./JarvisOrb";
 interface AuthFlowScreensProps {
   screen: AuthScreen | "upgrade";
   pendingUser: AuthenticatedUser | null;
+  sessionNotice?: string | null;
   onNavigate: (next: AuthScreen) => void;
   onAuthenticated: (user: AuthenticatedUser) => void;
   onLogout: () => Promise<void>;
@@ -30,6 +31,7 @@ interface AuthFlowScreensProps {
 export function AuthFlowScreens({
   screen,
   pendingUser,
+  sessionNotice,
   onNavigate,
   onAuthenticated,
   onLogout,
@@ -179,9 +181,9 @@ export function AuthFlowScreens({
           </div>
 
           <div className="space-y-2.5">
-            {error && (
+            {(error || sessionNotice) && (
               <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-                {error}
+                {error || sessionNotice}
               </div>
             )}
 

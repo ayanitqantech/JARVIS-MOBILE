@@ -1,10 +1,15 @@
-import { GoogleGenAI } from "@google/genai";
 import { VOICE_PROVIDER_CATALOG } from "../../constants/jarvisDefaults";
 import type {
   PublicVoiceProviderView,
   VoiceProviderId,
 } from "../../types/jarvis";
-import { getQuotaSlotState, recordSlotFailure, recordSlotSuccess, resetSlotAttention } from "../quotaManager";
+import { apiFetch, parseApiErrorResponse } from "../apiClient";
+import {
+  getQuotaSlotState,
+  recordSlotFailure,
+  recordSlotSuccess,
+  resetSlotAttention,
+} from "../quotaManager";
 import {
   getScopedApiKey,
   getStorageMode,
@@ -42,7 +47,7 @@ export async function listVoiceProviders(
   return await Promise.all(
     ids.map(async (providerId) => {
       const meta = VOICE_PROVIDER_CATALOG[providerId];
-      if (!meta.requiresApiKey) {
+      if (providerId === "device") {
         return {
           providerId,
           name: meta.name,
@@ -58,8 +63,31 @@ export async function listVoiceProviders(
         };
       }
 
+      if (providerId === "gemini") {
+        const quota = getQuotaSlotState(uid, "voice_gemini", { hasApiKey: true });
+        return {
+          providerId,
+          name: meta.name,
+          requiresApiKey: false,
+          hasApiKey: true,
+          maskedKey: "Server-Managed",
+          storageMode: "server_managed",
+          capabilities: meta.capabilities,
+          connectionStatus:
+            quota.availability === "auth_required"
+              ? "error"
+              : quota.lastSuccessAtMs
+                ? "connected"
+                : "ready",
+          lastStatusMessage:
+            quota.availability === "auth_required" && quota.lastErrorMessage
+              ? quota.lastErrorMessage
+              : "Handled on server via Google Gemini Speech (TTS).",
+          availableVoices: meta.defaultVoices,
+        };
+      }
+
       const slotId = toQuotaSlotId(providerId) as
-        | "voice_gemini"
         | "voice_elevenlabs"
         | "voice_openai";
       const apiKey = (await getScopedApiKey(uid, slotId)).trim();
@@ -118,7 +146,7 @@ export async function listVoiceProviders(
 
 export async function configureVoiceProviderKey(params: {
   uid: string;
-  providerId: Exclude<VoiceProviderId, "device">;
+  providerId: Exclude<VoiceProviderId, "device" | "gemini">;
   apiKey: string;
 }): Promise<{ ok: boolean; message: string }> {
   const { uid, providerId, apiKey } = params;
@@ -128,7 +156,6 @@ export async function configureVoiceProviderKey(params: {
   }
 
   const slotId = toQuotaSlotId(providerId) as
-    | "voice_gemini"
     | "voice_elevenlabs"
     | "voice_openai";
 
@@ -153,8 +180,43 @@ export async function testVoiceProviderConnection(
       message: "Device Speech engine ready.",
     };
   }
+
+  if (providerId === "gemini") {
+    try {
+      const res = await apiFetch("/api/gemini/voice/test", { method: "POST" });
+      if (!res.ok) {
+        const parsedErr = await parseApiErrorResponse(
+          res,
+          "Google Gemini Speech check failed."
+        );
+        recordSlotFailure(uid, "voice_gemini", {
+          errorType: parsedErr.errorType === "quota" ? "quota" : "auth",
+          message: parsedErr.message,
+        });
+        return { ok: false, message: parsedErr.message };
+      }
+      const data = (await res.json()) as { ok: boolean; message: string };
+      if (data.ok) {
+        resetSlotAttention(uid, "voice_gemini");
+        recordSlotSuccess(uid, "voice_gemini");
+      } else {
+        recordSlotFailure(uid, "voice_gemini", {
+          errorType: data.message.includes("429") ? "quota" : "auth",
+          message: data.message,
+        });
+      }
+      return data;
+    } catch (err) {
+      const msg = sanitizeSecretString(
+        err instanceof Error
+          ? err.message
+          : "Google Gemini Speech check failed."
+      );
+      return { ok: false, message: msg };
+    }
+  }
+
   const slotId = toQuotaSlotId(providerId) as
-    | "voice_gemini"
     | "voice_elevenlabs"
     | "voice_openai";
   const key = (await getScopedApiKey(uid, slotId)).trim();
@@ -180,10 +242,9 @@ export async function testVoiceProviderConnection(
 
 export async function removeVoiceProviderKey(
   uid: string,
-  providerId: Exclude<VoiceProviderId, "device">
+  providerId: Exclude<VoiceProviderId, "device" | "gemini">
 ): Promise<void> {
   const slotId = toQuotaSlotId(providerId) as
-    | "voice_gemini"
     | "voice_elevenlabs"
     | "voice_openai";
   await removeScopedApiKey(uid, slotId);
@@ -195,22 +256,10 @@ export async function removeVoiceProviderKey(
 
 async function verifyVoiceApiKey(
   uid: string,
-  providerId: Exclude<VoiceProviderId, "device">,
+  providerId: Exclude<VoiceProviderId, "device" | "gemini">,
   apiKey: string
 ): Promise<{ ok: boolean; message: string }> {
   try {
-    if (providerId === "gemini") {
-      const ai = new GoogleGenAI({ apiKey });
-      const pager = await ai.models.list({ config: { pageSize: 20, queryBase: true } });
-      for await (const _m of pager) {
-        break;
-      }
-      return {
-        ok: true,
-        message: "Google Gemini Speech API key verified.",
-      };
-    }
-
     if (providerId === "elevenlabs") {
       const res = await fetch("https://api.elevenlabs.io/v1/voices", {
         method: "GET",
@@ -285,51 +334,65 @@ export async function synthesizeExternalTtsAudio(params: {
     | "voice_gemini"
     | "voice_elevenlabs"
     | "voice_openai";
-  const apiKey = (await getScopedApiKey(uid, slotId)).trim();
-  if (!apiKey) {
-    throw new Error(
-      `${VOICE_PROVIDER_CATALOG[providerId].name} API key is missing.`
-    );
-  }
 
   try {
     if (providerId === "gemini") {
-      const ai = new GoogleGenAI({ apiKey });
-      const validVoice = ["Puck", "Charon", "Kore", "Fenrir", "Zephyr"].includes(
-        voiceOptionId
-      )
+      const validVoice = [
+        "Puck",
+        "Charon",
+        "Kore",
+        "Fenrir",
+        "Zephyr",
+      ].includes(voiceOptionId)
         ? voiceOptionId
         : "Kore";
 
-      const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash-lite-tts",
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: text.slice(0, 1500) }],
-          },
-        ],
-        config: {
-          responseModalities: ["AUDIO"],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: { voiceName: validVoice },
-            },
-          },
-          abortSignal: signal,
-        },
+      const res = await apiFetch("/api/gemini/tts", {
+        method: "POST",
+        signal,
+        body: JSON.stringify({
+          text: text.slice(0, 1500),
+          voiceOptionId: validVoice,
+        }),
       });
 
-      const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      if (!inline?.data) {
+      if (!res.ok) {
+        const parsedErr = await parseApiErrorResponse(
+          res,
+          "Gemini Speech synthesis failed."
+        );
+        recordSlotFailure(uid, slotId, {
+          errorType:
+            parsedErr.errorType === "quota"
+              ? "quota"
+              : parsedErr.errorType === "auth"
+                ? "auth"
+                : "other",
+          message: parsedErr.message,
+        });
+        throw new Error(parsedErr.message);
+      }
+
+      const data = (await res.json()) as {
+        audioDataUrl?: string;
+        mimeType?: string;
+      };
+      if (!data.audioDataUrl) {
         throw new Error("Gemini Speech returned empty audio data.");
       }
-      const mimeType = inline.mimeType || "audio/wav";
+
       recordSlotSuccess(uid, slotId);
       return {
-        audioDataUrl: `data:${mimeType};base64,${inline.data}`,
-        mimeType,
+        audioDataUrl: data.audioDataUrl,
+        mimeType: data.mimeType || "audio/wav",
       };
+    }
+
+    const apiKey = (await getScopedApiKey(uid, slotId)).trim();
+    if (!apiKey) {
+      throw new Error(
+        `${VOICE_PROVIDER_CATALOG[providerId].name} API key is missing.`
+      );
     }
 
     if (providerId === "elevenlabs") {
@@ -359,7 +422,8 @@ export async function synthesizeExternalTtsAudio(params: {
       if (!res.ok) {
         const msg = `ElevenLabs TTS failed (HTTP ${res.status}).`;
         recordSlotFailure(uid, slotId, {
-          errorType: res.status === 429 ? "quota" : res.status === 401 ? "auth" : "other",
+          errorType:
+            res.status === 429 ? "quota" : res.status === 401 ? "auth" : "other",
           retryAfterHeader: res.headers.get("retry-after"),
           message: msg,
         });
@@ -376,9 +440,14 @@ export async function synthesizeExternalTtsAudio(params: {
     }
 
     // OpenAI Speech
-    const voice = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"].includes(
-      voiceOptionId
-    )
+    const voice = [
+      "alloy",
+      "echo",
+      "fable",
+      "onyx",
+      "nova",
+      "shimmer",
+    ].includes(voiceOptionId)
       ? voiceOptionId
       : "alloy";
     const requestSpeech = async (model: string) =>
@@ -406,7 +475,8 @@ export async function synthesizeExternalTtsAudio(params: {
     if (!res.ok) {
       const msg = `OpenAI Speech failed (HTTP ${res.status}).`;
       recordSlotFailure(uid, slotId, {
-        errorType: res.status === 429 ? "quota" : res.status === 401 ? "auth" : "other",
+        errorType:
+          res.status === 429 ? "quota" : res.status === 401 ? "auth" : "other",
         retryAfterHeader: res.headers.get("retry-after"),
         message: msg,
       });

@@ -1,5 +1,43 @@
 export type ProviderId = "groq" | "openai" | "gemini";
 
+export type BuiltInProviderId =
+  | "gemini"
+  | "openai"
+  | "groq"
+  | "openrouter"
+  | "anthropic"
+  | "cloudflare"
+  | "deepseek"
+  | "mistral"
+  | "together"
+  | "fireworks"
+  | "huggingface"
+  | "pollinations"
+  | "openai_compatible"
+  | "custom_http";
+
+export type ApiProtocolId =
+  | "gemini_server"
+  | "openai_chat"
+  | "openai_responses"
+  | "openai_images"
+  | "anthropic_messages"
+  | "openrouter"
+  | "cloudflare_workers_ai"
+  | "huggingface_inference"
+  | "pollinations"
+  | "custom_http";
+
+export type UniversalCapabilityKey =
+  | "chat"
+  | "reasoning"
+  | "image_generation"
+  | "vision"
+  | "stt"
+  | "tts"
+  | "video"
+  | "embeddings";
+
 export type VoiceProviderId = "device" | "gemini" | "elevenlabs" | "openai";
 
 export type ImageGenSlotId =
@@ -10,10 +48,103 @@ export type ImageGenSlotId =
 export type QuotaSlotId =
   | ProviderId
   | ImageGenSlotId
+  | "cloudflare_image"
   | "voice_gemini"
   | "voice_elevenlabs"
   | "voice_openai"
-  | "voice_device";
+  | "voice_device"
+  | (string & {});
+
+export type ImageProviderId =
+  | "google_gemini"
+  | "cloudflare"
+  | "openrouter"
+  | "openai"
+  | "together"
+  | "fireworks"
+  | "huggingface"
+  | "pollinations"
+  | "custom_http";
+
+export type ImageQualityTier = "fast" | "balanced" | "high";
+
+export type CloudflareAuthMode =
+  | "server_proxy"
+  | "byok_keystore"
+  | "custom_worker";
+
+export interface ImageModelSpec {
+  id: string;
+  providerId: ImageProviderId;
+  displayName: string;
+  tier: "lightweight" | "capable";
+  recommended?: boolean;
+  capabilities: {
+    textToImage: boolean;
+    imageToImage: boolean;
+    imageEditing: boolean;
+    multiTurnSession: boolean;
+  };
+  supportedAspectRatios: ImageAspectRatio[];
+  supportedQualities: ImageQualityTier[];
+  pricingNote: string;
+  authRequirement: string;
+}
+
+export type KeystoreEntryStatus =
+  | "ok"
+  | "missing"
+  | "corrupted"
+  | "key_invalidated"
+  | "decryption_failed";
+
+export interface KeystoreDiagnosticsReport {
+  storageMode: "android_keystore" | "session_memory";
+  keystoreReady: boolean;
+  totalEntries: number;
+  healthyCount: number;
+  corruptedKeys: string[];
+  keyInvalidatedKeys: string[];
+  persistentStateBytes: number;
+  storageLocation: string;
+  corruptedSlotsDetected: string[];
+}
+
+export type AppUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "update_available"
+  | "downloading"
+  | "verifying"
+  | "ready_to_install"
+  | "awaiting_permission"
+  | "awaiting_confirmation"
+  | "installing"
+  | "cancelled"
+  | "error";
+
+export interface AppUpdateManifest {
+  packageName: string;
+  versionCode: number;
+  versionName: string;
+  apkFileName: string;
+  apkDownloadUrl: string;
+  sha256: string;
+  fileSizeBytes?: number;
+  releaseNotes: string;
+  publishedAt?: string;
+  signatureAlgorithm?: string;
+  signatureBase64?: string;
+  signingCertSha256?: string;
+  sourceKind: "manifest" | "github_release";
+}
+
+export interface AppUpdateSettings {
+  customManifestUrl: string;
+  autoCheckOnLaunch: boolean;
+  lastCheckedAtMs: number | null;
+}
 
 export type AssistantLanguage = "en" | "bn" | "bilingual";
 
@@ -41,6 +172,7 @@ export type SettingsSection =
   | "personalization"
   | "neural"
   | "backup"
+  | "updates"
   | "appearance"
   | "history"
   | "privacy";
@@ -49,8 +181,8 @@ export interface PublicProviderView {
   providerId: ProviderId;
   name: string;
   hasApiKey: boolean;
-  keySource: "local_keystore" | "session_memory" | "none";
-  storageMode: "android_keystore" | "session_memory";
+  keySource: "local_keystore" | "session_memory" | "server_env" | "none";
+  storageMode: "android_keystore" | "session_memory" | "server_managed";
   maskedKey: string;
   customEndpoint: string;
   supportsCustomEndpoint: boolean;
@@ -87,12 +219,22 @@ export interface PublicVoiceProviderView {
   requiresApiKey: boolean;
   hasApiKey: boolean;
   maskedKey: string;
-  storageMode: "android_keystore" | "session_memory";
+  storageMode: "android_keystore" | "session_memory" | "server_managed";
   capabilities: VoiceProviderCapabilities;
   connectionStatus: "connected" | "configured" | "missing_key" | "error" | "ready";
   lastStatusMessage: string;
   availableVoices: Array<{ id: string; label: string; description?: string }>;
 }
+
+export type ImageSlotValidationStatus =
+  | "missing_key"
+  | "key_authenticated"
+  | "image_model_available"
+  | "generation_tested"
+  | "auth_error"
+  | "billing_required"
+  | "quota_exhausted"
+  | "temporarily_unavailable";
 
 export interface ImageGenSlotConfig {
   slotId: ImageGenSlotId;
@@ -101,8 +243,13 @@ export interface ImageGenSlotConfig {
   projectHint: string;
   hasApiKey: boolean;
   maskedKey: string;
-  storageMode: "android_keystore" | "session_memory";
+  storageMode: "android_keystore" | "session_memory" | "server_managed";
   connectionStatus: "connected" | "configured" | "missing_key" | "error" | "disabled";
+  validationStatus: ImageSlotValidationStatus;
+  discoveredImageModels: string[];
+  selectedModelTier?: string;
+  generationTestedAtMs?: number | null;
+  reusedFromChatKey?: boolean;
   lastStatusMessage: string;
   lastSuccessAtMs: number | null;
   lastError: string | null;
@@ -111,8 +258,19 @@ export interface ImageGenSlotConfig {
 }
 
 export interface ImageFileSettings {
-  visionProviderPreference: "active_chat" | ProviderId;
-  documentProviderPreference: "active_chat" | ProviderId;
+  visionProviderPreference: "active_chat" | ProviderId | string;
+  documentProviderPreference: "active_chat" | ProviderId | string;
+  imageGenProvider: ImageProviderId;
+  imageGenInstanceId?: string;
+  imageGenModelId: string;
+  imageGenQuality: ImageQualityTier;
+  defaultAspectRatio: ImageAspectRatio;
+  allowExplicitImageFallback: boolean;
+  strictFreeImageProtection?: boolean;
+  userCustomizedImageDefault?: boolean;
+  cloudflareAuthMode: CloudflareAuthMode;
+  cloudflareAccountId: string;
+  cloudflareWorkerUrl: string;
   autoImageGenFallbackOpenAI: boolean;
   maxTempMediaItems: number;
 }
@@ -202,15 +360,22 @@ export interface QuotaSlotState {
 
 export type RequestCapability =
   | "text_chat"
+  | "reasoning"
   | "vision"
   | "image_generation"
   | "document_analysis"
-  | "tts";
+  | "tts"
+  | "stt"
+  | "video"
+  | "embeddings";
+
+export type ImageAspectRatio = "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
 
 export type RequestClassificationType =
   | "chat"
   | "vision_analysis"
   | "image_generation"
+  | "image_editing"
   | "document_analysis"
   | "device_action_request";
 
@@ -242,6 +407,8 @@ export interface ChatAttachment {
   previewDataUrl?: string;
   /** Extracted UTF-8 text content for text/markdown/json/csv/code files */
   extractedText?: string;
+  /** Local mediaStore ID for reloading attachment context across turns/restarts */
+  storageId?: string;
 }
 
 export interface GeneratedMediaItem {
@@ -252,6 +419,12 @@ export interface GeneratedMediaItem {
   promptSummary: string;
   createdAtMs: number;
   slotId: string;
+  modelId?: string;
+  interactionId?: string;
+  threadId?: string;
+  messageId?: string;
+  mode?: "generate" | "edit" | "variation";
+  aspectRatio?: ImageAspectRatio;
 }
 
 export interface AssistantSettings {
@@ -280,6 +453,8 @@ export interface ChatMessage {
     mimeType: string;
     sizeBytes: number;
     previewDataUrl?: string;
+    base64Data?: string;
+    storageId?: string;
   }>;
   generatedImage?: {
     id: string;
@@ -287,6 +462,10 @@ export interface ChatMessage {
     dataUrl: string;
     promptSummary: string;
     slotUsed: string;
+    modelId?: string;
+    interactionId?: string;
+    mode?: "generate" | "edit" | "variation";
+    aspectRatio?: ImageAspectRatio;
   };
   neuralMeta?: {
     providerLabel: string;
@@ -334,3 +513,133 @@ export interface BackupMetadataRecord {
   sizeBytes: number;
   memoryCount: number;
 }
+
+export interface CapabilitySupportFlags {
+  chat: boolean;
+  reasoning: boolean;
+  image_generation: boolean;
+  vision: boolean;
+  stt: boolean;
+  tts: boolean;
+  video: boolean;
+  embeddings: boolean;
+  document_analysis?: boolean;
+  streaming?: boolean;
+}
+
+export interface UniversalModelRecord {
+  id: string;
+  displayName: string;
+  providerType: BuiltInProviderId;
+  providerInstanceId?: string;
+  description?: string;
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  capabilities: CapabilitySupportFlags;
+  pricingTier: "free" | "server" | "paid" | "unknown";
+  pricingSummary?: string;
+  promptPricePer1M?: string;
+  completionPricePer1M?: string;
+  imagePrice?: string;
+  inputModalities?: string[];
+  outputModalities?: string[];
+  supportedProtocols?: ApiProtocolId[];
+  discovered?: boolean;
+}
+
+export interface ProviderApiKeySlot {
+  slotId: string;
+  label: string;
+  enabled: boolean;
+  priority: number;
+  hasKey: boolean;
+  maskedKey: string;
+  storageMode: "android_keystore" | "session_memory" | "server_managed";
+  lastStatus?: "untested" | "connected" | "auth_error" | "quota_exhausted" | "error";
+  lastErrorMessage?: string;
+  lastTestedAtMs?: number | null;
+  cooldownUntilMs?: number | null;
+}
+
+export interface CustomHttpProtocolConfig {
+  endpointUrl: string;
+  method: "POST" | "GET";
+  authType: "bearer" | "header" | "query" | "none";
+  authHeaderName?: string;
+  authQueryParam?: string;
+  extraHeaders?: Record<string, string>;
+  requestTemplateJson: string;
+  responseKind: "text_json" | "image_json" | "image_binary" | "sse_openai";
+  responseTextPath?: string;
+  responseImagePath?: string;
+  modelsEndpointUrl?: string;
+}
+
+export interface ProviderCreditsSummary {
+  totalCredits?: number;
+  totalUsage?: number;
+  remainingCredits?: number;
+  label?: string;
+  isFreeTier?: boolean;
+  checkedAtMs?: number;
+}
+
+export interface UniversalProviderInstance {
+  instanceId: string;
+  providerType: BuiltInProviderId;
+  displayName: string;
+  enabled: boolean;
+  protocol: ApiProtocolId;
+  baseUrl: string;
+  accountId?: string;
+  requiresApiKey: boolean;
+  serverManaged?: boolean;
+  capabilities: CapabilitySupportFlags;
+  keySlots: ProviderApiKeySlot[];
+  activeSlotId: string;
+  discoveredModels: UniversalModelRecord[];
+  lastModelRefreshMs: number | null;
+  creditsSummary?: ProviderCreditsSummary;
+  connectionStatus:
+    | "connected"
+    | "configured"
+    | "missing_key"
+    | "error"
+    | "server_ready";
+  lastStatusMessage: string;
+  customHttp?: CustomHttpProtocolConfig;
+  builtIn?: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface CapabilityDefaultBinding {
+  providerInstanceId: string;
+  modelId: string;
+  protocol?: ApiProtocolId;
+  allowFallback: boolean;
+  strictFreeOnly?: boolean;
+}
+
+export type CapabilityDefaultsMap = Record<
+  UniversalCapabilityKey,
+  CapabilityDefaultBinding
+>;
+
+export interface UniversalProviderTemplate {
+  providerType: BuiltInProviderId;
+  displayName: string;
+  description: string;
+  defaultProtocol: ApiProtocolId;
+  supportedProtocols: ApiProtocolId[];
+  defaultBaseUrl: string;
+  requiresApiKey: boolean;
+  serverManaged?: boolean;
+  requiresAccountId?: boolean;
+  keyPlaceholder: string;
+  docsUrl: string;
+  pricingNote: string;
+  capabilities: CapabilitySupportFlags;
+  curatedModels: UniversalModelRecord[];
+}
+

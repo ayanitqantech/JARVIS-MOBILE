@@ -5,6 +5,10 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
+import { createGeminiRouter } from "./server/gemini/routes";
+import { createImageRouter } from "./server/image/routes";
+import { createUniversalProviderRouter } from "./server/providers/universalProxy";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -12,7 +16,7 @@ function sanitizeServerLogText(raw: string): string {
   return raw
     .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
     .replace(
-      /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-[0-9A-Za-z\-_]{12,})\b/g,
+      /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-or-v1-[0-9A-Za-z\-_]{12,}|sk-or-[0-9A-Za-z\-_]{12,}|sk-ant-[0-9A-Za-z\-_]{12,}|sk-[0-9A-Za-z\-_]{12,}|sk_[0-9A-Za-z\-_]{12,}|hf_[0-9A-Za-z]{12,}|cf_[0-9A-Za-z\-_]{12,})\b/g,
       "[REDACTED_KEY]"
     )
     .slice(0, 240);
@@ -69,7 +73,7 @@ function isOriginAllowed(origin: string, req: Request): boolean {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  app.use(express.json({ limit: "25mb" }));
 
   app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
@@ -77,8 +81,11 @@ async function startServer() {
       if (isOriginAllowed(origin, req)) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Vary", "Origin");
-        res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-        res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "Content-Type, Authorization"
+        );
         res.setHeader("Access-Control-Max-Age", "86400");
       } else {
         console.warn(
@@ -103,6 +110,10 @@ async function startServer() {
       company: "AYANITQAN TECH",
     });
   });
+
+  app.use("/api/gemini", createGeminiRouter());
+  app.use("/api/image", createImageRouter());
+  app.use("/api/providers", createUniversalProviderRouter());
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({

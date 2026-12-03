@@ -23,7 +23,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import {
   APP_NAME,
   COMPANY_ATTRIBUTION,
@@ -34,12 +34,18 @@ import {
   saveNeuralSettings,
 } from "../services/localAccountStore";
 import {
+  clearCorruptedKeySlot,
+  getKeystoreDiagnostics,
+} from "../services/secureKeyStorage";
+import {
   formatBytesCompact,
   getStorageUsageReport,
 } from "../services/storageBudgetService";
 import type {
   AssistantSettings,
   AuthenticatedUser,
+  ImageFileSettings,
+  KeystoreDiagnosticsReport,
   ProviderId,
   PublicProviderView,
   SettingsSection,
@@ -47,6 +53,7 @@ import type {
   VoiceApiSettings,
   VoiceProfile,
 } from "../types/jarvis";
+import { AppUpdatePanel } from "./settings/AppUpdatePanel";
 import { BackupRestorePanel } from "./settings/BackupRestorePanel";
 import { CustomInstructionsPanel } from "./settings/CustomInstructionsPanel";
 import { ImageFileSettingsPanel } from "./settings/ImageFileSettingsPanel";
@@ -90,6 +97,7 @@ interface SettingsViewProps {
   ) => void;
   onStopSpeaking: () => void;
   onVoiceSettingsChanged: (next: VoiceApiSettings) => void;
+  onImageFileSettingsChanged?: (next: ImageFileSettings) => void;
   onRestoreComplete?: () => void;
   onClearAllHistory: () => Promise<void>;
   onLogout: () => Promise<void>;
@@ -121,6 +129,7 @@ export function SettingsView({
   onPreviewVoice,
   onStopSpeaking,
   onVoiceSettingsChanged,
+  onImageFileSettingsChanged,
   onRestoreComplete,
   onClearAllHistory,
   onLogout,
@@ -128,11 +137,14 @@ export function SettingsView({
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
 
-  // Privacy section state
+  // Privacy & Keystore diagnostics state
   const [retentionPolicy, setRetentionPolicy] =
     useState<SignOutRetentionPolicy>(
       () => getNeuralSettings(user.uid).signOutRetentionPolicy
     );
+  const [keystoreDiagnostics, setKeystoreDiagnostics] =
+    useState<KeystoreDiagnosticsReport | null>(null);
+  const [clearingSlotKey, setClearingSlotKey] = useState<string | null>(null);
 
   // Provider configuration modal state
   const [editingProvider, setEditingProvider] =
@@ -164,10 +176,19 @@ export function SettingsView({
     };
   }, []);
 
+  const refreshKeystoreDiagnostics = useCallback(() => {
+    void getKeystoreDiagnostics(user.uid).then(setKeystoreDiagnostics).catch(() => {
+      // Non-fatal
+    });
+  }, [user.uid]);
+
   useEffect(() => {
     setProviderFeedback(null);
     setRetentionPolicy(getNeuralSettings(user.uid).signOutRetentionPolicy);
-  }, [section, user.uid]);
+    if (section === "ai_provider" || section === "privacy") {
+      refreshKeystoreDiagnostics();
+    }
+  }, [section, user.uid, refreshKeystoreDiagnostics]);
 
   useEffect(() => {
     if (!closeModalRef) return;
@@ -203,6 +224,7 @@ export function SettingsView({
     personalization: "Custom Instructions",
     neural: "Neural Management",
     backup: "Backup & Restore",
+    updates: "App Updates",
     appearance: "Appearance",
     history: "Chat History",
     privacy: "Privacy & Storage",
@@ -363,7 +385,7 @@ export function SettingsView({
     {
       id: "image_file_apis",
       label: "Image & File APIs",
-      subtitle: "Vision, PDFs & 3-Slot Gemini Image Gen",
+      subtitle: "Cloudflare Workers AI, Gemini Nano Banana & Vision",
       icon: ImageIcon,
     },
     {
@@ -403,6 +425,12 @@ export function SettingsView({
       label: "Backup & Restore",
       subtitle: "Google Drive & encrypted local snapshots",
       icon: CloudUpload,
+    },
+    {
+      id: "updates",
+      label: "App Updates",
+      subtitle: "GitHub Releases APK check & SHA-256 verification",
+      icon: RefreshCw,
     },
     {
       id: "appearance",
@@ -534,7 +562,7 @@ export function SettingsView({
                   AI Chat APIs
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Add your own API key and send chat requests directly to your chosen provider. Keys stay encrypted on your device and are never stored on any server.
+                  Google Gemini works automatically via the server. Add your own API keys for Groq or OpenAI, which stay encrypted on your device.
                 </p>
               </div>
               {providersLoading && providers.length > 0 && (
@@ -563,7 +591,11 @@ export function SettingsView({
                       : "text-amber-300"
                   }`}
                 >
-                  {activeProviderView.hasApiKey ? "Key Ready" : "Missing Key"}
+                  {activeProviderView.keySource === "server_env"
+                    ? "Server Ready"
+                    : activeProviderView.hasApiKey
+                      ? "Key Ready"
+                      : "Missing Key"}
                 </span>
               </div>
             )}
@@ -599,6 +631,55 @@ export function SettingsView({
                 </button>
               </div>
             )}
+
+            {keystoreDiagnostics &&
+              (keystoreDiagnostics.corruptedSlotsDetected.length > 0 ||
+                keystoreDiagnostics.corruptedKeys.length > 0 ||
+                keystoreDiagnostics.keyInvalidatedKeys.length > 0) && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2 text-xs text-amber-100"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-semibold">
+                        Keystore Decryption Notice (Ciphertext Preserved)
+                      </p>
+                      <p className="text-amber-200/90 leading-relaxed">
+                        One or more encrypted keys could not be decrypted after an Android security/Keystore change. Existing encrypted entries were preserved for safety. Re-save the key or clear an invalid slot explicitly:
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Array.from(
+                      new Set([
+                        ...keystoreDiagnostics.corruptedSlotsDetected,
+                        ...keystoreDiagnostics.corruptedKeys,
+                        ...keystoreDiagnostics.keyInvalidatedKeys,
+                      ])
+                    ).map((slotKey) => (
+                      <button
+                        key={slotKey}
+                        type="button"
+                        disabled={clearingSlotKey === slotKey}
+                        onClick={() => {
+                          setClearingSlotKey(slotKey);
+                          void clearCorruptedKeySlot(user.uid, slotKey)
+                            .then(() => {
+                              refreshKeystoreDiagnostics();
+                              return onRetryProviders();
+                            })
+                            .finally(() => setClearingSlotKey(null));
+                        }}
+                        className="rounded-lg border border-amber-300/30 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                      >
+                        Clear {slotKey}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
             {providerFeedback && (
               <div
@@ -708,15 +789,21 @@ export function SettingsView({
                       </div>
 
                       <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
-                        <span className="text-slate-400 shrink-0">API Key</span>
+                        <span className="text-slate-400 shrink-0">
+                          {provider.keySource === "server_env"
+                            ? "Access"
+                            : "API Key"}
+                        </span>
                         <span className="font-mono text-slate-200 truncate">
-                          {provider.hasApiKey
-                            ? `${provider.maskedKey}${
-                                provider.storageMode === "android_keystore"
-                                  ? " (Keystore)"
-                                  : " (Session)"
-                              }`
-                            : "Not set"}
+                          {provider.keySource === "server_env"
+                            ? "Server-Managed"
+                            : provider.hasApiKey
+                              ? `${provider.maskedKey}${
+                                  provider.storageMode === "android_keystore"
+                                    ? " (Keystore)"
+                                    : " (Session)"
+                                }`
+                              : "Not set"}
                         </span>
                       </div>
 
@@ -732,14 +819,16 @@ export function SettingsView({
                       )}
 
                       <div className="flex items-center gap-2 pt-1">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => openConfigureModal(provider)}
-                          className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-white/10 transition-colors"
-                        >
-                          Configure
-                        </button>
+                        {provider.keySource !== "server_env" && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => openConfigureModal(provider)}
+                            className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 py-2 text-xs font-medium text-slate-100 hover:bg-white/10 transition-colors"
+                          >
+                            Configure
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -762,7 +851,10 @@ export function SettingsView({
         )}
 
         {section === "image_file_apis" && (
-          <ImageFileSettingsPanel uid={user.uid} />
+          <ImageFileSettingsPanel
+            uid={user.uid}
+            onSettingsChanged={onImageFileSettingsChanged}
+          />
         )}
 
         {section === "voice" && (
@@ -797,6 +889,8 @@ export function SettingsView({
             onRestoreComplete={onRestoreComplete}
           />
         )}
+
+        {section === "updates" && <AppUpdatePanel uid={user.uid} />}
 
         {section === "appearance" && (
           <div className="space-y-4">
@@ -946,6 +1040,58 @@ export function SettingsView({
                 </option>
               </select>
             </div>
+
+            {keystoreDiagnostics && (
+              <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-medium text-white">
+                    Keystore &amp; Native Persistence Health
+                  </p>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      keystoreDiagnostics.keystoreReady
+                        ? "text-emerald-300"
+                        : "text-amber-300"
+                    }`}
+                  >
+                    {keystoreDiagnostics.storageMode === "android_keystore"
+                      ? keystoreDiagnostics.keystoreReady
+                        ? "Android Keystore Active"
+                        : "Keystore Warning"
+                      : "Session Memory (Web)"}
+                  </span>
+                </div>
+                <div className="space-y-1 text-slate-400">
+                  <div className="flex justify-between">
+                    <span>Encrypted Key Entries</span>
+                    <span className="font-mono">
+                      {keystoreDiagnostics.healthyCount} /{" "}
+                      {keystoreDiagnostics.totalEntries}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>App Persistent Vault ({keystoreDiagnostics.storageLocation})</span>
+                    <span className="font-mono">
+                      {formatBytesCompact(keystoreDiagnostics.persistentStateBytes)}
+                    </span>
+                  </div>
+                  {(keystoreDiagnostics.corruptedKeys.length > 0 ||
+                    keystoreDiagnostics.keyInvalidatedKeys.length > 0 ||
+                    keystoreDiagnostics.corruptedSlotsDetected.length > 0) && (
+                    <p className="pt-1 text-amber-300">
+                      Unreadable Keystore entries preserved without silent deletion:{" "}
+                      {Array.from(
+                        new Set([
+                          ...keystoreDiagnostics.corruptedSlotsDetected,
+                          ...keystoreDiagnostics.corruptedKeys,
+                          ...keystoreDiagnostics.keyInvalidatedKeys,
+                        ])
+                      ).join(", ")}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {storageUsage && (
               <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2 text-xs">

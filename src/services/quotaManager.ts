@@ -13,6 +13,7 @@ const ALL_QUOTA_SLOTS: QuotaSlotId[] = [
   "gemini_image_primary",
   "gemini_image_fallback_1",
   "gemini_image_fallback_2",
+  "cloudflare_image",
   "voice_gemini",
   "voice_elevenlabs",
   "voice_openai",

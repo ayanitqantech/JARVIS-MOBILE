@@ -184,17 +184,38 @@ export function extractCleanErrorMessage(
     };
   }
 
+  const mentionsUnsupportedFeature =
+    statusCode === 400 &&
+    (lower.includes("not support") || lower.includes("unsupported")) &&
+    (lower.includes("image") ||
+      lower.includes("vision") ||
+      lower.includes("multimodal") ||
+      lower.includes("modality"));
+
   const mentionsModelFailure =
-    errorCode === "model_not_found" ||
-    (lower.includes("model") &&
-      (lower.includes("not found") ||
-        lower.includes("does not exist") ||
-        lower.includes("decommissioned") ||
-        lower.includes("deprecated") ||
-        lower.includes("not supported") ||
-        lower.includes("unsupported") ||
-        lower.includes("no longer available") ||
-        lower.includes("do not have access")));
+    !mentionsUnsupportedFeature &&
+    (errorCode === "model_not_found" ||
+      (lower.includes("model") &&
+        (lower.includes("not found") ||
+          lower.includes("does not exist") ||
+          lower.includes("decommissioned") ||
+          lower.includes("deprecated") ||
+          lower.includes("not supported") ||
+          lower.includes("unsupported") ||
+          lower.includes("no longer available") ||
+          lower.includes("do not have access"))));
+
+  if (mentionsUnsupportedFeature) {
+    return {
+      message: `${providerLabel} model does not support this multimodal input. ${sanitizedDetail}`.trim(),
+      statusCode: 400,
+      isAuthError: false,
+      isPermissionError: false,
+      isRateLimitError: false,
+      isNetworkError: false,
+      isModelUnavailable: true,
+    };
+  }
 
   if (statusCode === 404 || mentionsModelFailure) {
     const detailSuffix =

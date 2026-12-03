@@ -1,17 +1,34 @@
-name: Build Android Debug APK
+name: Build Android APK & Releases
 
 on:
   workflow_dispatch:
+    inputs:
+      build_release:
+        description: "Also build signed release APK & update manifest (requires signing secrets)"
+        type: boolean
+        default: false
+      version_code:
+        description: "Override Android versionCode (leave empty to auto-increment using github.run_number)"
+        type: string
+        required: false
+        default: ""
+      version_name:
+        description: "Override Android versionName (e.g. 1.2.0)"
+        type: string
+        required: false
+        default: ""
   push:
     branches:
       - main
+    tags:
+      - "v*"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-android-debug:
-    name: Build JARVIS Android Debug APK
+    name: Build JARVIS Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
@@ -24,6 +41,26 @@ jobs:
           test -f android/gradlew
           test -f android/settings.gradle
           test -f android/app/build.gradle
+
+      - name: Resolve monotonic Android versionCode and versionName
+        id: version
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.version_code }}" ]; then
+            VC="${{ github.event.inputs.version_code }}"
+          else
+            VC=$((github.run_number + 10))
+          fi
+          if [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VN="${{ github.event.inputs.version_name }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VN="${GITHUB_REF_NAME#v}"
+          else
+            VN="1.1.${VC}"
+          fi
+          echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
+          echo "Resolved versionCode=${VC}, versionName=${VN}"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -59,11 +96,14 @@ jobs:
 
       - name: Build Android Debug APK with Gradle
         working-directory: android
+        env:
+          JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Verify generated APK output
+      - name: Verify generated debug APK output
         run: test -f android/app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload app-debug.apk artifact
@@ -73,3 +113,103 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Check release signing availability
+        id: release_check
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+        run: |
+          SHOULD_RELEASE="false"
+          if [ "${{ github.event.inputs.build_release }}" = "true" ] || [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            if [ -n "$KEYSTORE_B64" ]; then
+              SHOULD_RELEASE="true"
+            else
+              echo "Skipping release APK: ANDROID_SIGNING_KEYSTORE_BASE64 secret is not configured."
+            fi
+          fi
+          echo "enabled=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore and build signed release APK
+        if: steps.release_check.outputs.enabled == 'true'
+        working-directory: android
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_TMP="$(mktemp /tmp/jarvis-release-XXXXXX.jks)"
+          trap 'rm -f "$KEYSTORE_TMP"' EXIT
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
+          ANDROID_KEYSTORE_PATH="$KEYSTORE_TMP" ./gradlew assembleRelease --no-daemon
+
+      - name: Generate release APK SHA-256 checksum & update manifest
+        if: steps.release_check.outputs.enabled == 'true'
+        env:
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          UPDATE_MANIFEST_PRIVATE_KEY_PEM: ${{ secrets.UPDATE_MANIFEST_PRIVATE_KEY_PEM }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-dist
+          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$RELEASE_APK"
+          TARGET_APK="release-dist/jarvis-v${VERSION_NAME}.apk"
+          cp "$RELEASE_APK" "$TARGET_APK"
+          SHA256_HEX="$(sha256sum "$TARGET_APK" | awk '{print $1}')"
+          FILE_SIZE="$(stat -c%s "$TARGET_APK")"
+          printf '%s  %s\n' "$SHA256_HEX" "jarvis-v${VERSION_NAME}.apk" > "${TARGET_APK}.sha256"
+
+          RELEASE_TAG="v${VERSION_NAME}"
+          APK_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/jarvis-v${VERSION_NAME}.apk"
+
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const manifest = {
+              packageName: "com.ayanitqantech.jarvis",
+              versionCode: Number(process.env.VERSION_CODE),
+              versionName: process.env.VERSION_NAME,
+              apkFileName: `jarvis-v${process.env.VERSION_NAME}.apk`,
+              apkDownloadUrl: process.argv[1],
+              sha256: process.argv[2],
+              fileSizeBytes: Number(process.argv[3]),
+              releaseNotes: `JARVIS Mobile v${process.env.VERSION_NAME} (build ${process.env.VERSION_CODE})`,
+              publishedAt: new Date().toISOString()
+            };
+            const pem = (process.env.UPDATE_MANIFEST_PRIVATE_KEY_PEM || "").trim();
+            if (pem) {
+              const core = JSON.stringify({
+                packageName: manifest.packageName,
+                versionCode: manifest.versionCode,
+                versionName: manifest.versionName,
+                apkDownloadUrl: manifest.apkDownloadUrl,
+                sha256: manifest.sha256
+              });
+              const sign = crypto.createSign("SHA256");
+              sign.update(core);
+              sign.end();
+              manifest.signatureAlgorithm = "SHA256withECDSA";
+              manifest.signatureBase64 = sign.sign(pem, "base64");
+            }
+            fs.writeFileSync("release-dist/update-manifest.json", JSON.stringify(manifest, null, 2));
+          ' "$APK_URL" "$SHA256_HEX" "$FILE_SIZE"
+
+      - name: Upload signed release artifacts
+        if: steps.release_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-release-apk-and-manifest
+          path: release-dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release on tag push
+        if: steps.release_check.outputs.enabled == 'true' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-dist/*
+          generate_release_notes: true

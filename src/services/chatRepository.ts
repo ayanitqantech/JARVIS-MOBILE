@@ -3,6 +3,8 @@ import type {
   ChatAttachment,
   ChatMessage,
   GeneratedMediaItem,
+  ImageProviderId,
+  ImageQualityTier,
   ProviderId,
   PublicProviderView,
   RequestCapability,
@@ -83,6 +85,27 @@ async function buildPublicProviders(
   return await Promise.all(
     PROVIDER_IDS.map(async (id) => {
       const meta = PROVIDER_CATALOG[id];
+      if (id === "gemini") {
+        const cached = runtimeStatusMap.get(statusKey(uid, id));
+        return {
+          providerId: id,
+          name: meta.name,
+          hasApiKey: true,
+          keySource: "server_env",
+          storageMode: "server_managed",
+          maskedKey: "Server-Managed",
+          customEndpoint: "",
+          supportsCustomEndpoint: false,
+          connectionStatus:
+            cached?.connectionStatus === "missing_key"
+              ? "error"
+              : cached?.connectionStatus || "connected",
+          lastStatusMessage:
+            cached?.lastStatusMessage ||
+            "Handled on server via Google Gemini API.",
+        };
+      }
+
       const apiKey = await getLocalApiKey(uid, id);
       const prefs = getLocalProviderPrefs(uid, id);
       const hasApiKey = Boolean(apiKey.trim());
@@ -193,6 +216,19 @@ export async function configureProvider(params: {
   providers: PublicProviderView[];
 }> {
   const { uid, providerId } = params;
+  if (providerId === "gemini") {
+    const resolvedActive =
+      resolveActiveProvider(uid, params.activeProvider) ?? params.activeProvider;
+    const nextActive = params.setActive
+      ? (await selectActiveProvider(uid, providerId)).activeProvider
+      : resolvedActive;
+    return {
+      ok: true,
+      message: "Google Gemini is managed on the server.",
+      activeProvider: nextActive,
+      providers: await buildPublicProviders(uid),
+    };
+  }
   const meta = PROVIDER_CATALOG[providerId];
   const provider = getProviderImplementation(providerId);
   const existingPrefs = getLocalProviderPrefs(uid, providerId);
@@ -292,7 +328,8 @@ export async function testProvider(
   providers: PublicProviderView[];
 }> {
   const provider = getProviderImplementation(providerId);
-  const apiKey = await getLocalApiKey(uid, providerId);
+  const apiKey =
+    providerId === "gemini" ? "" : await getLocalApiKey(uid, providerId);
   const prefs = getLocalProviderPrefs(uid, providerId);
 
   const result = await provider.testConnection({
@@ -365,21 +402,33 @@ export async function deleteProviderKey(
 
 export async function requestChatCompletion(params: {
   uid: string;
+  threadId?: string;
   messages: ChatMessage[];
   settings: AssistantSettings;
   pendingAttachments?: ChatAttachment[];
   explicitImageGen?: boolean;
+  aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
+  imageProviderId?: ImageProviderId;
+  imageModelId?: string;
+  imageQuality?: ImageQualityTier;
   voiceMode?: boolean;
   signal?: AbortSignal;
+  onStreamText?: (accumulatedText: string, deltaText: string) => void;
 }): Promise<ChatCompletionResult> {
   const res = await executeNeuralRequest({
     uid: params.uid,
+    threadId: params.threadId,
     messages: params.messages,
     settings: params.settings,
     pendingAttachments: params.pendingAttachments,
     explicitImageGen: params.explicitImageGen,
+    aspectRatio: params.aspectRatio,
+    imageProviderId: params.imageProviderId,
+    imageModelId: params.imageModelId,
+    imageQuality: params.imageQuality,
     voiceMode: params.voiceMode,
     signal: params.signal,
+    onStreamText: params.onStreamText,
   });
 
   return {

@@ -171,9 +171,13 @@ export function BackupRestorePanel({
         fileId: entry.fileId,
         passphrase,
       });
+      const reenterNote =
+        res.missingCredentialsFor.length > 0
+          ? ` Note: API secrets are excluded from backups — re-enter: ${res.missingCredentialsFor.join(", ")}.`
+          : "";
       setFeedback({
         ok: true,
-        text: `Verified SHA-256 and restored ${res.restoredMemories} local memory item(s) and preferences.`,
+        text: `Verified SHA-256 and restored ${res.restoredMemories} local memory item(s) and preferences.${reenterNote}`,
       });
       onRestoreComplete?.();
       await refreshState();
@@ -241,9 +245,13 @@ export function BackupRestorePanel({
         envelope,
         passphrase,
       });
+      const reenterNote =
+        res.missingCredentialsFor.length > 0
+          ? ` Note: API secrets are excluded from backups — re-enter: ${res.missingCredentialsFor.join(", ")}.`
+          : "";
       setFeedback({
         ok: true,
-        text: `Restored ${res.restoredMemories} memories and local preferences from "${file.name}".`,
+        text: `Restored ${res.restoredMemories} memories and local preferences from "${file.name}".${reenterNote}`,
       });
       onRestoreComplete?.();
       setLocalHistory(getBackupHistory(uid));

@@ -1,19 +1,30 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Cloud,
   Image as ImageIcon,
   KeyRound,
   Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
   Trash2,
-  X,
   XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
-  configureImageGenSlot,
-  listImageGenSlots,
-  removeImageGenSlotKey,
-  testImageGenSlot,
+  findImageModelSpec,
+  getDefaultImageModelForProvider,
+  getImageModelsForProvider,
+} from "../../services/image/imageModelRegistry";
+import {
+  clearCloudflareToken,
+  fetchUnifiedImageStatus,
+  runPaidServerImageGenTest,
+  saveCloudflareConfig,
+  testCloudflareConnection,
+  verifyServerImageGenModels,
+  type UnifiedImageProviderStatus,
 } from "../../services/imageGenService";
 import {
   getImageFileSettings,
@@ -25,47 +36,97 @@ import {
   getStorageUsageReport,
 } from "../../services/storageBudgetService";
 import type {
+  CloudflareAuthMode,
+  ImageAspectRatio,
   ImageFileSettings,
-  ImageGenSlotConfig,
-  ImageGenSlotId,
+  ImageProviderId,
+  ImageQualityTier,
+  ImageSlotValidationStatus,
   ProviderId,
 } from "../../types/jarvis";
 
 interface ImageFileSettingsPanelProps {
   uid: string;
+  onSettingsChanged?: (next: ImageFileSettings) => void;
 }
 
-export function ImageFileSettingsPanel({ uid }: ImageFileSettingsPanelProps) {
+const VALIDATION_BADGE_MAP: Record<
+  ImageSlotValidationStatus,
+  { label: string; tone: string }
+> = {
+  missing_key: {
+    label: "Not Configured",
+    tone: "border-white/15 bg-white/5 text-slate-400",
+  },
+  key_authenticated: {
+    label: "Server Ready",
+    tone: "border-sky-400/30 bg-sky-500/15 text-sky-200",
+  },
+  image_model_available: {
+    label: "Image Model Available",
+    tone: "border-sky-400/30 bg-sky-500/15 text-sky-200",
+  },
+  generation_tested: {
+    label: "Generation Tested",
+    tone: "border-emerald-400/30 bg-emerald-500/15 text-emerald-200",
+  },
+  auth_error: {
+    label: "Authentication Error",
+    tone: "border-rose-400/30 bg-rose-500/15 text-rose-200",
+  },
+  billing_required: {
+    label: "Billing Required",
+    tone: "border-amber-400/35 bg-amber-500/15 text-amber-200",
+  },
+  quota_exhausted: {
+    label: "Quota Exhausted",
+    tone: "border-amber-400/35 bg-amber-500/15 text-amber-200",
+  },
+  temporarily_unavailable: {
+    label: "Temporarily Unavailable",
+    tone: "border-rose-400/30 bg-rose-500/15 text-rose-200",
+  },
+};
+
+export function ImageFileSettingsPanel({
+  uid,
+  onSettingsChanged,
+}: ImageFileSettingsPanelProps) {
   const [imageFileSettings, setImageFileSettings] = useState<ImageFileSettings>(
     () => getImageFileSettings(uid)
   );
-  const [slots, setSlots] = useState<ImageGenSlotConfig[]>([]);
-  const [sharedWarning, setSharedWarning] = useState<string | null>(null);
+  const [unifiedStatus, setUnifiedStatus] =
+    useState<UnifiedImageProviderStatus | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busySlotId, setBusySlotId] = useState<ImageGenSlotId | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cfBusy, setCfBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(
     null
   );
+  const [cfFeedback, setCfFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [tempUsageLabel, setTempUsageLabel] = useState("");
+  const [paidTestOpen, setPaidTestOpen] = useState(false);
 
-  // Edit slot modal
-  const [editingSlot, setEditingSlot] = useState<ImageGenSlotConfig | null>(
-    null
+  // Cloudflare drafts (token held in state only during editing, saved to Keystore)
+  const [cfAccountIdInput, setCfAccountIdInput] = useState(
+    () => getImageFileSettings(uid).cloudflareAccountId
   );
-  const [draftKey, setDraftKey] = useState("");
-  const [draftProjectHint, setDraftProjectHint] = useState("");
-  const [modalSaving, setModalSaving] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
+  const [cfTokenInput, setCfTokenInput] = useState("");
+  const [cfWorkerUrlInput, setCfWorkerUrlInput] = useState(
+    () => getImageFileSettings(uid).cloudflareWorkerUrl
+  );
 
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listImageGenSlots(uid);
-      setSlots(res.slots);
-      setSharedWarning(res.sharedProjectWarning);
+      const status = await fetchUnifiedImageStatus(uid);
+      setUnifiedStatus(status);
       const usage = getStorageUsageReport(uid);
       setTempUsageLabel(
-        `${usage.tempMediaCount} temp images (${formatBytesCompact(
+        `${usage.tempMediaCount} cached image(s) (${formatBytesCompact(
           usage.tempMediaBytes
         )})`
       );
@@ -75,100 +136,483 @@ export function ImageFileSettingsPanel({ uid }: ImageFileSettingsPanelProps) {
   }, [uid]);
 
   useEffect(() => {
-    setImageFileSettings(getImageFileSettings(uid));
+    const loaded = getImageFileSettings(uid);
+    setImageFileSettings(loaded);
+    setCfAccountIdInput(loaded.cloudflareAccountId);
+    setCfWorkerUrlInput(loaded.cloudflareWorkerUrl);
+    setCfTokenInput("");
     void refresh();
   }, [uid, refresh]);
 
   const updateRoutingPref = (patch: Partial<ImageFileSettings>) => {
     const next = saveImageFileSettings(uid, patch);
     setImageFileSettings(next);
+    onSettingsChanged?.(next);
   };
 
-  const handleToggleSlot = async (slot: ImageGenSlotConfig) => {
-    setBusySlotId(slot.slotId);
-    setFeedback(null);
-    try {
-      await configureImageGenSlot({
-        uid,
-        slotId: slot.slotId,
-        enabled: !slot.enabled,
-      });
-      await refresh();
-    } catch (err) {
-      setFeedback({
-        ok: false,
-        text: err instanceof Error ? err.message : "Failed to update slot.",
-      });
-    } finally {
-      setBusySlotId(null);
-    }
+  const handleSelectImageProvider = (nextProvider: ImageProviderId) => {
+    const models = getImageModelsForProvider(nextProvider);
+    const currentSpec = findImageModelSpec(imageFileSettings.imageGenModelId);
+    const nextModelId =
+      currentSpec && currentSpec.providerId === nextProvider
+        ? currentSpec.id
+        : models[0]?.id || getDefaultImageModelForProvider(nextProvider);
+
+    updateRoutingPref({
+      imageGenProvider: nextProvider,
+      imageGenModelId: nextModelId,
+    });
   };
 
-  const handleTestSlot = async (slotId: ImageGenSlotId) => {
-    setBusySlotId(slotId);
+  const handleVerifyModels = async () => {
+    setBusy(true);
     setFeedback(null);
     try {
-      const res = await testImageGenSlot(uid, slotId);
+      const res = await verifyServerImageGenModels(uid);
       setFeedback({
         ok: res.ok,
         text: res.ok ? `${res.message} (${res.latencyMs} ms)` : res.message,
       });
       await refresh();
     } finally {
-      setBusySlotId(null);
+      setBusy(false);
     }
   };
 
-  const openModal = (slot: ImageGenSlotConfig) => {
-    setEditingSlot(slot);
-    setDraftKey("");
-    setDraftProjectHint(slot.projectHint);
-    setModalError(null);
+  const handleConfirmPaidTest = async () => {
+    setPaidTestOpen(false);
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await runPaidServerImageGenTest(uid);
+      setFeedback({
+        ok: res.ok,
+        text: res.ok ? `${res.message} (${res.latencyMs} ms)` : res.message,
+      });
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleSaveSlot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingSlot || modalSaving) return;
-    setModalSaving(true);
-    setModalError(null);
+  const handleSaveCloudflareSettings = async () => {
+    setCfBusy(true);
+    setCfFeedback(null);
     try {
-      const res = await configureImageGenSlot({
+      const res = await saveCloudflareConfig({
         uid,
-        slotId: editingSlot.slotId,
-        apiKey: draftKey.trim() || undefined,
-        projectHint: draftProjectHint,
+        authMode: imageFileSettings.cloudflareAuthMode,
+        accountId: cfAccountIdInput,
+        apiToken: cfTokenInput.trim() || undefined,
+        workerUrl: cfWorkerUrlInput,
       });
-      setFeedback({ ok: true, text: res.message });
-      setEditingSlot(null);
-      setDraftKey("");
+      setCfTokenInput("");
+      const updated = getImageFileSettings(uid);
+      setImageFileSettings(updated);
+      onSettingsChanged?.(updated);
+      setCfFeedback({
+        ok: true,
+        text: res.hasToken
+          ? `Cloudflare configuration saved. BYOK token encrypted (${res.maskedToken}).`
+          : "Cloudflare settings saved.",
+      });
       await refresh();
     } catch (err) {
-      setModalError(
-        err instanceof Error ? err.message : "Unable to save image API key."
-      );
+      setCfFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? err.message
+            : "Unable to save Cloudflare settings.",
+      });
     } finally {
-      setModalSaving(false);
+      setCfBusy(false);
     }
   };
 
-  const handleRemoveKey = async () => {
-    if (!editingSlot || modalSaving) return;
-    setModalSaving(true);
+  const handleTestCloudflare = async () => {
+    setCfBusy(true);
+    setCfFeedback(null);
     try {
-      await removeImageGenSlotKey(uid, editingSlot.slotId);
-      setFeedback({
-        ok: true,
-        text: `Removed key for ${editingSlot.label}.`,
+      const res = await testCloudflareConnection({
+        uid,
+        authMode: imageFileSettings.cloudflareAuthMode,
+        accountId: cfAccountIdInput,
+        apiToken: cfTokenInput.trim() || undefined,
+        workerUrl: cfWorkerUrlInput,
       });
-      setEditingSlot(null);
+      setCfFeedback({
+        ok: res.ok,
+        text: res.ok ? `${res.message} (${res.latencyMs} ms)` : res.message,
+      });
       await refresh();
     } finally {
-      setModalSaving(false);
+      setCfBusy(false);
     }
   };
+
+  const handleClearCfToken = async () => {
+    setCfBusy(true);
+    setCfFeedback(null);
+    try {
+      await clearCloudflareToken(uid);
+      setCfTokenInput("");
+      setCfFeedback({
+        ok: true,
+        text: "Removed Cloudflare BYOK token from Android Keystore.",
+      });
+      await refresh();
+    } finally {
+      setCfBusy(false);
+    }
+  };
+
+  const serverStatus = unifiedStatus?.googleGemini || null;
+  const cfStatus = unifiedStatus?.cloudflare || null;
+  const badge =
+    VALIDATION_BADGE_MAP[
+      serverStatus?.validationStatus || "key_authenticated"
+    ];
+  const modelsForSelectedProvider = getImageModelsForProvider(
+    imageFileSettings.imageGenProvider
+  );
+  const selectedModelSpec =
+    findImageModelSpec(imageFileSettings.imageGenModelId) ||
+    modelsForSelectedProvider[0];
 
   return (
     <div className="space-y-4">
+      {/* Default AI Image Generation Provider & Model Selection */}
+      <div className="rounded-2xl border border-sky-400/25 bg-[#081326] p-4 space-y-3.5">
+        <div>
+          <h2 className="font-display text-sm font-semibold text-white">
+            Default Image Generation Engine
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Choose between Cloudflare Workers AI (10,000 free Neurons/day) or Google Gemini Nano Banana models. Text chat routing stays completely separate.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => handleSelectImageProvider("google_gemini")}
+            className={`min-h-[46px] rounded-xl border px-3 py-2 text-left transition-colors ${
+              imageFileSettings.imageGenProvider === "google_gemini"
+                ? "border-sky-400 bg-sky-500/20 text-white"
+                : "border-white/10 bg-[#040B18] text-slate-300"
+            }`}
+          >
+            <span className="block text-xs font-semibold">Google Gemini</span>
+            <span className="block text-[10px] text-slate-400">
+              Nano Banana &amp; Multi-Turn
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectImageProvider("cloudflare")}
+            className={`min-h-[46px] rounded-xl border px-3 py-2 text-left transition-colors ${
+              imageFileSettings.imageGenProvider === "cloudflare"
+                ? "border-sky-400 bg-sky-500/20 text-white"
+                : "border-white/10 bg-[#040B18] text-slate-300"
+            }`}
+          >
+            <span className="block text-xs font-semibold">Cloudflare AI</span>
+            <span className="block text-[10px] text-slate-400">
+              FLUX &amp; SDXL Free Tier
+            </span>
+          </button>
+        </div>
+
+        <div>
+          <label
+            htmlFor="default-image-model-select"
+            className="block text-xs font-medium text-slate-300 mb-1.5"
+          >
+            Default Model
+          </label>
+          <select
+            id="default-image-model-select"
+            value={selectedModelSpec?.id || imageFileSettings.imageGenModelId}
+            onChange={(e) =>
+              updateRoutingPref({ imageGenModelId: e.target.value })
+            }
+            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+          >
+            {modelsForSelectedProvider.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.displayName}
+                {m.recommended ? " (Recommended)" : ""}
+              </option>
+            ))}
+          </select>
+          {selectedModelSpec && (
+            <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">
+              {selectedModelSpec.pricingNote} ·{" "}
+              {selectedModelSpec.capabilities.imageToImage
+                ? "Supports Text-to-Image & Reference Edit"
+                : "Text-to-Image only"}
+            </p>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label
+              htmlFor="default-image-quality"
+              className="block text-xs font-medium text-slate-300 mb-1.5"
+            >
+              Quality Preset
+            </label>
+            <select
+              id="default-image-quality"
+              value={imageFileSettings.imageGenQuality}
+              onChange={(e) =>
+                updateRoutingPref({
+                  imageGenQuality: e.target.value as ImageQualityTier,
+                })
+              }
+              className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            >
+              <option value="fast">Fast</option>
+              <option value="balanced">Balanced</option>
+              <option value="high">High (2K / Max Steps)</option>
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="default-image-ratio"
+              className="block text-xs font-medium text-slate-300 mb-1.5"
+            >
+              Aspect Ratio
+            </label>
+            <select
+              id="default-image-ratio"
+              value={imageFileSettings.defaultAspectRatio}
+              onChange={(e) =>
+                updateRoutingPref({
+                  defaultAspectRatio: e.target.value as ImageAspectRatio,
+                })
+              }
+              className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            >
+              <option value="1:1">1:1 Square</option>
+              <option value="4:3">4:3 Landscape</option>
+              <option value="3:4">3:4 Portrait</option>
+              <option value="16:9">16:9 Widescreen</option>
+              <option value="9:16">9:16 Story</option>
+            </select>
+          </div>
+        </div>
+
+        <label className="flex items-start justify-between gap-3 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2.5 cursor-pointer">
+          <div className="min-w-0">
+            <span className="block text-xs font-medium text-slate-200">
+              Allow explicit failover on transient worker error
+            </span>
+            <span className="block text-[11px] text-slate-400">
+              Off by default. Daily free-tier limit (429) never falls back silently to paid Gemini.
+            </span>
+          </div>
+          <input
+            type="checkbox"
+            checked={imageFileSettings.allowExplicitImageFallback}
+            onChange={(e) =>
+              updateRoutingPref({
+                allowExplicitImageFallback: e.target.checked,
+              })
+            }
+            className="mt-1 h-4 w-4 shrink-0 accent-sky-400"
+          />
+        </label>
+      </div>
+
+      {/* Cloudflare Workers AI Configuration */}
+      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <Cloud className="h-4 w-4 text-sky-400 shrink-0" />
+              <h3 className="font-display text-sm font-semibold text-white">
+                Cloudflare Workers AI Setup
+              </h3>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              {cfStatus?.freeTierNote ||
+                "Free tier includes 10,000 Neurons/day (resets daily at 00:00 UTC)."}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-lg border px-2 py-0.5 text-[10px] font-semibold ${
+              cfStatus?.serverConfigured || cfStatus?.hasByokToken
+                ? "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                : "border-white/15 bg-white/5 text-slate-300"
+            }`}
+          >
+            {cfStatus?.serverConfigured
+              ? "Server Proxy Ready"
+              : cfStatus?.hasByokToken
+                ? "BYOK Keystore"
+                : "Needs Setup"}
+          </span>
+        </div>
+
+        {cfFeedback && (
+          <div
+            className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+              cfFeedback.ok
+                ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
+                : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+            }`}
+          >
+            {cfFeedback.ok ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            ) : (
+              <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            )}
+            <span className="break-words">{cfFeedback.text}</span>
+          </div>
+        )}
+
+        <div>
+          <label
+            htmlFor="cf-auth-mode"
+            className="block text-xs font-medium text-slate-300 mb-1.5"
+          >
+            Authentication Mode
+          </label>
+          <select
+            id="cf-auth-mode"
+            value={imageFileSettings.cloudflareAuthMode}
+            onChange={(e) =>
+              updateRoutingPref({
+                cloudflareAuthMode: e.target.value as CloudflareAuthMode,
+              })
+            }
+            className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+          >
+            <option value="server_proxy">Server-Managed Proxy (Recommended)</option>
+            <option value="byok_keystore">BYOK Account ID &amp; Token (Android Keystore)</option>
+            <option value="custom_worker">Custom HTTPS Cloudflare Worker Endpoint</option>
+          </select>
+        </div>
+
+        {imageFileSettings.cloudflareAuthMode === "byok_keystore" && (
+          <div className="space-y-2.5 rounded-xl border border-white/8 bg-[#040B18] p-3">
+            <div>
+              <label
+                htmlFor="cf-account-id"
+                className="block text-[11px] font-medium text-slate-300 mb-1"
+              >
+                Cloudflare Account ID
+              </label>
+              <input
+                id="cf-account-id"
+                type="text"
+                autoComplete="off"
+                value={cfAccountIdInput}
+                onChange={(e) => setCfAccountIdInput(e.target.value)}
+                placeholder="32-character hex Account ID"
+                className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label
+                  htmlFor="cf-api-token"
+                  className="text-[11px] font-medium text-slate-300"
+                >
+                  Workers AI API Token (Encrypted in Keystore)
+                </label>
+                {cfStatus?.hasByokToken && (
+                  <span className="font-mono text-[10px] text-emerald-300">
+                    Saved: {cfStatus.maskedByokToken}
+                  </span>
+                )}
+              </div>
+              <input
+                id="cf-api-token"
+                type="password"
+                autoComplete="off"
+                value={cfTokenInput}
+                onChange={(e) => setCfTokenInput(e.target.value)}
+                placeholder={
+                  cfStatus?.hasByokToken
+                    ? "Enter new token to replace stored token"
+                    : "Paste Cloudflare API Token (Workers AI:Read/Edit)"
+                }
+                className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+              />
+              <p className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
+                <ShieldCheck className="h-3 w-3 text-sky-300 shrink-0" />
+                <span>
+                  Stored inside Android Keystore &quot;cloudflare&quot; namespace; never backed up or logged.
+                </span>
+              </p>
+            </div>
+
+            {cfStatus?.hasByokToken && (
+              <button
+                type="button"
+                disabled={cfBusy}
+                onClick={() => void handleClearCfToken()}
+                className="min-h-[36px] w-full rounded-xl border border-rose-400/25 bg-rose-500/10 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                Remove Stored Cloudflare Token
+              </button>
+            )}
+          </div>
+        )}
+
+        {imageFileSettings.cloudflareAuthMode === "custom_worker" && (
+          <div className="rounded-xl border border-white/8 bg-[#040B18] p-3">
+            <label
+              htmlFor="cf-worker-url"
+              className="block text-[11px] font-medium text-slate-300 mb-1"
+            >
+              Custom HTTPS Cloudflare Worker URL
+            </label>
+            <input
+              id="cf-worker-url"
+              type="url"
+              value={cfWorkerUrlInput}
+              onChange={(e) => setCfWorkerUrlInput(e.target.value)}
+              placeholder="https://my-image-worker.example.workers.dev"
+              className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            />
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            disabled={cfBusy}
+            onClick={() => void handleSaveCloudflareSettings()}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-medium text-slate-100 hover:bg-white/10 disabled:opacity-50"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-sky-300" />
+            <span>Save Settings</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={cfBusy}
+            onClick={() => void handleTestCloudflare()}
+            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
+          >
+            {cfBusy ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            <span>Test Cloudflare</span>
+          </button>
+        </div>
+      </div>
+
       {/* Multimodal Analysis Routing */}
       <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3.5">
         <div>
@@ -176,7 +620,7 @@ export function ImageFileSettingsPanel({ uid }: ImageFileSettingsPanelProps) {
             Image &amp; Document Analysis Routing
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Attachments are processed locally on device and sent directly to compatible providers without intermediary file servers.
+            Attachments are processed on device and routed to compatible vision or document providers.
           </p>
         </div>
 
@@ -234,14 +678,17 @@ export function ImageFileSettingsPanel({ uid }: ImageFileSettingsPanelProps) {
 
         <div className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2.5 text-xs">
           <div className="min-w-0">
-            <p className="font-medium text-slate-200">Temporary Generated Media Cache</p>
-            <p className="text-slate-400">{tempUsageLabel || "0 temp images"}</p>
+            <p className="font-medium text-slate-200">
+              Persistent Local Generated Media Cache
+            </p>
+            <p className="text-slate-400">
+              {tempUsageLabel || "0 cached images"}
+            </p>
           </div>
           <button
             type="button"
             onClick={() => {
-              clearTempMediaItems(uid);
-              void refresh();
+              void clearTempMediaItems(uid).then(() => refresh());
             }}
             className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 text-xs font-medium text-slate-200 hover:bg-white/10"
           >
@@ -251,23 +698,16 @@ export function ImageFileSettingsPanel({ uid }: ImageFileSettingsPanelProps) {
         </div>
       </div>
 
-      {/* 3-Slot Gemini Image Generation Manager */}
+      {/* Server-Managed Gemini Image Generation */}
       <div className="space-y-3">
         <div className="px-1">
           <h2 className="font-display text-base font-semibold text-white">
-            Gemini Image Generation APIs (3-Slot Pool)
+            Gemini Image Engine (Nano Banana)
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Automatic slot failover triggers strictly on retryable 429 rate-limit/quota errors across enabled slots.
+            Handled on the server using Gemini Interactions API with multi-turn editing and verified Nano Banana model selection.
           </p>
         </div>
-
-        {sharedWarning && (
-          <div className="flex items-start gap-2.5 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs text-amber-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-300" />
-            <p className="leading-relaxed">{sharedWarning}</p>
-          </div>
-        )}
 
         {feedback && (
           <div
@@ -286,198 +726,122 @@ export function ImageFileSettingsPanel({ uid }: ImageFileSettingsPanelProps) {
           </div>
         )}
 
-        {loading && slots.length === 0 ? (
+        {loading && !serverStatus ? (
           <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#081326] p-4 text-xs text-slate-300">
             <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-            <span>Loading Gemini Image slots...</span>
+            <span>Checking server Gemini Image status...</span>
           </div>
         ) : (
-          <div className="space-y-3">
-            {slots.map((slot, index) => {
-              const isBusy = busySlotId === slot.slotId;
-              return (
-                <div
-                  key={slot.slotId}
-                  className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <ImageIcon className="h-4 w-4 text-sky-400 shrink-0" />
-                        <h3 className="font-display text-sm font-semibold text-white">
-                          Slot {index + 1}: {slot.label}
-                        </h3>
-                      </div>
-                      <p className="mt-1 text-xs text-slate-400">
-                        {slot.lastStatusMessage}
-                      </p>
-                      {slot.projectHint && (
-                        <p className="mt-1 text-[11px] font-mono text-sky-300/90">
-                          Project label: {slot.projectHint}
-                        </p>
-                      )}
-                      {slot.lastError && slot.quotaStatus !== "ready" && (
-                        <p className="mt-1 text-[11px] text-rose-300 break-words">
-                          Last error: {slot.lastError}
-                        </p>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleToggleSlot(slot)}
-                      className={`min-h-[36px] shrink-0 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                        slot.enabled
-                          ? "border border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
-                          : "border border-white/15 bg-white/5 text-slate-400"
-                      }`}
-                    >
-                      {slot.enabled ? "Enabled" : "Disabled"}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
-                    <span className="text-slate-400">API Key</span>
-                    <span className="font-mono text-slate-200 truncate">
-                      {slot.hasApiKey
-                        ? `${slot.maskedKey} (${
-                            slot.storageMode === "android_keystore"
-                              ? "Keystore"
-                              : "Session"
-                          })`
-                        : "Not configured"}
-                    </span>
-                  </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => openModal(slot)}
-                      className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-100 hover:bg-white/10"
-                    >
-                      Configure
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || !slot.hasApiKey}
-                      onClick={() => void handleTestSlot(slot.slotId)}
-                      className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-45"
-                    >
-                      {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                      <span>Verify Key</span>
-                    </button>
-                  </div>
+          <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <ImageIcon className="h-4 w-4 text-sky-400 shrink-0" />
+                  <h3 className="font-display text-sm font-semibold text-white">
+                    Google Gemini Image Engine
+                  </h3>
                 </div>
-              );
-            })}
+
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[10px] font-semibold ${badge.tone}`}
+                  >
+                    {badge.label}
+                  </span>
+                </div>
+
+                <p className="mt-1.5 text-xs text-slate-400 break-words">
+                  {serverStatus?.lastStatusMessage}
+                </p>
+
+                {serverStatus &&
+                  serverStatus.discoveredImageModels.length > 0 && (
+                    <p className="mt-1 text-[11px] font-mono text-sky-300/90 break-words">
+                      Image models:{" "}
+                      {serverStatus.discoveredImageModels
+                        .slice(0, 3)
+                        .join(", ")}
+                    </p>
+                  )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
+              <span className="text-slate-400">Access</span>
+              <span className="font-mono text-slate-200">Server-Managed</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleVerifyModels()}
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-45"
+              >
+                {busy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                <span>Verify Models</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setPaidTestOpen(true)}
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/25 bg-emerald-500/10 px-3 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-45"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Test Gen</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
 
-      {/* Configure Image Slot Modal */}
-      {editingSlot && (
+      {/* Paid Real Generation Test Confirmation Dialog */}
+      {paidTestOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
         >
-          <form
-            onSubmit={handleSaveSlot}
-            className="w-full max-w-[400px] rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <h2 className="font-display text-base font-semibold text-white truncate">
-                  {editingSlot.label}
-                </h2>
-                <p className="text-xs text-slate-400">
-                  {editingSlot.hasApiKey
-                    ? `Current: ${editingSlot.maskedKey}`
-                    : "No API key configured"}
+          <div className="w-full max-w-[380px] rounded-3xl border border-amber-400/30 bg-[#0A152B] p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-amber-300 shrink-0 mt-0.5" />
+              <div>
+                <h3 className="font-display text-sm font-semibold text-white">
+                  Confirm Real Image Generation Test
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  Running a live generation test sends a real Gemini image
+                  generation request from the server and{" "}
+                  <strong>may incur API billing or consume quota</strong>.
                 </p>
               </div>
+            </div>
+
+            <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => setEditingSlot(null)}
-                aria-label="Close slot modal"
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400 hover:text-white"
+                onClick={() => setPaidTestOpen(false)}
+                className="min-h-[42px] flex-1 rounded-xl border border-white/15 bg-white/5 text-xs font-medium text-slate-200"
               >
-                <X className="h-5 w-5" />
+                Cancel
               </button>
-            </div>
-
-            {modalError && (
-              <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 break-words">
-                {modalError}
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor="slot-api-key"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <KeyRound className="h-3.5 w-3.5 text-sky-400" />
-                  <span>
-                    {editingSlot.hasApiKey ? "Replace Gemini API Key" : "Gemini API Key"}
-                  </span>
-                </span>
-              </label>
-              <input
-                id="slot-api-key"
-                type="password"
-                autoComplete="off"
-                value={draftKey}
-                onChange={(e) => setDraftKey(e.target.value)}
-                placeholder="AIza..."
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="slot-project-hint"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                Google Cloud Project Label (optional, for quota pool tracking)
-              </label>
-              <input
-                id="slot-project-hint"
-                type="text"
-                value={draftProjectHint}
-                onChange={(e) => setDraftProjectHint(e.target.value)}
-                placeholder="e.g., personal-project-a"
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-col gap-2">
               <button
-                type="submit"
-                disabled={modalSaving}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+                type="button"
+                onClick={() => void handleConfirmPaidTest()}
+                className="min-h-[42px] flex-1 rounded-xl bg-sky-500 text-xs font-semibold text-slate-950 hover:bg-sky-400"
               >
-                {modalSaving && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{modalSaving ? "Verifying..." : "Save Slot"}</span>
+                Run Test (Paid)
               </button>
-
-              {editingSlot.hasApiKey && (
-                <button
-                  type="button"
-                  disabled={modalSaving}
-                  onClick={() => void handleRemoveKey()}
-                  className="min-h-[44px] w-full rounded-xl border border-rose-400/30 bg-rose-500/10 text-xs font-medium text-rose-200 hover:bg-rose-500/20"
-                >
-                  Remove Slot Key
-                </button>
-              )}
             </div>
-          </form>
+          </div>
         </div>
       )}
     </div>
   );
 }
+

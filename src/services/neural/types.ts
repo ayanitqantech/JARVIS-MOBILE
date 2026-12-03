@@ -4,6 +4,8 @@ import type {
   ChatMessage,
   CustomInstructionsProfile,
   GeneratedMediaItem,
+  ImageProviderId,
+  ImageQualityTier,
   LocalMemoryItem,
   NeuralSettings,
   ProviderId,
@@ -19,6 +21,8 @@ export interface RequestClassification {
   hasBinaryPdf: boolean;
   hasTextDocuments: boolean;
   requiresPermissionGate: boolean;
+  isImageEdit?: boolean;
+  usesThreadImageContext?: boolean;
   blockedReason?: string;
 }
 
@@ -39,12 +43,18 @@ export interface PrivacyFilteredPayload {
 
 export interface NeuralExecuteInput {
   uid: string;
+  threadId?: string;
   messages: ChatMessage[];
   settings: AssistantSettings;
   pendingAttachments?: ChatAttachment[];
   explicitImageGen?: boolean;
+  aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
+  imageProviderId?: ImageProviderId;
+  imageModelId?: string;
+  imageQuality?: ImageQualityTier;
   voiceMode?: boolean;
   signal?: AbortSignal;
+  onStreamText?: (accumulatedText: string, deltaText: string) => void;
 }
 
 export interface NeuralExecuteOutput {

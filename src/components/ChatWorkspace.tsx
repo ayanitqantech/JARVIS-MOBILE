@@ -7,11 +7,14 @@ import {
   FileText,
   ImagePlus,
   Loader2,
+  Maximize2,
   Menu,
   MessageSquarePlus,
   Paperclip,
+  Pencil,
   RefreshCw,
   RotateCcw,
+  Share2,
   Square,
   Volume2,
   VolumeX,
@@ -23,22 +26,55 @@ import {
   APP_SUBTITLE,
   PROMPT_SUGGESTIONS,
 } from "../constants/jarvisDefaults";
-import { processAttachmentFile } from "../services/fileProcessor";
+import {
+  findImageModelSpec,
+  getDefaultImageModelForProvider,
+  getImageModelsForProvider,
+} from "../services/image/imageModelRegistry";
+import {
+  attachmentFromDataUrl,
+  processAttachmentFile,
+} from "../services/fileProcessor";
+import {
+  saveImageToDevice,
+  saveImageToGalleryOrShare,
+  shareGeneratedImage,
+} from "../services/mediaStore";
 import { unlockAudioPlayback } from "../services/voiceService";
 import type {
   AssistantSettings,
   ChatAttachment,
   ChatMessage,
+  ImageAspectRatio,
+  ImageFileSettings,
+  ImageProviderId,
+  ImageQualityTier,
   PublicProviderView,
 } from "../types/jarvis";
 import { JarvisOrb } from "./JarvisOrb";
 import { MarkdownMessage } from "./MarkdownMessage";
 
+const ASPECT_RATIO_OPTIONS: ImageAspectRatio[] = [
+  "1:1",
+  "4:3",
+  "3:4",
+  "16:9",
+  "9:16",
+];
+
+const QUALITY_OPTIONS: Array<{ id: ImageQualityTier; label: string }> = [
+  { id: "fast", label: "Fast" },
+  { id: "balanced", label: "Balanced" },
+  { id: "high", label: "High" },
+];
+
 interface ChatWorkspaceProps {
   messages: ChatMessage[];
   settings: AssistantSettings;
+  imageSettings?: ImageFileSettings;
   activeProviderInfo?: PublicProviderView;
   isGenerating: boolean;
+  isGeneratingImage?: boolean;
   isSpeaking: boolean;
   voiceError?: string | null;
   onOpenMenu: () => void;
@@ -46,7 +82,14 @@ interface ChatWorkspaceProps {
   onNewChat: () => void;
   onSendMessage: (
     text: string,
-    options?: { attachments?: ChatAttachment[]; explicitImageGen?: boolean }
+    options?: {
+      attachments?: ChatAttachment[];
+      explicitImageGen?: boolean;
+      aspectRatio?: ImageAspectRatio;
+      imageProviderId?: ImageProviderId;
+      imageModelId?: string;
+      imageQuality?: ImageQualityTier;
+    }
   ) => void;
   onStopGeneration: () => void;
   onRegenerateMessage: (assistantMsgId: string) => void;
@@ -56,11 +99,21 @@ interface ChatWorkspaceProps {
   onStopSpeaking: () => void;
 }
 
+interface PreviewTarget {
+  id: string;
+  dataUrl: string;
+  mimeType: string;
+  title: string;
+  canEdit?: boolean;
+}
+
 export function ChatWorkspace({
   messages,
   settings,
+  imageSettings,
   activeProviderInfo,
   isGenerating,
+  isGeneratingImage = false,
   isSpeaking,
   voiceError,
   onOpenMenu,
@@ -78,12 +131,43 @@ export function ChatWorkspace({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [imageGenMode, setImageGenMode] = useState(false);
+  const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(
+    () => imageSettings?.defaultAspectRatio || "1:1"
+  );
+  const [imageProviderId, setImageProviderId] = useState<ImageProviderId>(
+    () => imageSettings?.imageGenProvider || "google_gemini"
+  );
+  const [imageModelId, setImageModelId] = useState<string>(
+    () =>
+      imageSettings?.imageGenModelId ||
+      getDefaultImageModelForProvider(
+        imageSettings?.imageGenProvider || "google_gemini"
+      )
+  );
+  const [imageQuality, setImageQuality] = useState<ImageQualityTier>(
+    () => imageSettings?.imageGenQuality || "balanced"
+  );
   const [attachError, setAttachError] = useState<string | null>(null);
   const [processingFile, setProcessingFile] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{
+    id: string;
+    text: string;
+  } | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(
+    null
+  );
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!imageSettings) return;
+    setImageProviderId(imageSettings.imageGenProvider);
+    setImageModelId(imageSettings.imageGenModelId);
+    setImageQuality(imageSettings.imageGenQuality);
+    setAspectRatio(imageSettings.defaultAspectRatio);
+  }, [imageSettings]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -135,10 +219,16 @@ export function ChatWorkspace({
     const promptText =
       text ||
       (attachments.some((a) => a.kind === "image")
-        ? "Analyze the attached image."
+        ? imageGenMode
+          ? "Create a variation of the attached image."
+          : "Analyze the attached image."
         : "Summarize and analyze the attached document.");
     const currentAttachments = [...attachments];
     const currentImageGenMode = imageGenMode;
+    const currentAspectRatio = aspectRatio;
+    const currentProvider = imageProviderId;
+    const currentModel = imageModelId;
+    const currentQuality = imageQuality;
 
     setInput("");
     setAttachments([]);
@@ -150,7 +240,40 @@ export function ChatWorkspace({
     onSendMessage(promptText, {
       attachments: currentAttachments,
       explicitImageGen: currentImageGenMode,
+      aspectRatio: currentAspectRatio,
+      ...(currentImageGenMode
+        ? {
+            imageProviderId: currentProvider,
+            imageModelId: currentModel,
+            imageQuality: currentQuality,
+          }
+        : {}),
     });
+  };
+
+  const handleEditImageAgain = (params: {
+    id: string;
+    dataUrl: string;
+    name: string;
+  }) => {
+    try {
+      const att = attachmentFromDataUrl({
+        id: `edit_${params.id}_${Date.now().toString(36)}`,
+        name: params.name,
+        dataUrl: params.dataUrl,
+      });
+      setAttachments((prev) => [att, ...prev.filter((p) => p.id !== att.id)].slice(0, 3));
+      setImageGenMode(true);
+      setAttachError(null);
+      setPreviewTarget(null);
+      window.setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 60);
+    } catch (err) {
+      setAttachError(
+        err instanceof Error ? err.message : "Unable to load image for editing."
+      );
+    }
   };
 
   const handleCopy = async (id: string, text: string) => {
@@ -163,23 +286,72 @@ export function ChatWorkspace({
     }
   };
 
-  const handleDownloadGeneratedImage = (
+  const showSaveNote = (id: string, text: string) => {
+    setSaveFeedback({ id, text });
+    window.setTimeout(() => {
+      setSaveFeedback((prev) => (prev?.id === id ? null : prev));
+    }, 3200);
+  };
+
+  const handleSaveToDevice = (
     dataUrl: string,
     mimeType: string,
     id: string
   ) => {
-    const ext = mimeType.includes("jpeg")
-      ? "jpg"
-      : mimeType.includes("webp")
-        ? "webp"
-        : "png";
-    const a = document.createElement("a");
-    a.href = dataUrl;
-    a.download = `jarvis-${id}.${ext}`;
-    a.rel = "noopener";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+    try {
+      const res = saveImageToDevice({ id, dataUrl, mimeType });
+      if (res.ok) {
+        showSaveNote(id, `Saved ${res.fileName}`);
+      }
+    } catch {
+      showSaveNote(id, "Unable to save image file.");
+    }
+  };
+
+  const handleSaveToGallery = async (
+    dataUrl: string,
+    mimeType: string,
+    id: string,
+    promptSummary?: string
+  ) => {
+    try {
+      const res = await saveImageToGalleryOrShare({
+        id,
+        dataUrl,
+        mimeType,
+        promptSummary,
+      });
+      showSaveNote(id, res.message);
+    } catch (err) {
+      showSaveNote(
+        id,
+        err instanceof Error ? err.message : "Unable to save image to gallery."
+      );
+    }
+  };
+
+  const handleShareImage = async (
+    dataUrl: string,
+    mimeType: string,
+    id: string,
+    promptSummary?: string
+  ) => {
+    try {
+      const res = await shareGeneratedImage({
+        id,
+        dataUrl,
+        mimeType,
+        promptSummary,
+      });
+      if (res.ok) {
+        showSaveNote(id, res.message);
+      }
+    } catch (err) {
+      showSaveNote(
+        id,
+        err instanceof Error ? err.message : "Unable to share image."
+      );
+    }
   };
 
   const bgClass =
@@ -299,12 +471,44 @@ export function ChatWorkspace({
                       <div className="flex flex-wrap gap-2">
                         {msg.attachments.map((att) =>
                           att.kind === "image" && att.previewDataUrl ? (
-                            <img
-                              key={att.id}
-                              src={att.previewDataUrl}
-                              alt={att.name}
-                              className="h-24 w-24 rounded-xl object-cover border border-white/15"
-                            />
+                            <div key={att.id} className="relative group">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewTarget({
+                                    id: att.id,
+                                    dataUrl: att.previewDataUrl!,
+                                    mimeType: att.mimeType,
+                                    title: att.name,
+                                    canEdit: true,
+                                  })
+                                }
+                                aria-label={`Preview ${att.name}`}
+                                className="block overflow-hidden rounded-xl border border-white/15"
+                              >
+                                <img
+                                  src={att.previewDataUrl}
+                                  alt={att.name}
+                                  className="h-24 w-24 object-cover"
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleEditImageAgain({
+                                    id: att.id,
+                                    dataUrl: att.previewDataUrl!,
+                                    name: att.name,
+                                  })
+                                }
+                                title="Edit this image"
+                                aria-label={`Edit ${att.name}`}
+                                className="mt-1 inline-flex items-center gap-1 rounded-lg border border-white/15 bg-black/35 px-2 py-0.5 text-[10px] text-sky-200 hover:bg-black/55"
+                              >
+                                <Pencil className="h-2.5 w-2.5" />
+                                <span>Edit</span>
+                              </button>
+                            </div>
                           ) : (
                             <div
                               key={att.id}
@@ -348,29 +552,109 @@ export function ChatWorkspace({
                     ) : (
                       <div className="px-0.5 space-y-2.5">
                         {msg.generatedImage && (
-                          <div className="overflow-hidden rounded-2xl border border-sky-400/25 bg-[#081326] p-2.5 space-y-2">
-                            <img
-                              src={msg.generatedImage.dataUrl}
-                              alt={msg.generatedImage.promptSummary}
-                              className="w-full max-h-80 rounded-xl object-contain bg-black/30"
-                            />
-                            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                              <span className="truncate">
-                                Temporary image · {msg.generatedImage.slotUsed}
-                              </span>
+                          <div className="overflow-hidden rounded-2xl border border-sky-400/25 bg-[#081326] p-2.5 space-y-2.5">
+                            <div className="relative group">
                               <button
                                 type="button"
                                 onClick={() =>
-                                  handleDownloadGeneratedImage(
+                                  setPreviewTarget({
+                                    id: msg.generatedImage!.id,
+                                    dataUrl: msg.generatedImage!.dataUrl,
+                                    mimeType: msg.generatedImage!.mimeType,
+                                    title: msg.generatedImage!.promptSummary,
+                                    canEdit: true,
+                                  })
+                                }
+                                aria-label="Preview generated image"
+                                className="block w-full overflow-hidden rounded-xl bg-black/30"
+                              >
+                                <img
+                                  src={msg.generatedImage.dataUrl}
+                                  alt={msg.generatedImage.promptSummary}
+                                  className="w-full max-h-80 rounded-xl object-contain"
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewTarget({
+                                    id: msg.generatedImage!.id,
+                                    dataUrl: msg.generatedImage!.dataUrl,
+                                    mimeType: msg.generatedImage!.mimeType,
+                                    title: msg.generatedImage!.promptSummary,
+                                    canEdit: true,
+                                  })
+                                }
+                                aria-label="Expand preview"
+                                className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-lg bg-black/60 text-white backdrop-blur-sm hover:bg-black/80"
+                              >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                              <span className="truncate">
+                                {msg.generatedImage.mode === "edit"
+                                  ? "Edited"
+                                  : msg.generatedImage.mode === "variation"
+                                    ? "Variation"
+                                    : "Generated"}{" "}
+                                · Saved locally · {msg.generatedImage.slotUsed}
+                              </span>
+                            </div>
+
+                            {saveFeedback?.id === msg.generatedImage.id && (
+                              <p className="text-[11px] text-emerald-300">
+                                {saveFeedback.text}
+                              </p>
+                            )}
+
+                            <div className="grid grid-cols-3 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleEditImageAgain({
+                                    id: msg.generatedImage!.id,
+                                    dataUrl: msg.generatedImage!.dataUrl,
+                                    name: `jarvis-${msg.generatedImage!.id}`,
+                                  })
+                                }
+                                className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/5 px-2 text-xs font-medium text-slate-100 hover:bg-white/10"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-sky-300" />
+                                <span>Edit</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSaveToGallery(
                                     msg.generatedImage!.dataUrl,
                                     msg.generatedImage!.mimeType,
-                                    msg.generatedImage!.id
+                                    msg.generatedImage!.id,
+                                    msg.generatedImage!.promptSummary
                                   )
                                 }
-                                className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg bg-sky-500 px-3 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+                                className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl bg-sky-500 px-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
                               >
                                 <Download className="h-3.5 w-3.5" />
-                                <span>Save Image</span>
+                                <span>Gallery</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleShareImage(
+                                    msg.generatedImage!.dataUrl,
+                                    msg.generatedImage!.mimeType,
+                                    msg.generatedImage!.id,
+                                    msg.generatedImage!.promptSummary
+                                  )
+                                }
+                                className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-white/12 bg-white/5 px-2 text-xs font-medium text-slate-100 hover:bg-white/10"
+                              >
+                                <Share2 className="h-3.5 w-3.5 text-sky-300" />
+                                <span>Share</span>
                               </button>
                             </div>
                           </div>
@@ -451,7 +735,11 @@ export function ChatWorkspace({
               <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/15 bg-[#09152B] px-3.5 py-2.5 text-xs text-sky-200">
                 <div className="flex items-center gap-2">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  <span>{APP_NAME} is processing...</span>
+                  <span>
+                    {isGeneratingImage
+                      ? `${APP_NAME} is generating image...`
+                      : `${APP_NAME} is processing...`}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -459,7 +747,7 @@ export function ChatWorkspace({
                   className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 font-medium text-white hover:bg-white/15 transition-colors"
                 >
                   <Square className="h-3 w-3 fill-current" />
-                  <span>Stop</span>
+                  <span>Cancel</span>
                 </button>
               </div>
             )}
@@ -486,46 +774,121 @@ export function ChatWorkspace({
         )}
 
         {(attachments.length > 0 || imageGenMode) && (
-          <div className="flex flex-wrap items-center gap-1.5 px-1">
-            {imageGenMode && (
-              <div className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200">
-                <ImagePlus className="h-3.5 w-3.5" />
-                <span>Image Gen Mode</span>
-                <button
-                  type="button"
-                  onClick={() => setImageGenMode(false)}
-                  aria-label="Exit image generation mode"
+          <div className="space-y-1.5 px-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {imageGenMode && (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200">
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  <span>
+                    {attachments.some((a) => a.kind === "image")
+                      ? "Image Edit Mode"
+                      : "Image Gen Mode"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setImageGenMode(false)}
+                    aria-label="Exit image generation mode"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0A162C] px-2.5 py-1 text-[11px] text-slate-200"
                 >
-                  <X className="h-3 w-3" />
-                </button>
+                  {att.kind === "image" && att.previewDataUrl ? (
+                    <img
+                      src={att.previewDataUrl}
+                      alt={att.name}
+                      className="h-5 w-5 rounded object-cover"
+                    />
+                  ) : (
+                    <FileText className="h-3.5 w-3.5 text-sky-300" />
+                  )}
+                  <span className="max-w-[120px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                    }
+                    aria-label={`Remove ${att.name}`}
+                  >
+                    <X className="h-3 w-3 text-slate-400 hover:text-white" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            {imageGenMode && (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <select
+                    aria-label="Image provider"
+                    value={imageProviderId}
+                    onChange={(e) => {
+                      const nextProv = e.target.value as ImageProviderId;
+                      setImageProviderId(nextProv);
+                      const spec = findImageModelSpec(imageModelId);
+                      if (!spec || spec.providerId !== nextProv) {
+                        setImageModelId(getDefaultImageModelForProvider(nextProv));
+                      }
+                    }}
+                    className="h-7 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] font-medium text-slate-200 focus:border-sky-400 focus:outline-none"
+                  >
+                    <option value="google_gemini">Gemini</option>
+                    <option value="cloudflare">Cloudflare</option>
+                  </select>
+
+                  <select
+                    aria-label="Image model"
+                    value={imageModelId}
+                    onChange={(e) => setImageModelId(e.target.value)}
+                    className="h-7 min-w-0 max-w-[165px] flex-1 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+                  >
+                    {getImageModelsForProvider(imageProviderId).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.displayName}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Image quality"
+                    value={imageQuality}
+                    onChange={(e) =>
+                      setImageQuality(e.target.value as ImageQualityTier)
+                    }
+                    className="h-7 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
+                  >
+                    {QUALITY_OPTIONS.map((q) => (
+                      <option key={q.id} value={q.id}>
+                        {q.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto text-[11px]">
+                  <span className="text-slate-400 shrink-0">Aspect:</span>
+                  {ASPECT_RATIO_OPTIONS.map((ratio) => (
+                    <button
+                      key={ratio}
+                      type="button"
+                      onClick={() => setAspectRatio(ratio)}
+                      className={`rounded-lg px-2 py-0.5 font-mono transition-colors ${
+                        aspectRatio === ratio
+                          ? "bg-sky-500 text-slate-950 font-semibold"
+                          : "border border-white/10 bg-[#0A162C] text-slate-300 hover:bg-white/10"
+                      }`}
+                    >
+                      {ratio}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
-            {attachments.map((att) => (
-              <div
-                key={att.id}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0A162C] px-2.5 py-1 text-[11px] text-slate-200"
-              >
-                {att.kind === "image" && att.previewDataUrl ? (
-                  <img
-                    src={att.previewDataUrl}
-                    alt={att.name}
-                    className="h-5 w-5 rounded object-cover"
-                  />
-                ) : (
-                  <FileText className="h-3.5 w-3.5 text-sky-300" />
-                )}
-                <span className="max-w-[120px] truncate">{att.name}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((p) => p.id !== att.id))
-                  }
-                  aria-label={`Remove ${att.name}`}
-                >
-                  <X className="h-3 w-3 text-slate-400 hover:text-white" />
-                </button>
-              </div>
-            ))}
           </div>
         )}
 
@@ -533,7 +896,7 @@ export function ChatWorkspace({
           ref={fileInputRef}
           type="file"
           multiple
-          accept="image/*,.pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.kt,.java,.xml,.yaml,.yml,.html,.css,.log"
+          accept="image/png,image/jpeg,image/webp,image/*,.pdf,.txt,.md,.json,.csv,.ts,.tsx,.js,.jsx,.py,.kt,.java,.xml,.yaml,.yml,.html,.css,.log"
           className="hidden"
           onChange={handleFilesSelected}
         />
@@ -562,7 +925,7 @@ export function ChatWorkspace({
             disabled={isGenerating}
             onClick={() => setImageGenMode((v) => !v)}
             aria-label="Toggle image generation mode"
-            title="Generate Image (3-Slot Gemini Manager)"
+            title="Image Generation & Editing Mode"
             className={`flex h-10 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
               imageGenMode
                 ? "bg-sky-500/20 text-sky-300"
@@ -590,7 +953,9 @@ export function ChatWorkspace({
             }}
             placeholder={
               imageGenMode
-                ? "Describe the image to generate..."
+                ? attachments.some((a) => a.kind === "image")
+                  ? "Describe edits for attached image..."
+                  : "Describe the image to create..."
                 : `Message ${APP_NAME}...`
             }
             disabled={isGenerating}
@@ -631,6 +996,85 @@ export function ChatWorkspace({
           )}
         </form>
       </div>
+
+      {/* Image Fullscreen Preview Modal */}
+      {previewTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex flex-col bg-black/95 pt-[var(--jarvis-safe-top)] pb-[max(1rem,var(--jarvis-safe-bottom))]"
+        >
+          <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-white/10">
+            <p className="text-xs font-medium text-slate-200 truncate">
+              {previewTarget.title || "Image Preview"}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPreviewTarget(null)}
+              aria-label="Close image preview"
+              className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/10 text-white hover:bg-white/20"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0 flex items-center justify-center p-4">
+            <img
+              src={previewTarget.dataUrl}
+              alt={previewTarget.title}
+              className="max-h-full max-w-full rounded-2xl object-contain"
+            />
+          </div>
+
+          <div className="flex items-center justify-center gap-2 px-4 pt-2">
+            {previewTarget.canEdit && (
+              <button
+                type="button"
+                onClick={() =>
+                  handleEditImageAgain({
+                    id: previewTarget.id,
+                    dataUrl: previewTarget.dataUrl,
+                    name: previewTarget.title || "jarvis-image",
+                  })
+                }
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 text-xs font-medium text-white"
+              >
+                <Pencil className="h-3.5 w-3.5 text-sky-300" />
+                <span>Edit Again</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                handleSaveToDevice(
+                  previewTarget.dataUrl,
+                  previewTarget.mimeType,
+                  previewTarget.id
+                )
+              }
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 text-xs font-medium text-white"
+            >
+              <Download className="h-3.5 w-3.5 text-sky-300" />
+              <span>Save to Device</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void handleSaveToGallery(
+                  previewTarget.dataUrl,
+                  previewTarget.mimeType,
+                  previewTarget.id,
+                  previewTarget.title
+                )
+              }
+              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-sky-500 px-4 text-xs font-semibold text-slate-950"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>Gallery</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

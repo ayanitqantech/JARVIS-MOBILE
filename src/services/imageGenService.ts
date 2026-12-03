@@ -1,480 +1,1104 @@
-import { GoogleGenAI } from "@google/genai";
-import {
-  IMAGE_GEN_SLOT_LABELS,
-  IMAGE_GEN_SLOT_ORDER,
-} from "../constants/jarvisDefaults";
 import type {
   ChatAttachment,
+  CloudflareAuthMode,
   GeneratedMediaItem,
-  ImageGenSlotConfig,
+  ImageAspectRatio,
   ImageGenSlotId,
+  ImageProviderId,
+  ImageQualityTier,
+  ImageSlotValidationStatus,
 } from "../types/jarvis";
+import { apiFetch, parseApiErrorResponse } from "./apiClient";
 import {
-  getImageSlotsMeta,
-  saveImageSlotMeta,
-} from "./localAccountStore";
+  extractDataUrlParts,
+  validateBase64ImageIntegrity,
+} from "./fileProcessor";
+import { getImageFileSettings, saveImageFileSettings } from "./localAccountStore";
+import {
+  getLatestThreadGeneratedMedia,
+  getThreadImageInteractionState,
+  saveGeneratedMediaRecord,
+  saveThreadImageInteractionState,
+} from "./mediaStore";
 import { extractCleanErrorMessage } from "./providers/systemPromptBuilder";
 import {
-  getQuotaSlotState,
   recordSlotFailure,
   recordSlotSuccess,
   resetSlotAttention,
 } from "./quotaManager";
 import {
   getScopedApiKey,
-  getStorageMode,
   maskApiKey,
   removeScopedApiKey,
   sanitizeSecretString,
   setScopedApiKey,
 } from "./secureKeyStorage";
-import { addTempMediaItem } from "./storageBudgetService";
 
-const DEFAULT_FALLBACK_IMAGE_MODEL = "gemini-3.1-flash-lite-image";
+export const DEFAULT_LIGHTWEIGHT_IMAGE_MODEL = "gemini-3.1-flash-lite-image";
+export const DEFAULT_CAPABLE_IMAGE_MODEL = "gemini-nano-banana-2.1";
 
-function selectImageModelFromList(rawModels: Array<{ name?: string; supportedActions?: string[] }>): string {
-  const candidates = rawModels
-    .map((m) => ({
-      id: (m.name || "").replace(/^models\//, "").trim(),
-      lower: (m.name || "").replace(/^models\//, "").trim().toLowerCase(),
-      actions: Array.isArray(m.supportedActions) ? m.supportedActions : [],
-    }))
-    .filter((m) => {
-      if (!m.id) return false;
-      const supportsGen =
-        m.actions.length === 0 || m.actions.includes("generateContent");
-      const isImageCapable =
-        m.lower.includes("3.1-flash-lite-image") ||
-        m.lower.includes("nano-banana") ||
-        m.lower.includes("-image");
-      const excluded =
-        m.lower.includes("embed") ||
-        m.lower.includes("tts") ||
-        m.lower.includes("veo") ||
-        m.lower.includes("lyria");
-      return supportsGen && isImageCapable && !excluded;
-    });
+const KNOWN_LIGHTWEIGHT_IMAGE_MODELS = new Set([
+  "gemini-3.1-flash-lite-image",
+  "gemini-3.1-flash-image",
+  "gemini-2.5-flash-image",
+  "gemini-2.0-flash-preview-image-generation",
+]);
 
-  if (candidates.length === 0) {
-    return DEFAULT_FALLBACK_IMAGE_MODEL;
-  }
+const KNOWN_CAPABLE_IMAGE_MODELS = new Set([
+  "gemini-nano-banana-2.1",
+  "gemini-3-pro-image",
+]);
 
-  candidates.sort((a, b) => {
-    const score = (id: string) => {
-      if (id.includes("3.1-flash-lite-image")) return 100;
-      if (id.includes("flash-image")) return 85;
-      if (id.includes("nano-banana")) return 80;
-      if (id.includes("pro-image")) return 70;
-      return 40;
+const EXCLUDED_IMAGE_MODEL_TOKENS = [
+  "embed",
+  "tts",
+  "veo",
+  "lyria",
+  "transcribe",
+  "live",
+  "audio",
+  "robotics",
+  "computer-use",
+  "deep-research",
+  "decision",
+  "genie",
+  "imagen",
+];
+
+export type ImageErrorCategory =
+  | "auth_error"
+  | "billing_required"
+  | "permission_denied"
+  | "model_unavailable"
+  | "unsupported_request"
+  | "quota_exhausted"
+  | "network"
+  | "timeout"
+  | "temporarily_unavailable"
+  | "safety_rejection"
+  | "empty_response"
+  | "corrupt_image"
+  | "interaction_expired"
+  | "other";
+
+export interface ClassifiedImageError {
+  category: ImageErrorCategory;
+  message: string;
+  retryableSlotFailover: boolean;
+  retryableModelFallback: boolean;
+  statusCode?: number;
+}
+
+export function classifyImageApiError(
+  rawError: unknown,
+  label = "Google Gemini Image"
+): ClassifiedImageError {
+  if (rawError instanceof DOMException && rawError.name === "AbortError") {
+    return {
+      category: "timeout",
+      message: `${label}: Request cancelled or timed out.`,
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: 408,
     };
-    return score(b.lower) - score(a.lower);
-  });
-
-  return candidates[0].id;
-}
-
-export async function listImageGenSlots(uid: string): Promise<{
-  slots: ImageGenSlotConfig[];
-  sharedProjectWarning: string | null;
-}> {
-  const storageMode = getStorageMode();
-  const metaMap = getImageSlotsMeta(uid);
-
-  const slots: ImageGenSlotConfig[] = await Promise.all(
-    IMAGE_GEN_SLOT_ORDER.map(async (slotId) => {
-      const apiKey = (await getScopedApiKey(uid, slotId)).trim();
-      const hasApiKey = Boolean(apiKey);
-      const slotMeta = metaMap[slotId] || { enabled: true, projectHint: "" };
-      const quota = getQuotaSlotState(uid, slotId, {
-        hasApiKey,
-        enabled: slotMeta.enabled,
-      });
-
-      let connectionStatus: ImageGenSlotConfig["connectionStatus"];
-      let lastStatusMessage: string;
-
-      if (!slotMeta.enabled) {
-        connectionStatus = "disabled";
-        lastStatusMessage = "Slot disabled by user.";
-      } else if (!hasApiKey) {
-        connectionStatus = "missing_key";
-        lastStatusMessage = "No Gemini Image API key saved for this slot.";
-      } else if (quota.availability === "auth_required") {
-        connectionStatus = "error";
-        lastStatusMessage =
-          quota.lastErrorMessage || "API key authentication requires attention.";
-      } else if (quota.availability === "cooldown" && quota.cooldownUntilMs) {
-        const secs = Math.max(
-          1,
-          Math.ceil((quota.cooldownUntilMs - Date.now()) / 1000)
-        );
-        connectionStatus = "error";
-        lastStatusMessage = `Rate limit cooldown active (~${secs}s remaining).`;
-      } else if (quota.lastSuccessAtMs) {
-        connectionStatus = "connected";
-        lastStatusMessage =
-          storageMode === "android_keystore"
-            ? "Ready (Encrypted in Android Keystore)."
-            : "Ready (Session memory).";
-      } else {
-        connectionStatus = "configured";
-        lastStatusMessage = "API key configured locally.";
-      }
-
-      return {
-        slotId,
-        label: IMAGE_GEN_SLOT_LABELS[slotId],
-        enabled: slotMeta.enabled,
-        projectHint: slotMeta.projectHint || "",
-        hasApiKey,
-        maskedKey: maskApiKey(apiKey),
-        storageMode,
-        connectionStatus,
-        lastStatusMessage,
-        lastSuccessAtMs: quota.lastSuccessAtMs,
-        lastError: quota.lastErrorMessage,
-        quotaStatus: quota.availability,
-        cooldownUntilMs: quota.cooldownUntilMs,
-      };
-    })
-  );
-
-  // Detect shared GCP project hint warnings across enabled/configured slots
-  const configuredWithHints = slots.filter(
-    (s) => s.enabled && s.hasApiKey && s.projectHint.trim().length > 0
-  );
-  const seenHints = new Map<string, string[]>();
-  for (const s of configuredWithHints) {
-    const norm = s.projectHint.trim().toLowerCase();
-    seenHints.set(norm, [...(seenHints.get(norm) || []), s.label]);
-  }
-  const duplicateEntry = Array.from(seenHints.entries()).find(
-    ([, labels]) => labels.length > 1
-  );
-
-  let sharedProjectWarning: string | null = null;
-  if (duplicateEntry) {
-    sharedProjectWarning = `Warning: ${duplicateEntry[1].join(
-      " and "
-    )} share project label "${duplicateEntry[0]}". Multiple API keys from the same Google Cloud project share the exact same quota pool and will rate-limit together.`;
-  } else if (slots.filter((s) => s.hasApiKey && s.enabled).length >= 2) {
-    sharedProjectWarning =
-      "Tip: Assign API keys from separate Google Cloud projects across slots. Keys created inside the same Google Cloud project share a single quota pool.";
   }
 
-  return { slots, sharedProjectWarning };
-}
+  const rawMsg =
+    rawError instanceof Error ? rawError.message : String(rawError || "");
+  const lower = rawMsg.toLowerCase();
+  const clean = extractCleanErrorMessage(
+    rawError,
+    "Image operation failed.",
+    label
+  );
 
-export async function configureImageGenSlot(params: {
-  uid: string;
-  slotId: ImageGenSlotId;
-  apiKey?: string;
-  enabled?: boolean;
-  projectHint?: string;
-}): Promise<{ ok: boolean; message: string }> {
-  const { uid, slotId } = params;
-
-  if (typeof params.enabled === "boolean" || typeof params.projectHint === "string") {
-    saveImageSlotMeta(uid, slotId, {
-      ...(typeof params.enabled === "boolean" ? { enabled: params.enabled } : {}),
-      ...(typeof params.projectHint === "string"
-        ? { projectHint: params.projectHint.trim().slice(0, 64) }
-        : {}),
-    });
+  if (
+    lower.includes("safety") ||
+    lower.includes("prohibited") ||
+    lower.includes("blocked") ||
+    lower.includes("policy") ||
+    lower.includes("harm_category") ||
+    lower.includes("recitation") ||
+    lower.includes("nsfw") ||
+    lower.includes("content filter")
+  ) {
+    return {
+      category: "safety_rejection",
+      message:
+        "Image request was rejected by Gemini safety policies. Rephrase the prompt or use a different reference image.",
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: clean.statusCode,
+    };
   }
 
-  const incomingKey = typeof params.apiKey === "string" ? params.apiKey.trim() : "";
-  if (incomingKey) {
-    const ai = new GoogleGenAI({ apiKey: incomingKey });
-    try {
-      const pager = await ai.models.list({ config: { pageSize: 50, queryBase: true } });
-      const items: Array<{ name?: string; supportedActions?: string[] }> = [];
-      for await (const m of pager) {
-        items.push({ name: m.name, supportedActions: m.supportedActions });
-      }
-      selectImageModelFromList(items);
-      await setScopedApiKey(uid, slotId, incomingKey);
-      resetSlotAttention(uid, slotId);
-      recordSlotSuccess(uid, slotId);
-      return {
-        ok: true,
-        message: `${IMAGE_GEN_SLOT_LABELS[slotId]} validated and saved locally.`,
-      };
-    } catch (err) {
-      const clean = extractCleanErrorMessage(
-        err,
-        "Gemini Image API key validation failed.",
-        IMAGE_GEN_SLOT_LABELS[slotId]
-      );
-      throw new Error(sanitizeSecretString(clean.message));
-    }
+  if (
+    lower.includes("previous_interaction") ||
+    (lower.includes("interaction") &&
+      (lower.includes("not found") ||
+        lower.includes("expired") ||
+        lower.includes("does not exist")))
+  ) {
+    return {
+      category: "interaction_expired",
+      message: "Previous multi-turn image session expired.",
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: clean.statusCode,
+    };
+  }
+
+  if (
+    lower.includes("billing") ||
+    lower.includes("paid tier") ||
+    lower.includes("free tier") ||
+    lower.includes("billing account")
+  ) {
+    return {
+      category: "billing_required",
+      message: `${label}: Billing or paid-tier access is required on the server project for Gemini image generation.`,
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: clean.statusCode || 403,
+    };
+  }
+
+  if (clean.isAuthError) {
+    return {
+      category: "auth_error",
+      message: sanitizeSecretString(clean.message),
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: 401,
+    };
+  }
+
+  if (clean.isPermissionError) {
+    return {
+      category: "permission_denied",
+      message: sanitizeSecretString(clean.message),
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: 403,
+    };
+  }
+
+  if (clean.isRateLimitError) {
+    return {
+      category: "quota_exhausted",
+      message: `${label}: Rate limit or quota exhausted (HTTP 429).`,
+      retryableSlotFailover: true,
+      retryableModelFallback: false,
+      statusCode: 429,
+    };
+  }
+
+  if (
+    clean.statusCode === 408 ||
+    lower.includes("timeout") ||
+    lower.includes("timed out")
+  ) {
+    return {
+      category: "timeout",
+      message: `${label}: Request timed out waiting for image generation.`,
+      retryableSlotFailover: true,
+      retryableModelFallback: false,
+      statusCode: 408,
+    };
+  }
+
+  if (clean.isNetworkError) {
+    return {
+      category: "network",
+      message: `${label}: Network error connecting to image generation endpoint.`,
+      retryableSlotFailover: true,
+      retryableModelFallback: false,
+      statusCode: 0,
+    };
+  }
+
+  if (
+    clean.isModelUnavailable ||
+    lower.includes("not supported for interactions") ||
+    lower.includes("response_modalities") ||
+    lower.includes("modality")
+  ) {
+    return {
+      category: "model_unavailable",
+      message: sanitizeSecretString(clean.message),
+      retryableSlotFailover: false,
+      retryableModelFallback: true,
+      statusCode: clean.statusCode || 404,
+    };
+  }
+
+  if (
+    clean.statusCode === 400 ||
+    lower.includes("invalid argument") ||
+    lower.includes("unsupported")
+  ) {
+    return {
+      category: "unsupported_request",
+      message: sanitizeSecretString(
+        clean.message ||
+          "The image request parameters are unsupported by this model."
+      ),
+      retryableSlotFailover: false,
+      retryableModelFallback: false,
+      statusCode: 400,
+    };
+  }
+
+  if (
+    clean.statusCode === 500 ||
+    clean.statusCode === 502 ||
+    clean.statusCode === 503
+  ) {
+    return {
+      category: "temporarily_unavailable",
+      message: `${label}: Image service temporarily unavailable (HTTP ${clean.statusCode}).`,
+      retryableSlotFailover: true,
+      retryableModelFallback: false,
+      statusCode: clean.statusCode,
+    };
   }
 
   return {
-    ok: true,
-    message: `${IMAGE_GEN_SLOT_LABELS[slotId]} settings updated.`,
+    category: "other",
+    message: sanitizeSecretString(clean.message),
+    retryableSlotFailover: false,
+    retryableModelFallback: false,
+    statusCode: clean.statusCode,
   };
 }
 
-export async function testImageGenSlot(
-  uid: string,
-  slotId: ImageGenSlotId
-): Promise<{ ok: boolean; latencyMs: number; message: string }> {
-  const apiKey = (await getScopedApiKey(uid, slotId)).trim();
-  if (!apiKey) {
-    return {
-      ok: false,
-      latencyMs: 0,
-      message: `${IMAGE_GEN_SLOT_LABELS[slotId]} does not have an API key configured.`,
-    };
+export function isVerifiedImageGenerationModel(raw: {
+  name?: string;
+  supportedActions?: string[];
+}): { valid: boolean; id: string; tier: "lightweight" | "capable" } {
+  const id = (raw.name || "").replace(/^models\//, "").trim();
+  if (!id) return { valid: false, id: "", tier: "lightweight" };
+  const lower = id.toLowerCase();
+
+  if (EXCLUDED_IMAGE_MODEL_TOKENS.some((t) => lower.includes(t))) {
+    return { valid: false, id, tier: "lightweight" };
   }
 
-  const start = Date.now();
-  const ai = new GoogleGenAI({ apiKey });
-  try {
-    const pager = await ai.models.list({ config: { pageSize: 50, queryBase: true } });
-    const items: Array<{ name?: string; supportedActions?: string[] }> = [];
-    for await (const m of pager) {
-      items.push({ name: m.name, supportedActions: m.supportedActions });
+  const actions = Array.isArray(raw.supportedActions)
+    ? raw.supportedActions.map((a) => a.toLowerCase())
+    : [];
+  const supportsAction =
+    actions.length === 0 ||
+    actions.includes("generatecontent") ||
+    actions.includes("createinteraction") ||
+    actions.includes("interact");
+  if (!supportsAction) {
+    return { valid: false, id, tier: "lightweight" };
+  }
+
+  if (KNOWN_LIGHTWEIGHT_IMAGE_MODELS.has(lower)) {
+    return { valid: true, id, tier: "lightweight" };
+  }
+  if (KNOWN_CAPABLE_IMAGE_MODELS.has(lower)) {
+    return { valid: true, id, tier: "capable" };
+  }
+
+  const isGeminiImageFamily =
+    lower.startsWith("gemini-") &&
+    (lower.includes("flash-lite-image") ||
+      lower.includes("flash-image") ||
+      lower.includes("pro-image") ||
+      lower.includes("nano-banana") ||
+      lower.includes("image-generation"));
+
+  if (!isGeminiImageFamily) {
+    return { valid: false, id, tier: "lightweight" };
+  }
+
+  const tier =
+    lower.includes("pro") || lower.includes("nano-banana")
+      ? "capable"
+      : "lightweight";
+  return { valid: true, id, tier };
+}
+
+export function discoverImageModelsFromList(
+  rawModels: Array<{ name?: string; supportedActions?: string[] }>
+): Array<{ id: string; tier: "lightweight" | "capable" }> {
+  const seen = new Set<string>();
+  const verified: Array<{ id: string; tier: "lightweight" | "capable" }> = [];
+  for (const m of rawModels) {
+    const check = isVerifiedImageGenerationModel(m);
+    if (check.valid && !seen.has(check.id)) {
+      seen.add(check.id);
+      verified.push({ id: check.id, tier: check.tier });
     }
-    const chosenModel = selectImageModelFromList(items);
-    resetSlotAttention(uid, slotId);
-    recordSlotSuccess(uid, slotId);
+  }
+  return verified;
+}
+
+export function selectImageModelOrder(params: {
+  discoveredModels: Array<{ id: string; tier: "lightweight" | "capable" }>;
+  mode: "generate" | "edit" | "variation";
+  referenceCount: number;
+  rejectedModels?: ReadonlySet<string>;
+}): string[] {
+  const { discoveredModels, mode, referenceCount, rejectedModels } = params;
+  const preferCapable = mode === "edit" && referenceCount >= 2;
+
+  const scoreModel = (id: string, tier: "lightweight" | "capable"): number => {
+    const lower = id.toLowerCase();
+    if (preferCapable) {
+      if (lower.includes("nano-banana-2.1")) return 120;
+      if (lower.includes("pro-image")) return 110;
+      if (tier === "capable") return 100;
+      if (lower.includes("3.1-flash-image")) return 85;
+      if (lower.includes("3.1-flash-lite-image")) return 80;
+      return 60;
+    }
+    if (lower.includes("3.1-flash-lite-image")) return 120;
+    if (lower.includes("3.1-flash-image")) return 105;
+    if (lower.includes("flash-image")) return 95;
+    if (lower.includes("nano-banana-2.1")) return 80;
+    if (lower.includes("pro-image")) return 75;
+    return tier === "lightweight" ? 70 : 60;
+  };
+
+  const candidates = discoveredModels
+    .filter((m) => !(rejectedModels && rejectedModels.has(m.id)))
+    .map((m) => ({
+      id: m.id,
+      score: scoreModel(m.id, m.tier),
+    }))
+    .sort((a, b) => b.score - a.score)
+    .map((m) => m.id);
+
+  const defaults = preferCapable
+    ? [DEFAULT_CAPABLE_IMAGE_MODEL, DEFAULT_LIGHTWEIGHT_IMAGE_MODEL]
+    : [DEFAULT_LIGHTWEIGHT_IMAGE_MODEL, DEFAULT_CAPABLE_IMAGE_MODEL];
+
+  for (const def of defaults) {
+    if (!candidates.includes(def) && !(rejectedModels && rejectedModels.has(def))) {
+      candidates.push(def);
+    }
+  }
+
+  return candidates;
+}
+
+export interface ServerImageStatusView {
+  configured: boolean;
+  validationStatus: ImageSlotValidationStatus;
+  discoveredImageModels: string[];
+  generationTestedAtMs: number | null;
+  lastStatusMessage: string;
+}
+
+export interface UnifiedImageProviderStatus {
+  googleGemini: ServerImageStatusView;
+  cloudflare: {
+    serverConfigured: boolean;
+    customEndpointConfigured: boolean;
+    freeTierNote: string;
+    hasByokToken: boolean;
+    maskedByokToken: string;
+  };
+}
+
+export async function getServerImageGenStatus(): Promise<ServerImageStatusView> {
+  try {
+    const res = await apiFetch("/api/gemini/image/status", { method: "GET" });
+    if (!res.ok) {
+      const err = await parseApiErrorResponse(
+        res,
+        "Unable to read server Gemini Image status."
+      );
+      return {
+        configured: false,
+        validationStatus:
+          err.statusCode === 503 ? "missing_key" : "temporarily_unavailable",
+        discoveredImageModels: [],
+        generationTestedAtMs: null,
+        lastStatusMessage: err.message,
+      };
+    }
+
+    const data = (await res.json()) as {
+      configured?: boolean;
+      discoveredImageModels?: string[];
+      generationTestedAtMs?: number | null;
+    };
+    const configured = Boolean(data.configured);
+    const models = Array.isArray(data.discoveredImageModels)
+      ? data.discoveredImageModels
+      : [];
+    const testedAt =
+      typeof data.generationTestedAtMs === "number"
+        ? data.generationTestedAtMs
+        : null;
+
+    let validationStatus: ImageSlotValidationStatus = "key_authenticated";
+    let lastStatusMessage =
+      "Handled on server via Gemini Interactions API. Tap Verify Models to check available image models.";
+
+    if (!configured) {
+      validationStatus = "missing_key";
+      lastStatusMessage =
+        "Server GEMINI_API_KEY is not configured yet in Settings > Secrets.";
+    } else if (testedAt) {
+      validationStatus = "generation_tested";
+      lastStatusMessage = `Server generation verified (${models[0] || DEFAULT_LIGHTWEIGHT_IMAGE_MODEL}).`;
+    } else if (models.length > 0) {
+      validationStatus = "image_model_available";
+      lastStatusMessage = `Server image model available: ${models[0]}.`;
+    }
+
     return {
-      ok: true,
-      latencyMs: Date.now() - start,
-      message: `${IMAGE_GEN_SLOT_LABELS[slotId]} authenticated (ready with ${chosenModel}).`,
+      configured,
+      validationStatus,
+      discoveredImageModels: models,
+      generationTestedAtMs: testedAt,
+      lastStatusMessage,
     };
   } catch (err) {
-    const clean = extractCleanErrorMessage(
-      err,
-      "Connection check failed.",
-      IMAGE_GEN_SLOT_LABELS[slotId]
-    );
-    recordSlotFailure(uid, slotId, {
-      errorType:
-        clean.isAuthError || clean.isPermissionError
-          ? "auth"
-          : clean.isRateLimitError
-            ? "quota"
-            : clean.isNetworkError
-              ? "network"
-              : "other",
-      message: clean.message,
-    });
     return {
-      ok: false,
-      latencyMs: Date.now() - start,
-      message: sanitizeSecretString(clean.message),
+      configured: false,
+      validationStatus: "temporarily_unavailable",
+      discoveredImageModels: [],
+      generationTestedAtMs: null,
+      lastStatusMessage:
+        err instanceof Error
+          ? sanitizeSecretString(err.message)
+          : "Unable to check server image status.",
     };
   }
 }
 
-export async function removeImageGenSlotKey(
-  uid: string,
-  slotId: ImageGenSlotId
-): Promise<void> {
-  await removeScopedApiKey(uid, slotId);
-  resetSlotAttention(uid, slotId);
+export async function fetchUnifiedImageStatus(
+  uid: string
+): Promise<UnifiedImageProviderStatus> {
+  const [gemini, byokToken] = await Promise.all([
+    getServerImageGenStatus(),
+    getScopedApiKey(uid, "cloudflare_api_token"),
+  ]);
+
+  let serverConfigured = false;
+  let customEndpointConfigured = false;
+  let freeTierNote = "Cloudflare Workers AI · 10,000 free Neurons/day";
+
+  try {
+    const res = await apiFetch("/api/image/status", { method: "GET" });
+    if (res.ok) {
+      const payload = (await res.json()) as {
+        providers?: {
+          cloudflare?: {
+            serverConfigured?: boolean;
+            customEndpointConfigured?: boolean;
+            freeTierNote?: string;
+          };
+        };
+      };
+      const cf = payload.providers?.cloudflare;
+      if (cf) {
+        serverConfigured = Boolean(cf.serverConfigured);
+        customEndpointConfigured = Boolean(cf.customEndpointConfigured);
+        if (cf.freeTierNote) freeTierNote = cf.freeTierNote;
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
+  return {
+    googleGemini: gemini,
+    cloudflare: {
+      serverConfigured,
+      customEndpointConfigured,
+      freeTierNote,
+      hasByokToken: Boolean(byokToken.trim()),
+      maskedByokToken: maskApiKey(byokToken),
+    },
+  };
+}
+
+export async function saveCloudflareConfig(params: {
+  uid: string;
+  authMode?: CloudflareAuthMode;
+  accountId?: string;
+  apiToken?: string;
+  workerUrl?: string;
+}): Promise<{ maskedToken: string; hasToken: boolean }> {
+  const { uid, authMode, accountId, apiToken, workerUrl } = params;
+  saveImageFileSettings(uid, {
+    ...(authMode !== undefined ? { cloudflareAuthMode: authMode } : {}),
+    ...(accountId !== undefined ? { cloudflareAccountId: accountId.trim() } : {}),
+    ...(workerUrl !== undefined ? { cloudflareWorkerUrl: workerUrl.trim() } : {}),
+  });
+  if (typeof apiToken === "string" && apiToken.trim()) {
+    await setScopedApiKey(uid, "cloudflare_api_token", apiToken.trim());
+  }
+  const current = await getScopedApiKey(uid, "cloudflare_api_token");
+  return {
+    hasToken: Boolean(current.trim()),
+    maskedToken: maskApiKey(current),
+  };
+}
+
+export async function clearCloudflareToken(uid: string): Promise<void> {
+  await removeScopedApiKey(uid, "cloudflare_api_token");
+  resetSlotAttention(uid, "cloudflare_image");
+}
+
+export async function testCloudflareConnection(params: {
+  uid: string;
+  authMode?: CloudflareAuthMode;
+  accountId?: string;
+  apiToken?: string;
+  workerUrl?: string;
+}): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}> {
+  const start = Date.now();
+  const settings = getImageFileSettings(params.uid);
+  const authMode = params.authMode || settings.cloudflareAuthMode;
+  const storedToken =
+    authMode === "byok_keystore"
+      ? params.apiToken?.trim() ||
+        (await getScopedApiKey(params.uid, "cloudflare_api_token"))
+      : undefined;
+
+  try {
+    const res = await apiFetch("/api/image/test", {
+      method: "POST",
+      body: JSON.stringify({
+        providerId: "cloudflare",
+        authMode,
+        accountId: params.accountId ?? settings.cloudflareAccountId,
+        apiToken: storedToken,
+        workerUrl: params.workerUrl ?? settings.cloudflareWorkerUrl,
+      }),
+    });
+
+    if (!res.ok) {
+      const err = await parseApiErrorResponse(
+        res,
+        "Cloudflare Workers AI connection test failed."
+      );
+      recordSlotFailure(params.uid, "cloudflare_image", {
+        errorType: err.errorType === "quota" ? "quota" : err.errorType === "auth" ? "auth" : "other",
+        message: err.message,
+      });
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        message: err.message,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok: boolean;
+      latencyMs: number;
+      message: string;
+    };
+    if (data.ok) {
+      resetSlotAttention(params.uid, "cloudflare_image");
+      recordSlotSuccess(params.uid, "cloudflare_image");
+    } else {
+      recordSlotFailure(params.uid, "cloudflare_image", {
+        errorType: data.message.toLowerCase().includes("429")
+          ? "quota"
+          : data.message.toLowerCase().includes("auth") ||
+              data.message.toLowerCase().includes("token")
+            ? "auth"
+            : "other",
+        message: data.message,
+      });
+    }
+    return data;
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      message:
+        err instanceof Error
+          ? sanitizeSecretString(err.message)
+          : "Cloudflare Workers AI connection test failed.",
+    };
+  }
+}
+
+export async function verifyServerImageGenModels(uid: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  validationStatus: ImageSlotValidationStatus;
+  discoveredModels: string[];
+  message: string;
+}> {
+  const start = Date.now();
+  try {
+    const res = await apiFetch("/api/gemini/image/test", { method: "POST" });
+    if (!res.ok) {
+      const err = await parseApiErrorResponse(
+        res,
+        "Server Gemini Image verification failed."
+      );
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        validationStatus:
+          err.statusCode === 503
+            ? "missing_key"
+            : err.errorType === "auth"
+              ? "auth_error"
+              : err.errorType === "quota"
+                ? "quota_exhausted"
+                : "temporarily_unavailable",
+        discoveredModels: [],
+        message: err.message,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok: boolean;
+      latencyMs: number;
+      validationStatus: ImageSlotValidationStatus;
+      discoveredModels: string[];
+      message: string;
+    };
+
+    if (data.ok) {
+      resetSlotAttention(uid, "gemini_image_primary");
+      recordSlotSuccess(uid, "gemini_image_primary");
+    } else {
+      recordSlotFailure(uid, "gemini_image_primary", {
+        errorType:
+          data.validationStatus === "quota_exhausted"
+            ? "quota"
+            : data.validationStatus === "auth_error" ||
+                data.validationStatus === "billing_required"
+              ? "auth"
+              : "other",
+        message: data.message,
+      });
+    }
+
+    return data;
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      validationStatus: "temporarily_unavailable",
+      discoveredModels: [],
+      message:
+        err instanceof Error
+          ? sanitizeSecretString(err.message)
+          : "Server Gemini Image verification failed.",
+    };
+  }
+}
+
+export async function runPaidServerImageGenTest(uid: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  modelId?: string;
+  message: string;
+}> {
+  const start = Date.now();
+  try {
+    const res = await apiFetch("/api/gemini/image/test-paid", {
+      method: "POST",
+    });
+    if (!res.ok) {
+      const err = await parseApiErrorResponse(
+        res,
+        "Live server image generation test failed."
+      );
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        message: err.message,
+      };
+    }
+
+    const data = (await res.json()) as {
+      ok: boolean;
+      latencyMs: number;
+      modelId?: string;
+      message: string;
+    };
+
+    if (data.ok) {
+      resetSlotAttention(uid, "gemini_image_primary");
+      recordSlotSuccess(uid, "gemini_image_primary");
+    } else {
+      recordSlotFailure(uid, "gemini_image_primary", {
+        errorType: data.message.includes("429") ? "quota" : "other",
+        message: data.message,
+      });
+    }
+
+    return data;
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      message:
+        err instanceof Error
+          ? sanitizeSecretString(err.message)
+          : "Live server image generation test failed.",
+    };
+  }
 }
 
 export interface ImageGenerationResult {
   media: GeneratedMediaItem;
   caption: string;
-  slotId: ImageGenSlotId;
+  providerId: ImageProviderId;
+  slotId: ImageGenSlotId | "cloudflare_image";
   modelId: string;
+  interactionId?: string;
+  mode: "generate" | "edit" | "variation";
   fallbackUsed: boolean;
-  attemptedSlots: ImageGenSlotId[];
+  attemptedSlots: Array<ImageGenSlotId | "cloudflare_image">;
 }
 
 export async function generateImageWithSlots(params: {
   uid: string;
+  threadId?: string;
+  messageId?: string;
   prompt: string;
   attachments?: ChatAttachment[];
-  aspectRatio?: "1:1" | "3:4" | "4:3" | "9:16" | "16:9";
+  mode?: "generate" | "edit" | "variation";
+  aspectRatio?: ImageAspectRatio;
+  providerId?: ImageProviderId;
+  modelId?: string;
+  quality?: ImageQualityTier;
   signal?: AbortSignal;
 }): Promise<ImageGenerationResult> {
-  const { uid, prompt, attachments, aspectRatio = "1:1", signal } = params;
-  const metaMap = getImageSlotsMeta(uid);
+  const {
+    uid,
+    threadId,
+    messageId,
+    prompt,
+    attachments = [],
+    signal,
+  } = params;
 
-  const attemptedSlots: ImageGenSlotId[] = [];
-  const skipReasons: string[] = [];
-  let sawQuotaFailure = false;
+  const savedPrefs = getImageFileSettings(uid);
+  const targetProvider: ImageProviderId =
+    params.providerId || savedPrefs.imageGenProvider || "google_gemini";
+  const targetQuality: ImageQualityTier =
+    params.quality || savedPrefs.imageGenQuality || "balanced";
+  const aspectRatio: ImageAspectRatio =
+    params.aspectRatio || savedPrefs.defaultAspectRatio || "1:1";
+  const requestedModelId =
+    params.modelId ||
+    (params.providerId && params.providerId !== savedPrefs.imageGenProvider
+      ? undefined
+      : savedPrefs.imageGenModelId);
 
-  for (let i = 0; i < IMAGE_GEN_SLOT_ORDER.length; i += 1) {
-    const slotId = IMAGE_GEN_SLOT_ORDER[i];
-    const label = IMAGE_GEN_SLOT_LABELS[slotId];
-    const slotMeta = metaMap[slotId] || { enabled: true, projectHint: "" };
-
-    if (!slotMeta.enabled) {
-      skipReasons.push(`${label}: disabled`);
-      continue;
-    }
-
-    const apiKey = (await getScopedApiKey(uid, slotId)).trim();
-    if (!apiKey) {
-      skipReasons.push(`${label}: missing API key`);
-      continue;
-    }
-
-    const quota = getQuotaSlotState(uid, slotId, {
-      hasApiKey: true,
-      enabled: true,
-    });
-    if (quota.availability === "auth_required") {
-      skipReasons.push(`${label}: auth attention required`);
-      continue;
-    }
-    if (quota.availability === "cooldown") {
-      skipReasons.push(`${label}: quota cooldown`);
-      sawQuotaFailure = true;
-      continue;
-    }
-
-    attemptedSlots.push(slotId);
-    const ai = new GoogleGenAI({ apiKey });
-
-    let modelId = DEFAULT_FALLBACK_IMAGE_MODEL;
-    try {
-      const pager = await ai.models.list({
-        config: { pageSize: 50, queryBase: true, abortSignal: signal },
-      });
-      const discovered: Array<{ name?: string; supportedActions?: string[] }> = [];
-      for await (const m of pager) {
-        discovered.push({ name: m.name, supportedActions: m.supportedActions });
-      }
-      modelId = selectImageModelFromList(discovered);
-    } catch (listErr) {
-      if (signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-      const cleanList = extractCleanErrorMessage(listErr, "List failed", label);
-      if (cleanList.isAuthError || cleanList.isPermissionError) {
-        recordSlotFailure(uid, slotId, {
-          errorType: "auth",
-          message: cleanList.message,
-        });
-        throw new Error(`${label}: ${cleanList.message}`);
-      }
-      // Continue with fallback model id if listing failed transiently
-    }
-
-    const parts: Array<Record<string, unknown>> = [];
-    if (Array.isArray(attachments)) {
-      for (const att of attachments) {
-        if (att.kind === "image" && att.base64Data) {
-          parts.push({
-            inlineData: {
-              mimeType: att.mimeType,
-              data: att.base64Data,
-            },
-          });
-        }
-      }
-    }
-    parts.push({ text: prompt.slice(0, 2000) });
-
-    try {
-      const response = await ai.models.generateContent({
-        model: modelId,
-        contents: { parts },
-        config: {
-          imageConfig: { aspectRatio },
-          abortSignal: signal,
-        },
-      });
-
-      let imageBase64 = "";
-      let imageMime = "image/png";
-      let captionText = "";
-
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data && !imageBase64) {
-          imageBase64 = part.inlineData.data;
-          imageMime = part.inlineData.mimeType || "image/png";
-        } else if (part.text) {
-          captionText += `${part.text}\n`;
-        }
-      }
-
-      if (!imageBase64) {
-        throw new Error(
-          `${label} completed without returning image bytes.${
-            captionText.trim() ? ` ${captionText.trim()}` : ""
-          }`
-        );
-      }
-
-      recordSlotSuccess(uid, slotId);
-
-      const dataUrl = `data:${imageMime};base64,${imageBase64}`;
-      const media: GeneratedMediaItem = {
-        id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "image",
-        mimeType: imageMime,
-        dataUrl,
-        promptSummary: prompt.trim().slice(0, 140),
-        createdAtMs: Date.now(),
-        slotId,
-      };
-      addTempMediaItem(uid, media);
-
-      return {
-        media,
-        caption:
-          captionText.trim() ||
-          `Generated with ${label} (${modelId}). Stored temporarily on device until saved.`,
-        slotId,
-        modelId,
-        fallbackUsed: attemptedSlots.length > 1 || sawQuotaFailure,
-        attemptedSlots,
-      };
-    } catch (genErr) {
-      if (signal?.aborted) {
-        throw new DOMException("Aborted", "AbortError");
-      }
-      const clean = extractCleanErrorMessage(
-        genErr,
-        "Image generation failed.",
-        label
-      );
-
-      // Failover across slots strictly on retryable 429 / quota / rate-limit errors
-      if (clean.isRateLimitError) {
-        sawQuotaFailure = true;
-        recordSlotFailure(uid, slotId, {
-          errorType: "quota",
-          message: clean.message,
-        });
-        skipReasons.push(`${label}: 429 quota exceeded`);
-        continue;
-      }
-
-      if (clean.isAuthError || clean.isPermissionError) {
-        recordSlotFailure(uid, slotId, {
-          errorType: "auth",
-          message: clean.message,
-        });
-        throw new Error(`${label}: ${clean.message}`);
-      }
-
-      recordSlotFailure(uid, slotId, {
-        errorType: clean.isNetworkError ? "network" : "other",
-        message: clean.message,
-      });
-      throw new Error(sanitizeSecretString(clean.message));
-    }
-  }
-
-  if (attemptedSlots.length === 0 && !sawQuotaFailure) {
-    throw new Error(
-      "No Gemini Image Generation API key is configured. Add at least Slot 1 (Primary Gemini Image API) in Settings > Image & File APIs."
-    );
-  }
-
-  throw new Error(
-    `All configured Gemini Image API slots are unavailable or quota-limited (${skipReasons.join(
-      "; "
-    )}). Add another key from a separate Google Cloud project or wait for cooldown.`
+  const imageAttachments = attachments.filter(
+    (a) => a.kind === "image" && (a.base64Data || a.previewDataUrl)
   );
+
+  let mode: "generate" | "edit" | "variation" =
+    params.mode || (imageAttachments.length > 0 ? "edit" : "generate");
+
+  let threadPreviousInteractionId: string | undefined;
+  let threadPriorMedia: GeneratedMediaItem | null = null;
+
+  if (threadId && imageAttachments.length === 0 && mode !== "generate") {
+    const threadState = await getThreadImageInteractionState(uid, threadId);
+    threadPriorMedia = await getLatestThreadGeneratedMedia(uid, threadId);
+    if (
+      targetProvider === "google_gemini" &&
+      threadState?.lastInteractionId
+    ) {
+      threadPreviousInteractionId = threadState.lastInteractionId;
+    } else if (
+      targetProvider === "google_gemini" &&
+      threadPriorMedia?.interactionId
+    ) {
+      threadPreviousInteractionId = threadPriorMedia.interactionId;
+    }
+    if (threadPriorMedia || threadPreviousInteractionId) {
+      mode = "edit";
+    }
+  } else if (
+    threadId &&
+    imageAttachments.length === 0 &&
+    mode === "edit"
+  ) {
+    threadPriorMedia = await getLatestThreadGeneratedMedia(uid, threadId);
+  }
+
+  const serializedAttachments = imageAttachments
+    .map((att) => {
+      const base64Data =
+        att.base64Data ||
+        (att.previewDataUrl
+          ? extractDataUrlParts(att.previewDataUrl).base64Data
+          : "");
+      return {
+        mimeType: att.mimeType || "image/png",
+        base64Data,
+      };
+    })
+    .filter((att) => Boolean(att.base64Data));
+
+  let fallbackImage: { mimeType: string; base64Data: string } | undefined;
+  if (
+    mode === "edit" &&
+    serializedAttachments.length === 0 &&
+    threadPriorMedia?.dataUrl
+  ) {
+    const parsedPrior = extractDataUrlParts(threadPriorMedia.dataUrl);
+    if (parsedPrior.base64Data) {
+      fallbackImage = {
+        mimeType:
+          parsedPrior.mimeType || threadPriorMedia.mimeType || "image/png",
+        base64Data: parsedPrior.base64Data,
+      };
+    }
+  }
+
+  const executeSingleProvider = async (
+    providerToUse: ImageProviderId,
+    modelOverride?: string
+  ): Promise<{
+    payload: {
+      dataUrl?: string;
+      mimeType?: string;
+      caption?: string;
+      modelId?: string;
+      interactionId?: string;
+      mode?: "generate" | "edit" | "variation";
+      aspectRatio?: ImageAspectRatio;
+    };
+    slotId: ImageGenSlotId | "cloudflare_image";
+  }> => {
+    const slotId: ImageGenSlotId | "cloudflare_image" =
+      providerToUse === "cloudflare" ? "cloudflare_image" : "gemini_image_primary";
+
+    const endpoint =
+      providerToUse === "cloudflare"
+        ? "/api/image/generate"
+        : "/api/gemini/image/generate";
+
+    const bodyPayload: Record<string, unknown> = {
+      prompt: prompt.slice(0, 2000).trim(),
+      attachments: serializedAttachments,
+      mode,
+      aspectRatio,
+      quality: targetQuality,
+      ...(modelOverride ? { modelId: modelOverride } : {}),
+    };
+
+    if (providerToUse === "cloudflare") {
+      bodyPayload.providerId = "cloudflare";
+      bodyPayload.cloudflareAuthMode = savedPrefs.cloudflareAuthMode;
+      if (savedPrefs.cloudflareAccountId) {
+        bodyPayload.cloudflareAccountId = savedPrefs.cloudflareAccountId;
+      }
+      if (savedPrefs.cloudflareWorkerUrl) {
+        bodyPayload.cloudflareWorkerUrl = savedPrefs.cloudflareWorkerUrl;
+      }
+      if (savedPrefs.cloudflareAuthMode === "byok_keystore") {
+        const cfToken = await getScopedApiKey(uid, "cloudflare_api_token");
+        if (!cfToken.trim()) {
+          throw new Error(
+            "Cloudflare API token is missing from device Keystore. Add it in Settings > Image & File APIs."
+          );
+        }
+        bodyPayload.cloudflareApiToken = cfToken.trim();
+      }
+      if (fallbackImage) {
+        bodyPayload.fallbackImage = fallbackImage;
+      }
+    } else {
+      if (threadPreviousInteractionId) {
+        bodyPayload.previousInteractionId = threadPreviousInteractionId;
+      }
+      if (fallbackImage) {
+        bodyPayload.fallbackImage = fallbackImage;
+      }
+    }
+
+    const res = await apiFetch(endpoint, {
+      method: "POST",
+      signal,
+      body: JSON.stringify(bodyPayload),
+    });
+
+    if (!res.ok) {
+      const parsedErr = await parseApiErrorResponse(
+        res,
+        providerToUse === "cloudflare"
+          ? "Cloudflare Workers AI image generation failed."
+          : "Server Gemini Image generation failed."
+      );
+      recordSlotFailure(uid, slotId, {
+        errorType:
+          parsedErr.errorType === "quota"
+            ? "quota"
+            : parsedErr.errorType === "auth"
+              ? "auth"
+              : "other",
+        message: parsedErr.message,
+      });
+      const errObj = new Error(sanitizeSecretString(parsedErr.message)) as Error & {
+        errorType?: string;
+        statusCode?: number;
+      };
+      errObj.errorType = parsedErr.errorType;
+      errObj.statusCode = parsedErr.statusCode;
+      throw errObj;
+    }
+
+    const payload = (await res.json()) as {
+      dataUrl?: string;
+      mimeType?: string;
+      caption?: string;
+      modelId?: string;
+      interactionId?: string;
+      mode?: "generate" | "edit" | "variation";
+      aspectRatio?: ImageAspectRatio;
+    };
+
+    return { payload, slotId };
+  };
+
+  const attemptedSlots: Array<ImageGenSlotId | "cloudflare_image"> = [];
+  let activeProviderUsed: ImageProviderId = targetProvider;
+  let fallbackUsed = false;
+
+  try {
+    let execRes: Awaited<ReturnType<typeof executeSingleProvider>>;
+    try {
+      attemptedSlots.push(
+        targetProvider === "cloudflare"
+          ? "cloudflare_image"
+          : "gemini_image_primary"
+      );
+      execRes = await executeSingleProvider(targetProvider, requestedModelId);
+    } catch (primaryErr) {
+      if (primaryErr instanceof DOMException && primaryErr.name === "AbortError") {
+        throw primaryErr;
+      }
+      const typedErr = primaryErr as Error & {
+        errorType?: string;
+        statusCode?: number;
+      };
+      const isQuotaOrAuth =
+        typedErr.errorType === "quota" ||
+        typedErr.errorType === "auth" ||
+        typedErr.statusCode === 429 ||
+        typedErr.statusCode === 401 ||
+        typedErr.statusCode === 403;
+
+      // Never silently switch from Cloudflare free tier to paid Google Gemini on quota/429 or auth errors
+      if (
+        targetProvider === "cloudflare" &&
+        savedPrefs.allowExplicitImageFallback &&
+        !isQuotaOrAuth
+      ) {
+        attemptedSlots.push("gemini_image_primary");
+        activeProviderUsed = "google_gemini";
+        fallbackUsed = true;
+        execRes = await executeSingleProvider("google_gemini");
+      } else {
+        throw primaryErr;
+      }
+    }
+
+    const { payload, slotId } = execRes;
+    if (!payload.dataUrl) {
+      throw new Error("Server returned an empty image payload.");
+    }
+
+    const parts = extractDataUrlParts(payload.dataUrl);
+    const integrity = validateBase64ImageIntegrity(
+      parts.base64Data,
+      parts.mimeType || payload.mimeType
+    );
+    if (!integrity.valid) {
+      throw new Error(
+        `Server returned corrupt or unsupported image data: ${integrity.reason}`
+      );
+    }
+
+    recordSlotSuccess(uid, slotId);
+
+    const validatedDataUrl = `data:${integrity.mimeType};base64,${integrity.base64Data}`;
+    const resolvedModelId =
+      payload.modelId ||
+      requestedModelId ||
+      (activeProviderUsed === "cloudflare"
+        ? "@cf/black-forest-labs/flux-1-schnell"
+        : DEFAULT_LIGHTWEIGHT_IMAGE_MODEL);
+    const resolvedMode = payload.mode || mode;
+    const mediaId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const media: GeneratedMediaItem = {
+      id: mediaId,
+      kind: "image",
+      mimeType: integrity.mimeType,
+      dataUrl: validatedDataUrl,
+      promptSummary: prompt.trim().slice(0, 140),
+      createdAtMs: Date.now(),
+      slotId,
+      modelId: resolvedModelId,
+      interactionId: payload.interactionId,
+      threadId,
+      messageId,
+      mode: resolvedMode,
+      aspectRatio: payload.aspectRatio || aspectRatio,
+    };
+
+    await saveGeneratedMediaRecord(uid, media);
+    if (threadId && payload.interactionId) {
+      await saveThreadImageInteractionState(uid, threadId, {
+        lastInteractionId: payload.interactionId,
+        lastMediaId: mediaId,
+        lastModelId: resolvedModelId,
+      });
+    }
+
+    const actionVerb =
+      resolvedMode === "edit"
+        ? "Edited"
+        : resolvedMode === "variation"
+          ? "Created variation"
+          : "Generated";
+    const providerLabel =
+      activeProviderUsed === "cloudflare"
+        ? "Cloudflare Workers AI"
+        : "Google Gemini Image";
+
+    return {
+      media,
+      caption:
+        payload.caption ||
+        `${actionVerb} with ${providerLabel} (${resolvedModelId}).`,
+      providerId: activeProviderUsed,
+      slotId,
+      modelId: resolvedModelId,
+      interactionId: payload.interactionId,
+      mode: resolvedMode,
+      fallbackUsed,
+      attemptedSlots,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    const msg =
+      err instanceof Error
+        ? sanitizeSecretString(err.message)
+        : "Image generation failed.";
+    throw new Error(msg);
+  }
 }
+

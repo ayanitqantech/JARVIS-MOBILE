@@ -12,13 +12,14 @@ import {
   APP_NAME,
   APP_SUBTITLE,
   COMPANY_ATTRIBUTION,
+  DEFAULT_IMAGE_FILE_SETTINGS,
   DEFAULT_SETTINGS,
   DEFAULT_VOICE_API_SETTINGS,
   VOICE_PROFILES,
 } from "./constants/jarvisDefaults";
 import { useMobileNavigation } from "./hooks/useMobileNavigation";
 import {
-  ensureFreshAuthorizedToken,
+  checkAuthorizedSessionState,
   logoutUser,
   subscribeToAuthState,
   updateUserDisplayName,
@@ -38,8 +39,10 @@ import {
   testProvider,
 } from "./services/chatRepository";
 import {
+  getImageFileSettings,
   getSignOutRetentionPolicy,
   getVoiceApiSettings,
+  hydrateAccountStoreFromNative,
   wipeUidAccountData,
 } from "./services/localAccountStore";
 import { clearNeuralTraces } from "./services/neural/neuralController";
@@ -49,7 +52,15 @@ import {
   setLocalActiveProvider,
   wipeUidKeystoreSecrets,
 } from "./services/secureKeyStorage";
-import { clearTempMediaItems } from "./services/storageBudgetService";
+import {
+  clearTempMediaItems,
+  addTempMediaItem,
+} from "./services/storageBudgetService";
+import {
+  deleteThreadMedia,
+  hydrateThreadMessagesMedia,
+  saveChatAttachmentsForMessage,
+} from "./services/mediaStore";
 import {
   addMessageToThread,
   clearAllUserThreads,
@@ -75,6 +86,10 @@ import type {
   ChatAttachment,
   ChatMessage,
   ConversationThread,
+  ImageAspectRatio,
+  ImageFileSettings,
+  ImageProviderId,
+  ImageQualityTier,
   ProviderId,
   PublicProviderView,
   VoiceApiSettings,
@@ -114,12 +129,16 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceCaption, setVoiceCaption] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceApiSettings, setVoiceApiSettings] = useState<VoiceApiSettings>(
     DEFAULT_VOICE_API_SETTINGS
+  );
+  const [imageFileSettings, setImageFileSettings] = useState<ImageFileSettings>(
+    DEFAULT_IMAGE_FILE_SETTINGS
   );
 
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -131,6 +150,20 @@ export default function App() {
   const settingsCloseModalRef = useRef<(() => boolean) | null>(null);
   const authUserRef = useRef<AuthenticatedUser | null>(null);
   authUserRef.current = authUser;
+  const turnOptionsByUserMsgIdRef = useRef<
+    Map<
+      string,
+      {
+        voiceOnly?: boolean;
+        attachments?: ChatAttachment[];
+        explicitImageGen?: boolean;
+        aspectRatio?: ImageAspectRatio;
+        imageProviderId?: ImageProviderId;
+        imageModelId?: string;
+        imageQuality?: ImageQualityTier;
+      }
+    >
+  >(new Map());
 
   const cleanupVoiceSession = useCallback(() => {
     stopDictationRef.current?.();
@@ -203,8 +236,9 @@ export default function App() {
   );
   const activeUid = isAuthorizedSession ? authUser!.uid : null;
   const [tokenReadyUid, setTokenReadyUid] = useState<string | null>(null);
+  const [authSessionNotice, setAuthSessionNotice] = useState<string | null>(null);
 
-  // Verify the Firebase ID token carries fresh authorized claims before touching Firestore or /api/*
+  // Hydrate native persistent filesDir state & verify Firebase session (preserving offline cached sessions, signing out only on explicit revocation/expiration)
   useEffect(() => {
     if (!activeUid) {
       setTokenReadyUid(null);
@@ -214,15 +248,34 @@ export default function App() {
     let cancelled = false;
     setTokenReadyUid(null);
 
-    ensureFreshAuthorizedToken(activeUid)
-      .then((ready) => {
-        if (!cancelled) {
-          setTokenReadyUid(ready ? activeUid : null);
+    Promise.all([
+      hydrateAccountStoreFromNative(activeUid).catch(() => 0),
+      checkAuthorizedSessionState(activeUid),
+    ])
+      .then(([, sessionCheck]) => {
+        if (cancelled) return;
+        if (sessionCheck.status === "reauth_required") {
+          setTokenReadyUid(null);
+          setAuthSessionNotice(
+            sessionCheck.reason ||
+              "Your login session expired or was revoked. Please sign in again."
+          );
+          void logoutUser();
+          return;
         }
+        if (sessionCheck.status === "unverified") {
+          setTokenReadyUid(null);
+          return;
+        }
+        setAuthSessionNotice(null);
+        setVoiceApiSettings(getVoiceApiSettings(activeUid));
+        setImageFileSettings(getImageFileSettings(activeUid));
+        setTokenReadyUid(activeUid);
       })
       .catch(() => {
         if (!cancelled) {
-          setTokenReadyUid(null);
+          // Allow offline/local vault access rather than locking out a signed-in device
+          setTokenReadyUid(activeUid);
         }
       });
 
@@ -280,13 +333,15 @@ export default function App() {
     }
   }, [syncedUid]);
 
-  // Sync per-UID local voice & Google Drive session state immediately when activeUid changes
+  // Sync per-UID local voice, image & Google Drive session state immediately when activeUid changes
   useEffect(() => {
     bindGoogleDriveSessionToUid(activeUid);
     if (activeUid) {
       setVoiceApiSettings(getVoiceApiSettings(activeUid));
+      setImageFileSettings(getImageFileSettings(activeUid));
     } else {
       setVoiceApiSettings(DEFAULT_VOICE_API_SETTINGS);
+      setImageFileSettings(DEFAULT_IMAGE_FILE_SETTINGS);
     }
   }, [activeUid]);
 
@@ -375,22 +430,32 @@ export default function App() {
     [threads, activeThreadId]
   );
 
-  // Subscribe to messages for the active persisted thread
+  // Subscribe to messages for the active persisted thread and rehydrate local mediaStore payloads
   useEffect(() => {
     if (!syncedUid || !activeThreadId || !isActiveThreadPersisted) {
       setPersistedMessages([]);
       return;
     }
 
+    let cancelled = false;
     const unsubMessages = subscribeToThreadMessages(
       syncedUid,
       activeThreadId,
       (msgs) => {
-        setPersistedMessages(msgs);
+        void hydrateThreadMessagesMedia(syncedUid, activeThreadId, msgs).then(
+          (hydrated) => {
+            if (!cancelled) {
+              setPersistedMessages(hydrated);
+            }
+          }
+        );
       }
     );
 
-    return () => unsubMessages();
+    return () => {
+      cancelled = true;
+      unsubMessages();
+    };
   }, [syncedUid, activeThreadId, isActiveThreadPersisted]);
 
   // Combine persisted Firestore messages with ephemeral bubbles (optimistic + errors + unsaved mode)
@@ -474,6 +539,10 @@ export default function App() {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
         explicitImageGen?: boolean;
+        aspectRatio?: ImageAspectRatio;
+        imageProviderId?: ImageProviderId;
+        imageModelId?: string;
+        imageQuality?: ImageQualityTier;
       }
     ) => {
       if (!activeUid) return;
@@ -483,6 +552,9 @@ export default function App() {
       abortControllerRef.current = controller;
 
       setIsGenerating(true);
+      setIsGeneratingImage(Boolean(options?.explicitImageGen));
+      const streamMsgId = `msg_${Date.now()}_stream`;
+      let hasStreamedBubble = false;
 
       try {
         const resolvedProvider = resolveActiveProvider(
@@ -495,23 +567,58 @@ export default function App() {
 
         const result = await requestChatCompletion({
           uid: activeUid,
+          threadId,
           messages: conversationHistory,
           settings: effectiveSettings,
           pendingAttachments: options?.attachments,
           explicitImageGen: options?.explicitImageGen,
+          aspectRatio: options?.aspectRatio,
+          imageProviderId: options?.imageProviderId,
+          imageModelId: options?.imageModelId,
+          imageQuality: options?.imageQuality,
           voiceMode: Boolean(options?.voiceOnly),
           signal: controller.signal,
+          onStreamText: (accumulatedText) => {
+            if (controller.signal.aborted || !accumulatedText) return;
+            hasStreamedBubble = true;
+            const streamMsg: ChatMessage = {
+              id: streamMsgId,
+              role: "assistant",
+              content: accumulatedText,
+              timestamp: nowTimeLabel(),
+            };
+            setEphemeralByThread((prev) => {
+              const list = prev[threadId] || [];
+              const existingIdx = list.findIndex((m) => m.id === streamMsgId);
+              if (existingIdx !== -1) {
+                const updated = [...list];
+                updated[existingIdx] = streamMsg;
+                return { ...prev, [threadId]: updated };
+              }
+              return { ...prev, [threadId]: [...list, streamMsg] };
+            });
+          },
         });
 
         const assistantId = `msg_${Date.now()}_a`;
         const tsLabel = nowTimeLabel();
         const providerDisplayName =
-          result.providerId === "google_gemini_image"
-            ? "Google Gemini Image"
-            : result.providerId === "local_gate"
-              ? "JARVIS Neural Gate"
-              : PROVIDER_CATALOG[result.providerId as ProviderId]?.name ||
-                result.providerId;
+          result.providerId === "cloudflare"
+            ? "Cloudflare Workers AI"
+            : result.providerId === "google_gemini_image"
+              ? "Google Gemini Image"
+              : result.providerId === "local_gate"
+                ? "JARVIS Neural Gate"
+                : PROVIDER_CATALOG[result.providerId as ProviderId]?.name ||
+                  result.providerId;
+
+        if (result.generatedMedia) {
+          await addTempMediaItem(activeUid, {
+            ...result.generatedMedia,
+            threadId,
+            messageId: assistantId,
+          });
+        }
 
         const assistantMessage: ChatMessage = {
           id: assistantId,
@@ -525,6 +632,10 @@ export default function App() {
                 dataUrl: result.generatedMedia.dataUrl,
                 promptSummary: result.generatedMedia.promptSummary,
                 slotUsed: result.slotUsed || result.generatedMedia.slotId,
+                modelId: result.generatedMedia.modelId,
+                interactionId: result.generatedMedia.interactionId,
+                mode: result.generatedMedia.mode,
+                aspectRatio: result.generatedMedia.aspectRatio,
               }
             : undefined,
           neuralMeta: result.capability
@@ -539,9 +650,19 @@ export default function App() {
             : undefined,
         };
 
-        appendEphemeral(threadId, assistantMessage);
+        setEphemeralByThread((prev) => {
+          const filteredList = (prev[threadId] || []).filter(
+            (m) => m.id !== streamMsgId
+          );
+          return {
+            ...prev,
+            [threadId]: [...filteredList, assistantMessage],
+          };
+        });
+        hasStreamedBubble = false;
 
-        if (settings.saveChatHistory && !result.generatedMedia) {
+        // Save lightweight text/caption metadata to Firestore (never storing large base64 payloads in Firestore)
+        if (settings.saveChatHistory) {
           await addMessageToThread({
             uid: activeUid,
             threadId,
@@ -559,6 +680,9 @@ export default function App() {
           handleSpeak(result.reply, assistantId);
         }
       } catch (err: unknown) {
+        if (hasStreamedBubble) {
+          removeEphemeral(threadId, streamMsgId);
+        }
         if (err instanceof DOMException && err.name === "AbortError") {
           return;
         }
@@ -578,13 +702,17 @@ export default function App() {
           setVoiceError(message);
         }
       } finally {
+        if (hasStreamedBubble) {
+          removeEphemeral(threadId, streamMsgId);
+        }
         setIsGenerating(false);
+        setIsGeneratingImage(false);
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
         }
       }
     },
-    [activeUid, settings, appendEphemeral, handleSpeak]
+    [activeUid, settings, appendEphemeral, removeEphemeral, handleSpeak]
   );
 
   const handleSendMessage = useCallback(
@@ -594,6 +722,10 @@ export default function App() {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
         explicitImageGen?: boolean;
+        aspectRatio?: ImageAspectRatio;
+        imageProviderId?: ImageProviderId;
+        imageModelId?: string;
+        imageQuality?: ImageQualityTier;
       }
     ) => {
       const text = rawText.trim();
@@ -612,6 +744,19 @@ export default function App() {
 
       const userMsgId = `msg_${Date.now()}_u`;
       const tsLabel = nowTimeLabel();
+      if (options) {
+        turnOptionsByUserMsgIdRef.current.set(userMsgId, options);
+      }
+
+      if (options?.attachments && options.attachments.length > 0) {
+        await saveChatAttachmentsForMessage({
+          uid: activeUid,
+          threadId,
+          messageId: userMsgId,
+          attachments: options.attachments,
+        });
+      }
+
       const userMessage: ChatMessage = {
         id: userMsgId,
         role: "user",
@@ -624,6 +769,8 @@ export default function App() {
           mimeType: a.mimeType,
           sizeBytes: a.sizeBytes,
           previewDataUrl: a.previewDataUrl,
+          base64Data: a.base64Data,
+          storageId: a.storageId || a.id,
         })),
       };
 
@@ -670,7 +817,38 @@ export default function App() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsGenerating(false);
+    setIsGeneratingImage(false);
   }, []);
+
+  const resolveTurnOptionsForHistory = useCallback(
+    (truncated: ChatMessage[]) => {
+      const lastUser = [...truncated].reverse().find((m) => m.role === "user");
+      if (!lastUser) return undefined;
+      const recorded = turnOptionsByUserMsgIdRef.current.get(lastUser.id);
+      if (recorded) return recorded;
+      const rebuiltAttachments: ChatAttachment[] | undefined =
+        lastUser.attachments
+          ?.filter((a) => a.kind === "image" && (a.base64Data || a.previewDataUrl))
+          .map((a) => ({
+            id: a.id,
+            kind: a.kind,
+            name: a.name,
+            mimeType: a.mimeType,
+            sizeBytes: a.sizeBytes,
+            base64Data:
+              a.base64Data ||
+              (a.previewDataUrl && a.previewDataUrl.includes(",")
+                ? a.previewDataUrl.split(",")[1]
+                : undefined),
+            previewDataUrl: a.previewDataUrl,
+            storageId: a.storageId || a.id,
+          }));
+      return rebuiltAttachments && rebuiltAttachments.length > 0
+        ? { attachments: rebuiltAttachments }
+        : undefined;
+    },
+    []
+  );
 
   const handleRegenerateMessage = useCallback(
     async (assistantMsgId: string) => {
@@ -688,7 +866,8 @@ export default function App() {
         await deleteMessageDoc(activeUid, activeThreadId, assistantMsgId);
       }
 
-      await requestAssistantReply(activeThreadId, truncated);
+      const opts = resolveTurnOptionsForHistory(truncated);
+      await requestAssistantReply(activeThreadId, truncated, opts);
     },
     [
       isGenerating,
@@ -698,6 +877,7 @@ export default function App() {
       removeEphemeral,
       settings.saveChatHistory,
       persistedMessages,
+      resolveTurnOptionsForHistory,
       requestAssistantReply,
     ]
   );
@@ -710,13 +890,15 @@ export default function App() {
 
       const truncated = activeMessages.slice(0, idx);
       removeEphemeral(activeThreadId, failedMsgId);
-      await requestAssistantReply(activeThreadId, truncated);
+      const opts = resolveTurnOptionsForHistory(truncated);
+      await requestAssistantReply(activeThreadId, truncated, opts);
     },
     [
       isGenerating,
       activeMessages,
       activeThreadId,
       removeEphemeral,
+      resolveTurnOptionsForHistory,
       requestAssistantReply,
     ]
   );
@@ -785,6 +967,7 @@ export default function App() {
         delete next[id];
         return next;
       });
+      await deleteThreadMedia(activeUid, id);
       await deleteUserThread(activeUid, id);
       if (activeThreadId === id) {
         const remaining = threads.filter((t) => t.id !== id);
@@ -796,6 +979,7 @@ export default function App() {
 
   const handleClearAllHistory = useCallback(async () => {
     if (!activeUid) return;
+    await clearTempMediaItems(activeUid);
     await clearAllUserThreads(activeUid);
     setEphemeralByThread({});
     setActiveThreadId(createDraftId());
@@ -917,9 +1101,9 @@ export default function App() {
     clearGoogleDriveToken();
 
     if (uidToSignOut) {
-      clearTempMediaItems(uidToSignOut);
       clearNeuralTraces(uidToSignOut);
       if (getSignOutRetentionPolicy(uidToSignOut) === "wipe_local_on_signout") {
+        await clearTempMediaItems(uidToSignOut);
         wipeUidAccountData(uidToSignOut);
         await wipeUidKeystoreSecrets(uidToSignOut);
       }
@@ -967,8 +1151,13 @@ export default function App() {
           <AuthFlowScreens
             screen={authScreen}
             pendingUser={null}
-            onNavigate={setAuthScreen}
+            sessionNotice={authSessionNotice}
+            onNavigate={(next) => {
+              setAuthSessionNotice(null);
+              setAuthScreen(next);
+            }}
             onAuthenticated={(user) => {
+              setAuthSessionNotice(null);
               setAuthUser(user);
               if (user.isAnonymous || user.emailVerified) {
                 resetToHome();
@@ -1013,8 +1202,10 @@ export default function App() {
               <ChatWorkspace
                 messages={activeMessages}
                 settings={settings}
+                imageSettings={imageFileSettings}
                 activeProviderInfo={activeProviderInfo}
                 isGenerating={isGenerating}
+                isGeneratingImage={isGeneratingImage}
                 isSpeaking={isSpeaking}
                 voiceError={voiceError}
                 onOpenMenu={() => setDrawerOpen(true)}
@@ -1086,9 +1277,11 @@ export default function App() {
                 }}
                 onStopSpeaking={handleStopSpeaking}
                 onVoiceSettingsChanged={(next) => setVoiceApiSettings(next)}
+                onImageFileSettingsChanged={(next) => setImageFileSettings(next)}
                 onRestoreComplete={() => {
                   if (activeUid) {
                     setVoiceApiSettings(getVoiceApiSettings(activeUid));
+                    setImageFileSettings(getImageFileSettings(activeUid));
                     void refreshProviders();
                   }
                 }}
@@ -1112,6 +1305,9 @@ export default function App() {
               <AboutScreen
                 useRingEmblem={settings.useRingEmblem}
                 onBack={() => goBack()}
+                onOpenUpdates={() =>
+                  navigateTo("settings", { settingsSection: "updates" })
+                }
               />
             )}
 

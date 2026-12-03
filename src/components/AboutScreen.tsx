@@ -1,17 +1,33 @@
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   APP_NAME,
   APP_SUBTITLE,
   COMPANY_ATTRIBUTION,
 } from "../constants/jarvisDefaults";
+import {
+  getInstalledAppInfo,
+  type InstalledAppInfo,
+} from "../services/appUpdateService";
 import { JarvisOrb } from "./JarvisOrb";
 
 interface AboutScreenProps {
   useRingEmblem: boolean;
   onBack: () => void;
+  onOpenUpdates?: () => void;
 }
 
-export function AboutScreen({ useRingEmblem, onBack }: AboutScreenProps) {
+export function AboutScreen({
+  useRingEmblem,
+  onBack,
+  onOpenUpdates,
+}: AboutScreenProps) {
+  const [installed, setInstalled] = useState<InstalledAppInfo | null>(null);
+
+  useEffect(() => {
+    void getInstalledAppInfo().then(setInstalled);
+  }, []);
+
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-[#030914]">
       <header className="flex shrink-0 items-center justify-between border-b border-white/8 bg-[#030914] px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))]">
@@ -45,11 +61,27 @@ export function AboutScreen({ useRingEmblem, onBack }: AboutScreenProps) {
           <p className="mt-5 max-w-xs text-sm leading-relaxed text-slate-300">
             A focused, conversational AI assistant built for mobile voice and text interaction with private account-isolated history.
           </p>
+
+          {onOpenUpdates && (
+            <button
+              type="button"
+              onClick={onOpenUpdates}
+              className="mt-6 inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-sky-400/30 bg-sky-500/15 px-4 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Check for App Updates</span>
+            </button>
+          )}
         </div>
 
         <div className="w-full rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-1.5 text-xs text-slate-400">
           <p className="font-medium text-white">{COMPANY_ATTRIBUTION}</p>
-          <p>{APP_NAME} · {APP_SUBTITLE}</p>
+          <p>
+            {APP_NAME} ·{" "}
+            {installed
+              ? `v${installed.versionName} (Build ${installed.versionCode})`
+              : APP_SUBTITLE}
+          </p>
         </div>
       </div>
     </div>

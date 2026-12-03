@@ -1,48 +1,35 @@
 import type { GeneratedMediaItem, StorageUsageReport } from "../types/jarvis";
 import {
   byteLengthUtf8,
-  getImageFileSettings,
   measureAccountBucketBytes,
 } from "./localAccountStore";
+import {
+  clearAllInMemoryMediaCache,
+  clearUidMediaStore,
+  getMediaStoreUsageSync,
+  listGeneratedMediaSync,
+  saveGeneratedMediaRecord,
+} from "./mediaStore";
 import { listMemories } from "./memoryService";
 import { sanitizeSegment } from "./secureKeyStorage";
 
-// Ephemeral in-memory temporary media cache per UID (never written to Firestore or permanent storage unless explicitly saved by user)
-const tempMediaByUid = new Map<string, GeneratedMediaItem[]>();
-const MAX_TEMP_MEDIA_BYTES = 4 * 1024 * 1024; // 4 MB cap for budget Android memory protection
-
-export function addTempMediaItem(
+export async function addTempMediaItem(
   uid: string,
   item: GeneratedMediaItem
-): GeneratedMediaItem[] {
-  const maxItems = getImageFileSettings(uid).maxTempMediaItems;
-  const current = tempMediaByUid.get(uid) || [];
-  let next = [item, ...current.filter((m) => m.id !== item.id)];
-
-  while (next.length > maxItems) {
-    next.pop();
-  }
-
-  let totalBytes = next.reduce((acc, m) => acc + byteLengthUtf8(m.dataUrl), 0);
-  while (next.length > 1 && totalBytes > MAX_TEMP_MEDIA_BYTES) {
-    next.pop();
-    totalBytes = next.reduce((acc, m) => acc + byteLengthUtf8(m.dataUrl), 0);
-  }
-
-  tempMediaByUid.set(uid, next);
-  return next;
+): Promise<GeneratedMediaItem[]> {
+  return await saveGeneratedMediaRecord(uid, item);
 }
 
 export function listTempMediaItems(uid: string): GeneratedMediaItem[] {
-  return tempMediaByUid.get(uid) || [];
+  return listGeneratedMediaSync(uid);
 }
 
-export function clearTempMediaItems(uid: string): void {
-  tempMediaByUid.delete(uid);
+export async function clearTempMediaItems(uid: string): Promise<void> {
+  await clearUidMediaStore(uid);
 }
 
 export function clearAllTempMedia(): void {
-  tempMediaByUid.clear();
+  clearAllInMemoryMediaCache();
 }
 
 function measureModelCacheBytes(uid: string): number {
@@ -52,7 +39,11 @@ function measureModelCacheBytes(uid: string): number {
     if (typeof window !== "undefined" && window.localStorage) {
       for (let i = 0; i < window.localStorage.length; i += 1) {
         const key = window.localStorage.key(i);
-        if (key && key.startsWith(`jarvis_model_cache_v1:${safeUid}:`)) {
+        if (
+          key &&
+          (key.startsWith(`jarvis_model_cache_v1:${safeUid}:`) ||
+            key.startsWith(`jarvis_model_cache_v1_${safeUid}_`))
+        ) {
           const val = window.localStorage.getItem(key) || "";
           total += byteLengthUtf8(val);
         }
@@ -77,11 +68,8 @@ export function getStorageUsageReport(uid: string): StorageUsageReport {
     measureAccountBucketBytes(uid, "quota_states");
   const modelCacheBytes = measureModelCacheBytes(uid);
   const backupMetadataBytes = measureAccountBucketBytes(uid, "backup_history");
-  const tempItems = listTempMediaItems(uid);
-  const tempMediaBytes = tempItems.reduce(
-    (sum, item) => sum + byteLengthUtf8(item.dataUrl),
-    0
-  );
+  const mediaUsage = getMediaStoreUsageSync(uid);
+  const tempMediaBytes = mediaUsage.mediaBytes + mediaUsage.attachmentBytes;
 
   return {
     uid,
@@ -92,7 +80,7 @@ export function getStorageUsageReport(uid: string): StorageUsageReport {
     modelCacheBytes,
     backupMetadataBytes,
     tempMediaBytes,
-    tempMediaCount: tempItems.length,
+    tempMediaCount: mediaUsage.mediaCount + mediaUsage.attachmentCount,
     totalBytes:
       memoriesBytes +
       instructionsBytes +

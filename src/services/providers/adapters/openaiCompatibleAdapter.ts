@@ -1,0 +1,726 @@
+import type {
+  ApiProtocolId,
+  BuiltInProviderId,
+  ImageAspectRatio,
+  ImageQualityTier,
+  UniversalModelRecord,
+} from "../../../types/jarvis";
+import { extractDocumentedRateLimitHeaders } from "../../quotaManager";
+import {
+  ProviderRequestError,
+  type GenerateResponseOptions,
+  type ProviderChatMessage,
+} from "../types";
+import {
+  buildProviderError,
+  consumeSseStream,
+  smartProviderFetch,
+  uint8ArrayToBase64,
+  withTimeoutSignal,
+} from "../universalHttp";
+
+export function normalizeBaseUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, "");
+}
+
+export function resolveOpenAIEndpointUrl(
+  baseUrl: string,
+  suffix:
+    | "/chat/completions"
+    | "/responses"
+    | "/images/generations"
+    | "/images/edits"
+    | "/models"
+    | "/embeddings"
+    | "/audio/transcriptions"
+    | "/audio/speech"
+): string {
+  const clean = normalizeBaseUrl(baseUrl);
+  if (clean.endsWith(suffix)) return clean;
+  if (clean.endsWith("/chat/completions") && suffix !== "/chat/completions") {
+    return `${clean.slice(0, -"/chat/completions".length)}${suffix}`;
+  }
+  if (clean.endsWith("/responses") && suffix !== "/responses") {
+    return `${clean.slice(0, -"/responses".length)}${suffix}`;
+  }
+  return `${clean}${suffix}`;
+}
+
+export function isOpenAIReasoningModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return (
+    /^o\d+(?:$|-)/.test(lower) ||
+    lower.includes("deepseek-reasoner") ||
+    lower.includes("deepseek-r1") ||
+    lower.includes("qwq") ||
+    lower.includes("magistral") ||
+    lower.includes("gpt-5")
+  );
+}
+
+export function isOpenAIIncompatibleChatToken(lower: string): boolean {
+  return [
+    "embed",
+    "whisper",
+    "tts",
+    "dall-e",
+    "gpt-image",
+    "sora",
+    "moderation",
+    "realtime",
+    "transcribe",
+    "guard",
+    "safeguard",
+    "rerank",
+    "babbage",
+    "davinci",
+    "curie",
+    "ada",
+  ].some((t) => lower.includes(t));
+}
+
+export function buildOpenAIMessageContent(
+  msg: ProviderChatMessage
+): string | Array<Record<string, unknown>> {
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+  if (attachments.length === 0) return msg.content;
+
+  let textContent = msg.content;
+  const imageParts: Array<Record<string, unknown>> = [];
+
+  for (const att of attachments) {
+    if (att.extractedText) {
+      textContent = `${textContent}\n\n[Attached File: ${att.name}]\n${att.extractedText.slice(0, 14000)}`.trim();
+    } else if (att.kind === "image" && att.base64Data) {
+      imageParts.push({
+        type: "image_url",
+        image_url: {
+          url: `data:${att.mimeType};base64,${att.base64Data}`,
+        },
+      });
+    } else if (att.mimeType === "application/pdf") {
+      throw new ProviderRequestError(
+        "Binary PDF inline analysis is not directly supported by this OpenAI-compatible chat endpoint. Use Gemini or Anthropic for binary PDFs, or attach extracted text/code files.",
+        { errorType: "unsupported", statusCode: 400 }
+      );
+    }
+  }
+
+  if (imageParts.length > 0) {
+    return [
+      { type: "text", text: textContent || "Analyze the attached image." },
+      ...imageParts,
+    ];
+  }
+  return textContent;
+}
+
+export async function discoverOpenAICompatibleModels(params: {
+  baseUrl: string;
+  apiKey?: string;
+  providerType: BuiltInProviderId;
+  providerInstanceId?: string;
+  providerName: string;
+  extraHeaders?: Record<string, string>;
+  useProxy?: boolean;
+  signal?: AbortSignal;
+}): Promise<UniversalModelRecord[]> {
+  const url = resolveOpenAIEndpointUrl(params.baseUrl, "/models");
+  const headers: Record<string, string> = {
+    ...(params.extraHeaders || {}),
+  };
+  if (params.apiKey?.trim()) {
+    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
+  }
+
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 18_000);
+  try {
+    const res = await smartProviderFetch({
+      url,
+      method: "GET",
+      headers,
+      useProxy: params.useProxy,
+      signal,
+    });
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      data?: Array<{
+        id?: string;
+        owned_by?: string;
+        context_window?: number;
+        context_length?: number;
+        active?: boolean;
+      }>;
+    };
+
+    if (!res.ok) {
+      throw buildProviderError(
+        res.status,
+        payload,
+        `Failed to discover ${params.providerName} models.`,
+        params.providerName,
+        res.headers
+      );
+    }
+
+    const items = Array.isArray(payload.data) ? payload.data : [];
+    return items
+      .filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0 && m.active !== false)
+      .map((m) => {
+        const id = m.id!.trim();
+        const lower = id.toLowerCase();
+        const isImageGen =
+          lower.includes("dall-e") ||
+          lower.includes("gpt-image") ||
+          lower.includes("flux") ||
+          lower.includes("stable-diffusion") ||
+          lower.includes("sdxl");
+        const isStt = lower.includes("whisper") || lower.includes("transcribe");
+        const isTts = lower.includes("tts") || lower.includes("orpheus") || lower.includes("playai");
+        const isEmbed = lower.includes("embed") || lower.includes("bge-");
+        const isChat = !isImageGen && !isStt && !isTts && !isEmbed && !isOpenAIIncompatibleChatToken(lower);
+        const isVision =
+          isChat &&
+          (lower.includes("vision") ||
+            lower.includes("4o") ||
+            lower.includes("4.1") ||
+            lower.includes("4.5") ||
+            lower.includes("gpt-5") ||
+            lower.includes("pixtral") ||
+            lower.includes("llama-4") ||
+            lower.includes("maverick") ||
+            lower.includes("scout") ||
+            lower.includes("vl"));
+        const isReasoning = isChat && isOpenAIReasoningModel(lower);
+
+        return {
+          id,
+          displayName: id,
+          providerType: params.providerType,
+          providerInstanceId: params.providerInstanceId,
+          contextWindow: m.context_window || m.context_length,
+          capabilities: {
+            chat: isChat,
+            reasoning: isReasoning,
+            image_generation: isImageGen,
+            vision: isVision,
+            stt: isStt,
+            tts: isTts,
+            video: false,
+            embeddings: isEmbed,
+            document_analysis: isChat,
+            streaming: isChat,
+          },
+          pricingTier:
+            params.providerType === "groq" || lower.includes(":free")
+              ? "free"
+              : "paid",
+          inputModalities: isVision ? ["text", "image"] : isStt ? ["audio"] : ["text"],
+          outputModalities: isImageGen ? ["image"] : isEmbed ? ["embeddings"] : ["text"],
+          discovered: true,
+        } satisfies UniversalModelRecord;
+      });
+  } finally {
+    cleanup();
+  }
+}
+
+export async function executeOpenAICompatibleChat(params: {
+  baseUrl: string;
+  apiKey?: string;
+  providerName: string;
+  modelId: string;
+  protocol?: ApiProtocolId;
+  messages: ProviderChatMessage[];
+  systemInstruction: string;
+  extraHeaders?: Record<string, string>;
+  useProxy?: boolean;
+  signal?: AbortSignal;
+  options?: GenerateResponseOptions;
+}): Promise<{
+  reply: string;
+  modelId: string;
+  rateLimitHeaders: Record<string, string> | null;
+}> {
+  const useResponsesApi = params.protocol === "openai_responses";
+  const url = resolveOpenAIEndpointUrl(
+    params.baseUrl,
+    useResponsesApi ? "/responses" : "/chat/completions"
+  );
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(params.extraHeaders || {}),
+  };
+  if (params.apiKey?.trim()) {
+    headers.Authorization = `Bearer ${params.apiKey.trim()}`;
+  }
+
+  const streamRequested = Boolean(params.options?.onStreamText);
+
+  const requestBody: Record<string, unknown> = useResponsesApi
+    ? {
+        model: params.modelId,
+        instructions: params.systemInstruction,
+        input: params.messages.map((m) => ({
+          role: m.role,
+          content:
+            typeof buildOpenAIMessageContent(m) === "string"
+              ? m.content
+              : (buildOpenAIMessageContent(m) as Array<Record<string, unknown>>).map(
+                  (part) =>
+                    part.type === "image_url"
+                      ? {
+                          type: "input_image",
+                          image_url: (part.image_url as { url: string }).url,
+                        }
+                      : { type: "input_text", text: String(part.text || "") }
+                ),
+        })),
+        ...(streamRequested ? { stream: true } : {}),
+      }
+    : {
+        model: params.modelId,
+        messages: [
+          { role: "system", content: params.systemInstruction },
+          ...params.messages.map((m) => ({
+            role: m.role,
+            content: buildOpenAIMessageContent(m),
+          })),
+        ],
+        ...(isOpenAIReasoningModel(params.modelId) ? {} : { temperature: 0.7 }),
+        ...(streamRequested ? { stream: true } : {}),
+      };
+
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 55_000);
+  try {
+    const res = await smartProviderFetch({
+      url,
+      method: "POST",
+      headers,
+      body: requestBody,
+      stream: streamRequested,
+      responseMode: streamRequested ? "stream" : "json",
+      useProxy: params.useProxy,
+      signal,
+    });
+
+    const rateLimitHeaders = extractDocumentedRateLimitHeaders(res.headers);
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(async () => await res.text().catch(() => ""));
+      throw buildProviderError(
+        res.status,
+        errBody,
+        `Failed to generate response from ${params.providerName}.`,
+        params.providerName,
+        res.headers
+      );
+    }
+
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("text/event-stream") && res.body) {
+      let accumulated = "";
+      await consumeSseStream(res.body, signal, (evt) => {
+        if (!evt.data || evt.data === "[DONE]") return;
+        try {
+          const parsed = JSON.parse(evt.data) as Record<string, unknown>;
+          if (useResponsesApi) {
+            if (
+              parsed.type === "response.output_text.delta" &&
+              typeof parsed.delta === "string"
+            ) {
+              accumulated += parsed.delta;
+              params.options?.onStreamText?.(accumulated, parsed.delta);
+            } else if (
+              parsed.type === "response.completed" &&
+              parsed.response &&
+              typeof parsed.response === "object"
+            ) {
+              const respObj = parsed.response as { output_text?: string };
+              if (!accumulated && respObj.output_text) {
+                accumulated = respObj.output_text;
+                params.options?.onStreamText?.(accumulated, accumulated);
+              }
+            }
+            return;
+          }
+
+          const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+          const delta = (choices[0] as { delta?: { content?: string; reasoning?: string } } | undefined)?.delta;
+          const textDelta = typeof delta?.content === "string" ? delta.content : "";
+          if (textDelta) {
+            accumulated += textDelta;
+            params.options?.onStreamText?.(accumulated, textDelta);
+          }
+        } catch {
+          // Ignore malformed keepalive SSE chunk
+        }
+      });
+
+      const finalReply = accumulated.trim();
+      if (!finalReply) {
+        throw new ProviderRequestError(
+          `${params.providerName} stream completed without output.`,
+          { errorType: "other", rateLimitHeaders }
+        );
+      }
+      return { reply: finalReply, modelId: params.modelId, rateLimitHeaders };
+    }
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      output_text?: string;
+      output?: Array<{ content?: Array<{ text?: string }> }>;
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }> | null;
+          reasoning_content?: string;
+        };
+      }>;
+    };
+
+    let reply = "";
+    if (useResponsesApi) {
+      if (typeof payload.output_text === "string") {
+        reply = payload.output_text;
+      } else if (Array.isArray(payload.output)) {
+        reply = payload.output
+          .flatMap((o) => o.content || [])
+          .map((c) => c.text || "")
+          .join("");
+      }
+    } else {
+      const msgContent = payload.choices?.[0]?.message?.content;
+      if (typeof msgContent === "string") {
+        reply = msgContent;
+      } else if (Array.isArray(msgContent)) {
+        reply = msgContent.map((p) => p.text || "").join("");
+      }
+    }
+
+    const cleanReply = reply.trim();
+    if (!cleanReply) {
+      throw new ProviderRequestError(
+        `${params.providerName} returned an empty response. Please retry.`,
+        { errorType: "other", rateLimitHeaders }
+      );
+    }
+    params.options?.onStreamText?.(cleanReply, cleanReply);
+    return { reply: cleanReply, modelId: params.modelId, rateLimitHeaders };
+  } finally {
+    cleanup();
+  }
+}
+
+function mapAspectRatioToOpenAISize(
+  ratio: ImageAspectRatio,
+  quality: ImageQualityTier,
+  modelId: string
+): string {
+  const lower = modelId.toLowerCase();
+  if (lower.includes("gpt-image")) {
+    if (ratio === "3:4" || ratio === "9:16") return "1024x1536";
+    if (ratio === "4:3" || ratio === "16:9") return "1536x1024";
+    return "1024x1024";
+  }
+  if (lower.includes("dall-e-3")) {
+    if (ratio === "3:4" || ratio === "9:16") return "1024x1792";
+    if (ratio === "4:3" || ratio === "16:9") return "1792x1024";
+    return "1024x1024";
+  }
+  if (quality === "fast" && ratio === "1:1") return "512x512";
+  if (ratio === "3:4" || ratio === "9:16") return "768x1024";
+  if (ratio === "4:3" || ratio === "16:9") return "1024x768";
+  return "1024x1024";
+}
+
+export async function executeOpenAICompatibleImageGen(params: {
+  baseUrl: string;
+  apiKey: string;
+  providerName: string;
+  modelId: string;
+  prompt: string;
+  aspectRatio: ImageAspectRatio;
+  quality: ImageQualityTier;
+  referenceImage?: { mimeType: string; base64Data: string };
+  extraHeaders?: Record<string, string>;
+  useProxy?: boolean;
+  signal?: AbortSignal;
+}): Promise<{ dataUrl: string; mimeType: string; modelId: string }> {
+  const isEdit = Boolean(params.referenceImage?.base64Data) && !params.baseUrl.includes("together.xyz");
+  const url = resolveOpenAIEndpointUrl(
+    params.baseUrl,
+    isEdit ? "/images/edits" : "/images/generations"
+  );
+
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${params.apiKey.trim()}`,
+    ...(params.extraHeaders || {}),
+  };
+
+  const size = mapAspectRatioToOpenAISize(
+    params.aspectRatio,
+    params.quality,
+    params.modelId
+  );
+
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 60_000);
+  try {
+    let body: Record<string, unknown> | FormData;
+    if (isEdit && params.referenceImage) {
+      const form = new FormData();
+      form.set("model", params.modelId);
+      form.set("prompt", params.prompt.slice(0, 2000));
+      form.set("size", size);
+      const binStr = atob(params.referenceImage.base64Data);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
+      form.set(
+        "image",
+        new Blob([bytes], { type: params.referenceImage.mimeType || "image/png" }),
+        "reference.png"
+      );
+      body = form;
+    } else {
+      const isGptImage = params.modelId.toLowerCase().includes("gpt-image");
+      const isTogether = params.baseUrl.includes("together.xyz");
+      body = {
+        model: params.modelId,
+        prompt: params.prompt.slice(0, 2000),
+        n: 1,
+        ...(isTogether
+          ? {
+              width: Number(size.split("x")[0]) || 1024,
+              height: Number(size.split("x")[1]) || 1024,
+              steps: params.quality === "fast" ? 4 : 8,
+              response_format: "b64_json",
+            }
+          : isGptImage
+            ? {
+                size,
+                quality:
+                  params.quality === "fast"
+                    ? "low"
+                    : params.quality === "high"
+                      ? "high"
+                      : "medium",
+              }
+            : {
+                size,
+                response_format: "b64_json",
+              }),
+      };
+    }
+
+    const res = await smartProviderFetch({
+      url,
+      method: "POST",
+      headers,
+      body,
+      useProxy: params.useProxy && !(body instanceof FormData),
+      signal,
+    });
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ b64_json?: string; url?: string }>;
+    };
+
+    if (!res.ok) {
+      throw buildProviderError(
+        res.status,
+        payload,
+        `${params.providerName} image generation failed.`,
+        params.providerName,
+        res.headers
+      );
+    }
+
+    const first = payload.data?.[0];
+    if (first?.b64_json) {
+      return {
+        dataUrl: `data:image/png;base64,${first.b64_json}`,
+        mimeType: "image/png",
+        modelId: params.modelId,
+      };
+    }
+    if (first?.url) {
+      const imgResp = await smartProviderFetch({
+        url: first.url,
+        method: "GET",
+        responseMode: "binary_base64",
+        useProxy: true,
+        signal,
+      });
+      if (!imgResp.ok) {
+        throw new Error(`Failed to fetch generated image URL (HTTP ${imgResp.status}).`);
+      }
+      const imgData = (await imgResp.json().catch(() => null)) as {
+        dataUrl?: string;
+        mimeType?: string;
+      } | null;
+      if (imgData?.dataUrl) {
+        return {
+          dataUrl: imgData.dataUrl,
+          mimeType: imgData.mimeType || "image/png",
+          modelId: params.modelId,
+        };
+      }
+    }
+
+    throw new ProviderRequestError(
+      `${params.providerName} did not return image bytes.`,
+      { errorType: "other" }
+    );
+  } finally {
+    cleanup();
+  }
+}
+
+export async function createOpenAICompatibleEmbeddings(params: {
+  baseUrl: string;
+  apiKey: string;
+  providerName: string;
+  modelId: string;
+  input: string | string[];
+  useProxy?: boolean;
+  signal?: AbortSignal;
+}): Promise<{ vectors: number[][]; modelId: string }> {
+  const url = resolveOpenAIEndpointUrl(params.baseUrl, "/embeddings");
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 25_000);
+  try {
+    const res = await smartProviderFetch({
+      url,
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: { model: params.modelId, input: params.input },
+      useProxy: params.useProxy,
+      signal,
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ embedding?: number[] }>;
+    };
+    if (!res.ok) {
+      throw buildProviderError(
+        res.status,
+        payload,
+        `${params.providerName} embeddings request failed.`,
+        params.providerName,
+        res.headers
+      );
+    }
+    const vectors = (payload.data || [])
+      .map((d) => d.embedding)
+      .filter((v): v is number[] => Array.isArray(v));
+    return { vectors, modelId: params.modelId };
+  } finally {
+    cleanup();
+  }
+}
+
+export async function transcribeOpenAICompatibleAudio(params: {
+  baseUrl: string;
+  apiKey: string;
+  providerName: string;
+  modelId: string;
+  audioBlob: Blob;
+  language?: string;
+  signal?: AbortSignal;
+}): Promise<{ text: string; modelId: string }> {
+  const url = resolveOpenAIEndpointUrl(params.baseUrl, "/audio/transcriptions");
+  const form = new FormData();
+  form.set("file", params.audioBlob, "recording.webm");
+  form.set("model", params.modelId);
+  if (params.language) form.set("language", params.language);
+
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 45_000);
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey.trim()}`,
+      },
+      body: form,
+      signal,
+    });
+    const payload = (await res.json().catch(() => ({}))) as { text?: string };
+    if (!res.ok) {
+      throw buildProviderError(
+        res.status,
+        payload,
+        `${params.providerName} audio transcription failed.`,
+        params.providerName,
+        res.headers
+      );
+    }
+    return { text: (payload.text || "").trim(), modelId: params.modelId };
+  } finally {
+    cleanup();
+  }
+}
+
+export async function synthesizeOpenAICompatibleTts(params: {
+  baseUrl: string;
+  apiKey: string;
+  providerName: string;
+  modelId?: string;
+  voice?: string;
+  text: string;
+  speed?: number;
+  signal?: AbortSignal;
+}): Promise<{ audioDataUrl: string; mimeType: string }> {
+  const url = resolveOpenAIEndpointUrl(params.baseUrl, "/audio/speech");
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 35_000);
+  try {
+    const res = await smartProviderFetch({
+      url,
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: {
+        model: params.modelId || "gpt-4o-mini-tts",
+        voice: params.voice || "alloy",
+        input: params.text.slice(0, 1500),
+        speed: Math.min(Math.max(params.speed || 1.0, 0.7), 1.5),
+        response_format: "mp3",
+      },
+      responseMode: "binary_base64",
+      useProxy: false,
+      signal,
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw buildProviderError(
+        res.status,
+        errBody,
+        `${params.providerName} TTS failed.`,
+        params.providerName,
+        res.headers
+      );
+    }
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (ct.includes("application/json")) {
+      const proxyData = (await res.json()) as {
+        dataUrl?: string;
+        mimeType?: string;
+      };
+      if (proxyData.dataUrl) {
+        return {
+          audioDataUrl: proxyData.dataUrl,
+          mimeType: proxyData.mimeType || "audio/mpeg",
+        };
+      }
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return {
+      audioDataUrl: `data:audio/mpeg;base64,${uint8ArrayToBase64(bytes)}`,
+      mimeType: "audio/mpeg",
+    };
+  } finally {
+    cleanup();
+  }
+}

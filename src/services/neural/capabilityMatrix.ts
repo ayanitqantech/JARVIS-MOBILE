@@ -71,7 +71,7 @@ export function describeCapabilityLabel(cap: RequestCapability): string {
     case "vision":
       return "Vision Analysis";
     case "image_generation":
-      return "Image Generation";
+      return "Image Intelligence";
     case "document_analysis":
       return "Document Analysis";
     case "tts":

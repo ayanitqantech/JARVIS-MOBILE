@@ -129,26 +129,90 @@ export function buildPrivacyFilteredPayload(params: {
 
   const boundedMessages = validMessages.slice(-neuralSettings.maxContextTurns);
 
+  // Include bounded historical images (up to 2 most recent image-bearing turns, max 4 images total)
+  // so multi-turn vision follow-ups work seamlessly without bloating outbound payloads.
+  const MAX_HISTORY_IMAGE_TURNS = 2;
+  const MAX_HISTORY_IMAGES = 4;
+  let historicalImageTurnsKept = 0;
+  let totalHistoryImagesKept = 0;
+  const keepImagesForIndices = new Set<number>();
+
+  for (let i = boundedMessages.length - 1; i >= 0; i -= 1) {
+    const m = boundedMessages[i];
+    const isLatestUser = i === boundedMessages.length - 1 && m.role === "user";
+    if (isLatestUser) continue;
+
+    const msgImgCount =
+      (m.attachments?.filter((a) => a.kind === "image" && (a.base64Data || a.previewDataUrl)).length || 0) +
+      (m.generatedImage?.dataUrl ? 1 : 0);
+
+    if (
+      msgImgCount > 0 &&
+      historicalImageTurnsKept < MAX_HISTORY_IMAGE_TURNS &&
+      totalHistoryImagesKept < MAX_HISTORY_IMAGES
+    ) {
+      keepImagesForIndices.add(i);
+      historicalImageTurnsKept += 1;
+      totalHistoryImagesKept += msgImgCount;
+    }
+  }
+
   let attachmentsIncluded = 0;
   const providerMessages: ProviderChatMessage[] = boundedMessages.map((msg, idx) => {
     const isLatestUser =
       idx === boundedMessages.length - 1 && msg.role === "user";
 
-    const mappedAttachments =
-      isLatestUser && pendingAttachments.length > 0
-        ? pendingAttachments.map((att) => {
-            attachmentsIncluded += 1;
-            return {
-              kind: att.kind,
-              name: att.name,
-              mimeType: att.mimeType,
-              base64Data: att.base64Data,
-              extractedText: att.extractedText
-                ? cleanAndTrack(att.extractedText)
-                : undefined,
-            };
-          })
-        : undefined;
+    let mappedAttachments: ProviderChatMessage["attachments"];
+
+    if (isLatestUser && pendingAttachments.length > 0) {
+      mappedAttachments = pendingAttachments.map((att) => {
+        attachmentsIncluded += 1;
+        return {
+          kind: att.kind,
+          name: att.name,
+          mimeType: att.mimeType,
+          base64Data: att.base64Data,
+          extractedText: att.extractedText
+            ? cleanAndTrack(att.extractedText)
+            : undefined,
+        };
+      });
+    } else if (keepImagesForIndices.has(idx)) {
+      const preserved: NonNullable<ProviderChatMessage["attachments"]> = [];
+      for (const att of msg.attachments || []) {
+        if (att.kind !== "image") continue;
+        let b64 = att.base64Data || "";
+        if (!b64 && att.previewDataUrl) {
+          const comma = att.previewDataUrl.indexOf(",");
+          if (comma !== -1) b64 = att.previewDataUrl.slice(comma + 1);
+        }
+        if (b64) {
+          attachmentsIncluded += 1;
+          preserved.push({
+            kind: "image",
+            name: att.name,
+            mimeType: att.mimeType,
+            base64Data: b64,
+          });
+        }
+      }
+      if (msg.generatedImage?.dataUrl) {
+        const comma = msg.generatedImage.dataUrl.indexOf(",");
+        const b64 = comma !== -1 ? msg.generatedImage.dataUrl.slice(comma + 1) : "";
+        if (b64) {
+          attachmentsIncluded += 1;
+          preserved.push({
+            kind: "image",
+            name: `generated-${msg.generatedImage.id}.png`,
+            mimeType: msg.generatedImage.mimeType,
+            base64Data: b64,
+          });
+        }
+      }
+      if (preserved.length > 0) {
+        mappedAttachments = preserved;
+      }
+    }
 
     return {
       role: msg.role,

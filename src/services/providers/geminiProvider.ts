@@ -1,15 +1,8 @@
-import {
-  GoogleGenAI,
-  ThinkingLevel,
-  type GenerateContentResponse,
-  type Model as GeminiApiModel,
-} from "@google/genai";
 import type { RequestCapability } from "../../types/jarvis";
+import { apiFetch, parseApiErrorResponse } from "../apiClient";
 import { getCachedModels, setCachedModels } from "./modelCache";
 import {
   combineAbortSignals,
-  extractCleanErrorMessage,
-  parseVersionScore,
   selectBestCompatibleModel,
 } from "./systemPromptBuilder";
 import {
@@ -22,157 +15,18 @@ import {
   type KeyValidationResult,
   type ProviderChatMessage,
   type ProviderConfiguration,
-  type ThinkingDepth,
 } from "./types";
 
-const INCOMPATIBLE_GEMINI_TOKENS = [
-  "embed",
-  "aqa",
-  "imagen",
-  "veo",
-  "lyria",
-  "tts",
-  "transcribe",
-  "-live",
-  "live-",
-  "image",
-  "audio",
-  "robotics",
-  "computer-use",
-  "deep-research",
-  "genie",
-  "decision",
-  "nano-banana",
-];
-
-function mapThinkingLevel(level?: ThinkingDepth): ThinkingLevel {
-  if (level === "LOW") return ThinkingLevel.LOW;
-  if (level === "HIGH") return ThinkingLevel.HIGH;
-  return ThinkingLevel.MEDIUM;
-}
-
-function normalizeGeminiModelId(rawName: string | undefined): string {
-  return (rawName || "").replace(/^models\//, "").trim();
-}
-
-function classifyGeminiModel(raw: GeminiApiModel): DiscoveredModel | null {
-  const id = normalizeGeminiModelId(raw.name);
-  if (!id) return null;
-
-  const lower = id.toLowerCase();
-  const supportedActions = Array.isArray(raw.supportedActions)
-    ? raw.supportedActions
-    : [];
-
-  const supportsGenerateContent =
-    supportedActions.length === 0 ||
-    supportedActions.includes("generateContent");
-
-  const isImageGenModel =
-    lower.includes("image") ||
-    lower.includes("nano-banana") ||
-    lower.includes("imagen");
-
-  const hasIncompatibleModality = INCOMPATIBLE_GEMINI_TOKENS.some((token) =>
-    lower.includes(token)
-  );
-
-  const hasPositiveTokenBudget =
-    (raw.inputTokenLimit === undefined || raw.inputTokenLimit > 0) &&
-    (raw.outputTokenLimit === undefined || raw.outputTokenLimit > 0);
-
-  const compatible =
-    supportsGenerateContent &&
-    !hasIncompatibleModality &&
-    hasPositiveTokenBudget;
-
-  let priorityScore = 0;
-  if (compatible) {
-    if (lower.startsWith("gemini-")) priorityScore += 40;
-    else if (lower.startsWith("gemma-")) priorityScore += 5;
-
-    if (lower.includes("flash")) {
-      priorityScore += 25;
-    } else if (lower.includes("lite")) {
-      priorityScore += 18;
-    } else if (lower.includes("pro")) {
-      priorityScore += 12;
-    }
-
-    if (lower.includes("exp") || lower.includes("experimental")) {
-      priorityScore -= 15;
-    }
-    if (lower.includes("preview")) {
-      priorityScore -= 8;
-    }
-    if (lower.includes("latest")) {
-      priorityScore += 4;
-    }
-
-    priorityScore += Math.min(parseVersionScore(lower) * 4, 24);
-
-    if (typeof raw.outputTokenLimit === "number" && raw.outputTokenLimit >= 4096) {
-      priorityScore += 5;
-    }
+function parseSseDataLine(line: string): Record<string, unknown> | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("data:")) return null;
+  const payload = trimmed.slice(5).trim();
+  if (!payload || payload === "[DONE]") return null;
+  try {
+    return JSON.parse(payload) as Record<string, unknown>;
+  } catch {
+    return null;
   }
-
-  return {
-    id,
-    displayName: raw.displayName,
-    description: raw.description,
-    contextWindow: raw.inputTokenLimit,
-    outputTokenLimit: raw.outputTokenLimit,
-    supportedActions,
-    supportsThinking: Boolean(raw.thinking),
-    supportsVision: compatible && lower.startsWith("gemini-"),
-    supportsDocuments: compatible && lower.startsWith("gemini-"),
-    supportsImageGeneration: isImageGenModel && supportsGenerateContent,
-    compatible,
-    priorityScore,
-  };
-}
-
-function buildGeminiParts(msg: ProviderChatMessage): Array<Record<string, unknown>> {
-  const parts: Array<Record<string, unknown>> = [];
-  if (Array.isArray(msg.attachments)) {
-    for (const att of msg.attachments) {
-      if (att.extractedText) {
-        parts.push({
-          text: `[Attached Document: ${att.name}]\n${att.extractedText.slice(0, 16000)}`,
-        });
-      } else if (att.base64Data) {
-        parts.push({
-          inlineData: {
-            mimeType: att.mimeType,
-            data: att.base64Data,
-          },
-        });
-      }
-    }
-  }
-  const text = msg.content.slice(0, 8000).trim();
-  if (text) {
-    parts.push({ text });
-  }
-  return parts.length > 0 ? parts : [{ text: " " }];
-}
-
-function toProviderRequestError(
-  clean: ReturnType<typeof extractCleanErrorMessage>
-): ProviderRequestError {
-  const errorType = clean.isAuthError || clean.isPermissionError
-    ? "auth"
-    : clean.isRateLimitError
-      ? "quota"
-      : clean.isModelUnavailable
-        ? "model"
-        : clean.isNetworkError
-          ? "network"
-          : "other";
-  return new ProviderRequestError(clean.message, {
-    errorType,
-    statusCode: clean.statusCode,
-  });
 }
 
 export class GeminiProvider implements AIProvider {
@@ -183,14 +37,6 @@ export class GeminiProvider implements AIProvider {
     configuration: ProviderConfiguration,
     options?: { forceRefresh?: boolean; signal?: AbortSignal }
   ): Promise<DiscoveredModel[]> {
-    const apiKey = configuration.apiKey.trim();
-    if (!apiKey) {
-      throw new ProviderRequestError(
-        "Google Gemini API key is missing. Add your API key in Settings > AI Chat APIs.",
-        { errorType: "auth", statusCode: 401 }
-      );
-    }
-
     if (!options?.forceRefresh) {
       const cached = getCachedModels({
         cacheScope: configuration.cacheScope,
@@ -201,33 +47,35 @@ export class GeminiProvider implements AIProvider {
       }
     }
 
-    const ai = new GoogleGenAI({ apiKey });
     const timeoutController = new AbortController();
-    const timeoutId = window.setTimeout(() => timeoutController.abort(), 15000);
+    const timeoutId = window.setTimeout(() => timeoutController.abort(), 20000);
     const combinedSignal = combineAbortSignals(
       options?.signal,
       timeoutController.signal
     );
 
     try {
-      const pager = await ai.models.list({
-        config: {
-          pageSize: 100,
-          queryBase: true,
-          abortSignal: combinedSignal,
-        },
+      const endpoint = options?.forceRefresh
+        ? "/api/gemini/models?refresh=1"
+        : "/api/gemini/models";
+      const res = await apiFetch(endpoint, {
+        method: "GET",
+        signal: combinedSignal,
       });
 
-      const discovered: DiscoveredModel[] = [];
-      for await (const rawModel of pager) {
-        if (combinedSignal.aborted) {
-          throw new DOMException("Aborted", "AbortError");
-        }
-        const classified = classifyGeminiModel(rawModel);
-        if (classified) {
-          discovered.push(classified);
-        }
+      if (!res.ok) {
+        const parsedErr = await parseApiErrorResponse(
+          res,
+          "Failed to discover available Google Gemini models."
+        );
+        throw new ProviderRequestError(parsedErr.message, {
+          errorType: parsedErr.errorType,
+          statusCode: parsedErr.statusCode,
+        });
       }
+
+      const data = (await res.json()) as { models?: DiscoveredModel[] };
+      const discovered = Array.isArray(data.models) ? data.models : [];
 
       if (discovered.length > 0) {
         setCachedModels({
@@ -242,12 +90,21 @@ export class GeminiProvider implements AIProvider {
       if (options?.signal?.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
-      const clean = extractCleanErrorMessage(
-        err,
-        "Failed to discover available Google Gemini models.",
-        this.name
+      if (err instanceof ProviderRequestError) {
+        throw err;
+      }
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new ProviderRequestError(
+          "Request timed out while contacting Google Gemini on server. Please retry.",
+          { errorType: "network", statusCode: 408 }
+        );
+      }
+      throw new ProviderRequestError(
+        err instanceof Error
+          ? err.message
+          : "Failed to reach server for Google Gemini models.",
+        { errorType: "network" }
       );
-      throw toProviderRequestError(clean);
     } finally {
       window.clearTimeout(timeoutId);
     }
@@ -273,17 +130,6 @@ export class GeminiProvider implements AIProvider {
     configuration: ProviderConfiguration,
     signal?: AbortSignal
   ): Promise<KeyValidationResult> {
-    const apiKey = configuration.apiKey.trim();
-    if (!apiKey) {
-      return {
-        ok: false,
-        status: "missing_key",
-        latencyMs: 0,
-        message: "Google Gemini API key is missing.",
-        models: [],
-      };
-    }
-
     const start = Date.now();
     try {
       const models = await this.discoverModels(configuration, {
@@ -297,7 +143,7 @@ export class GeminiProvider implements AIProvider {
           status: "error",
           latencyMs: Date.now() - start,
           message:
-            "API key authenticated, but no compatible text-generation Gemini models are available.",
+            "Server Gemini connection succeeded, but no compatible text-generation Gemini models are available.",
           models,
         };
       }
@@ -305,62 +151,23 @@ export class GeminiProvider implements AIProvider {
         ok: true,
         status: "connected",
         latencyMs: Date.now() - start,
-        message: "Google Gemini API key verified.",
+        message: "Google Gemini (Server-Managed) verified.",
         models,
       };
     } catch (err) {
       return {
         ok: false,
-        status: "error",
+        status:
+          err instanceof ProviderRequestError && err.statusCode === 503
+            ? "missing_key"
+            : "error",
         latencyMs: Date.now() - start,
         message:
           err instanceof Error
             ? err.message
-            : "Google Gemini API key validation failed.",
+            : "Google Gemini server verification failed.",
         models: [],
       };
-    }
-  }
-
-  private async callModel(
-    ai: GoogleGenAI,
-    selectedModel: DiscoveredModel,
-    messages: ProviderChatMessage[],
-    systemInstruction: string,
-    thinkingLevel: ThinkingDepth | undefined,
-    externalSignal?: AbortSignal
-  ): Promise<GenerateContentResponse> {
-    const contents = messages.map((msg) => ({
-      role: msg.role === "assistant" ? ("model" as const) : ("user" as const),
-      parts: buildGeminiParts(msg),
-    }));
-
-    const timeoutController = new AbortController();
-    const timeoutId = window.setTimeout(() => timeoutController.abort(), 30000);
-    const combinedSignal = combineAbortSignals(
-      externalSignal,
-      timeoutController.signal
-    );
-
-    const config: Record<string, unknown> = {
-      systemInstruction,
-      abortSignal: combinedSignal,
-    };
-
-    if (selectedModel.supportsThinking) {
-      config.thinkingConfig = {
-        thinkingLevel: mapThinkingLevel(thinkingLevel),
-      };
-    }
-
-    try {
-      return await ai.models.generateContent({
-        model: selectedModel.id,
-        contents,
-        config,
-      });
-    } finally {
-      window.clearTimeout(timeoutId);
     }
   }
 
@@ -371,41 +178,130 @@ export class GeminiProvider implements AIProvider {
     signal?: AbortSignal,
     options?: GenerateResponseOptions
   ): Promise<AIResponse> {
-    const apiKey = configuration.apiKey.trim();
-    if (!apiKey) {
-      throw new ProviderRequestError(
-        "Google Gemini API key is missing. Add your API key in Settings > AI Chat APIs.",
-        { errorType: "auth", statusCode: 401 }
-      );
-    }
-
-    const ai = new GoogleGenAI({ apiKey });
-    const discovered = await this.discoverModels(configuration, { signal });
-    const primaryModel = this.selectCompatibleModel(
-      discovered,
-      undefined,
-      options?.requiredCapability
+    const timeoutController = new AbortController();
+    const timeoutId = window.setTimeout(() => timeoutController.abort(), 65000);
+    const combinedSignal = combineAbortSignals(
+      signal,
+      timeoutController.signal
     );
 
-    if (!primaryModel) {
-      throw new ProviderRequestError(
-        "No compatible Google Gemini models are available for this request capability.",
-        { errorType: "unsupported" }
-      );
-    }
-
     try {
-      const response = await this.callModel(
-        ai,
-        primaryModel,
-        messages,
-        systemInstruction,
-        configuration.thinkingLevel,
-        signal
-      );
+      const res = await apiFetch("/api/gemini/chat/stream", {
+        method: "POST",
+        signal: combinedSignal,
+        body: JSON.stringify({
+          messages,
+          systemInstruction,
+          thinkingLevel: configuration.thinkingLevel || "MEDIUM",
+          requiredCapability: options?.requiredCapability,
+        }),
+      });
 
-      const reply = (response.text || "").trim();
-      if (!reply) {
+      if (!res.ok) {
+        const parsedErr = await parseApiErrorResponse(
+          res,
+          "Failed to generate response from Google Gemini."
+        );
+        throw new ProviderRequestError(parsedErr.message, {
+          errorType: parsedErr.errorType,
+          statusCode: parsedErr.statusCode,
+        });
+      }
+
+      const contentType = (res.headers.get("content-type") || "").toLowerCase();
+      if (contentType.includes("application/json") || !res.body) {
+        const data = (await res.json()) as {
+          reply?: string;
+          modelId?: string;
+        };
+        const reply = (data.reply || "").trim();
+        if (!reply) {
+          throw new ProviderRequestError(
+            "Google Gemini returned an empty response. Please retry.",
+            { errorType: "other" }
+          );
+        }
+        options?.onStreamText?.(reply, reply);
+        return {
+          reply,
+          providerId: "gemini",
+          modelId: data.modelId,
+        };
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let accumulated = "";
+      let resolvedModelId: string | undefined;
+      let finalDoneReply: string | undefined;
+
+      const processLine = (line: string) => {
+        const evt = parseSseDataLine(line);
+        if (!evt) return;
+
+        if (evt.type === "meta" && typeof evt.modelId === "string") {
+          resolvedModelId = evt.modelId;
+        } else if (evt.type === "chunk" && typeof evt.text === "string") {
+          accumulated += evt.text;
+          options?.onStreamText?.(accumulated, evt.text);
+        } else if (evt.type === "done") {
+          if (typeof evt.modelId === "string") {
+            resolvedModelId = evt.modelId;
+          }
+          if (typeof evt.reply === "string") {
+            finalDoneReply = evt.reply;
+          }
+        } else if (evt.type === "error") {
+          const errorType =
+            evt.errorType === "auth" ||
+            evt.errorType === "quota" ||
+            evt.errorType === "model" ||
+            evt.errorType === "network" ||
+            evt.errorType === "unsupported"
+              ? evt.errorType
+              : "other";
+          throw new ProviderRequestError(
+            typeof evt.error === "string" && evt.error.trim()
+              ? evt.error
+              : "Google Gemini streaming failed.",
+            {
+              errorType,
+              statusCode:
+                typeof evt.statusCode === "number" ? evt.statusCode : undefined,
+            }
+          );
+        }
+      };
+
+      while (true) {
+        if (combinedSignal.aborted) {
+          await reader.cancel().catch(() => {});
+          throw new DOMException("Aborted", "AbortError");
+        }
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let newlineIdx = buffer.indexOf("\n");
+        while (newlineIdx !== -1) {
+          const line = buffer.slice(0, newlineIdx);
+          buffer = buffer.slice(newlineIdx + 1);
+          processLine(line);
+          newlineIdx = buffer.indexOf("\n");
+        }
+      }
+
+      const trailing = decoder.decode();
+      if (trailing) buffer += trailing;
+      if (buffer.trim()) {
+        for (const line of buffer.split("\n")) {
+          processLine(line);
+        }
+      }
+
+      const finalReply = (finalDoneReply || accumulated).trim();
+      if (!finalReply) {
         throw new ProviderRequestError(
           "Google Gemini returned an empty response. Please retry.",
           { errorType: "other" }
@@ -413,110 +309,78 @@ export class GeminiProvider implements AIProvider {
       }
 
       return {
-        reply,
+        reply: finalReply,
         providerId: "gemini",
-        modelId: primaryModel.id,
+        modelId: resolvedModelId,
       };
-    } catch (primaryErr) {
+    } catch (err) {
       if (signal?.aborted) {
         throw new DOMException("Aborted", "AbortError");
       }
-
-      const cleanPrimary = extractCleanErrorMessage(
-        primaryErr,
-        "Failed to generate response from Google Gemini.",
-        this.name
-      );
-
-      const canFallback =
-        cleanPrimary.isModelUnavailable &&
-        !cleanPrimary.isAuthError &&
-        !cleanPrimary.isPermissionError &&
-        !cleanPrimary.isRateLimitError &&
-        !cleanPrimary.isNetworkError;
-
-      if (!canFallback) {
-        throw toProviderRequestError(cleanPrimary);
+      if (err instanceof ProviderRequestError) {
+        throw err;
       }
-
-      const refreshed = await this.discoverModels(configuration, {
-        forceRefresh: true,
-        signal,
-      });
-      const fallbackModel = this.selectCompatibleModel(
-        refreshed,
-        new Set([primaryModel.id]),
-        options?.requiredCapability
-      );
-
-      if (!fallbackModel) {
-        throw toProviderRequestError(cleanPrimary);
-      }
-
-      try {
-        const retryResponse = await this.callModel(
-          ai,
-          fallbackModel,
-          messages,
-          systemInstruction,
-          configuration.thinkingLevel,
-          signal
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new ProviderRequestError(
+          "Request timed out while waiting for Google Gemini. Please retry.",
+          { errorType: "network", statusCode: 408 }
         );
-
-        const retryReply = (retryResponse.text || "").trim();
-        if (!retryReply) {
-          throw new ProviderRequestError(
-            "Google Gemini returned an empty response. Please retry.",
-            { errorType: "other" }
-          );
-        }
-
-        return {
-          reply: retryReply,
-          providerId: "gemini",
-          modelId: fallbackModel.id,
-        };
-      } catch (retryErr) {
-        if (signal?.aborted) {
-          throw new DOMException("Aborted", "AbortError");
-        }
-        const cleanRetry = extractCleanErrorMessage(
-          retryErr,
-          "Failed to generate response from Google Gemini.",
-          this.name
-        );
-        throw toProviderRequestError(cleanRetry);
       }
+      throw new ProviderRequestError(
+        err instanceof Error
+          ? err.message
+          : "Network error reaching server Gemini endpoint.",
+        { errorType: "network" }
+      );
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   }
 
   async testConnection(
-    configuration: ProviderConfiguration,
+    _configuration: ProviderConfiguration,
     signal?: AbortSignal
   ): Promise<ConnectionTestResult> {
-    const keyValidation = await this.validateApiKey(configuration, signal);
-    if (!keyValidation.ok) {
-      return {
-        ok: false,
-        status: keyValidation.status,
-        latencyMs: keyValidation.latencyMs,
-        message: keyValidation.message,
-      };
-    }
-
     const start = Date.now();
     try {
-      await this.generateResponse(
-        [{ role: "user", content: "Reply with OK." }],
-        "Respond with OK only.",
-        configuration,
-        signal
-      );
+      const res = await apiFetch("/api/gemini/test", {
+        method: "POST",
+        signal,
+      });
+
+      if (!res.ok) {
+        const parsedErr = await parseApiErrorResponse(
+          res,
+          "Google Gemini server connection test failed."
+        );
+        return {
+          ok: false,
+          status: parsedErr.statusCode === 503 ? "missing_key" : "error",
+          latencyMs: Date.now() - start,
+          message: parsedErr.message,
+        };
+      }
+
+      const data = (await res.json()) as Partial<ConnectionTestResult>;
       return {
-        ok: true,
-        status: "connected",
-        latencyMs: Date.now() - start,
-        message: "Connected to Google Gemini successfully.",
+        ok: Boolean(data.ok),
+        status:
+          data.status === "connected" ||
+          data.status === "missing_key" ||
+          data.status === "error"
+            ? data.status
+            : data.ok
+              ? "connected"
+              : "error",
+        latencyMs:
+          typeof data.latencyMs === "number"
+            ? data.latencyMs
+            : Date.now() - start,
+        message:
+          data.message ||
+          (data.ok
+            ? "Connected to Google Gemini on server successfully."
+            : "Google Gemini server connection test failed."),
       };
     } catch (err) {
       return {

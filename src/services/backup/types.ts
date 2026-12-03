@@ -1,10 +1,12 @@
 import type {
+  CapabilityDefaultsMap,
   CustomInstructionsProfile,
   ImageFileSettings,
   LocalMemoryItem,
   MemoryLimitsConfig,
   NeuralSettings,
   ProviderId,
+  UniversalProviderInstance,
   VoiceApiSettings,
 } from "../../types/jarvis";
 
@@ -26,6 +28,8 @@ export interface JarvisBackupPayload {
       memoryLimits: MemoryLimitsConfig;
       voiceApiSettings: VoiceApiSettings;
       imageFileSettings: ImageFileSettings;
+      universalProviders?: UniversalProviderInstance[];
+      capabilityDefaults?: CapabilityDefaultsMap;
     };
   };
 }

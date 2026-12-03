@@ -4,11 +4,17 @@ import { BACKUP_FORMAT_VERSION } from "./types";
 const PBKDF2_ITERATIONS = 210_000;
 
 const FORBIDDEN_BACKUP_KEY_PATTERNS: RegExp[] = [
-  /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-[0-9A-Za-z\-_]{12,}|sk_[0-9A-Za-z\-_]{12,}|xi-[0-9A-Za-z\-_]{12,})\b/,
+  /\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-or-v1-[0-9A-Za-z\-_]{12,}|sk-or-[0-9A-Za-z\-_]{12,}|sk-ant-[0-9A-Za-z\-_]{12,}|sk-[0-9A-Za-z\-_]{12,}|sk_[0-9A-Za-z\-_]{12,}|pk_[0-9A-Za-z\-_]{12,}|hf_[0-9A-Za-z]{12,}|tgp_v1_[0-9A-Za-z\-_]{12,}|fw_[0-9A-Za-z\-_]{12,}|xi-[0-9A-Za-z\-_]{12,}|cf_[0-9A-Za-z\-_]{12,})\b/,
   /Bearer\s+[A-Za-z0-9\-._~+/=]{12,}/i,
   /"apiKey"\s*:/i,
+  /"cloudflareApiToken"\s*:/i,
   /"accessToken"\s*:/i,
   /"oauthToken"\s*:/i,
+  /"privateKey"\s*:/i,
+  /"secretKey"\s*:/i,
+  /"keystoreCiphertext"\s*:/i,
+  /"(?:x-api-key|xi-api-key|authorization)"\s*:/i,
+  /\bjarvis_(apikey|slotkey|uprov)_/i,
 ];
 
 function getSubtleCrypto(): SubtleCrypto {

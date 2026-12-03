@@ -6,6 +6,11 @@ import {
   getNeuralSettings,
 } from "../localAccountStore";
 import {
+  getLatestThreadGeneratedMedia,
+  getThreadImageInteractionState,
+  hydrateThreadMessagesMedia,
+} from "../mediaStore";
+import {
   maybeExtractSafeMemoryFromTurn,
   searchMemories,
 } from "../memoryService";
@@ -54,24 +59,67 @@ export async function executeNeuralRequest(
 ): Promise<NeuralExecuteOutput> {
   const {
     uid,
+    threadId,
     messages,
     settings,
     pendingAttachments = [],
     explicitImageGen = false,
+    aspectRatio = "1:1",
+    imageProviderId,
+    imageModelId,
+    imageQuality,
     voiceMode = false,
     signal,
+    onStreamText,
   } = input;
 
-  const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
+  const hydratedMessages = threadId
+    ? await hydrateThreadMessagesMedia(uid, threadId, messages)
+    : messages;
+
+  const lastUserMsg = [...hydratedMessages]
+    .reverse()
+    .find((m) => m.role === "user");
   const promptText = (lastUserMsg?.content || "").trim();
   if (!promptText && pendingAttachments.length === 0) {
     throw new Error("Message content cannot be empty.");
   }
 
+  // Detect whether the active thread already holds generated/uploaded image context
+  const hasMessageGeneratedImage = hydratedMessages.some((m) =>
+    Boolean(m.generatedImage?.dataUrl)
+  );
+  const hasMessageImageAttachments = hydratedMessages.some((m) =>
+    Boolean(
+      m.attachments?.some(
+        (a) => a.kind === "image" && (a.base64Data || a.previewDataUrl)
+      )
+    )
+  );
+
+  const threadImageState = threadId
+    ? await getThreadImageInteractionState(uid, threadId)
+    : null;
+  const threadGeneratedMedia =
+    threadId && !hasMessageGeneratedImage
+      ? await getLatestThreadGeneratedMedia(uid, threadId)
+      : null;
+
+  const hasThreadGeneratedImage = Boolean(
+    hasMessageGeneratedImage ||
+      threadImageState?.lastInteractionId ||
+      threadGeneratedMedia
+  );
+  const hasThreadImageContext = Boolean(
+    hasThreadGeneratedImage || hasMessageImageAttachments
+  );
+
   const classification = classifyRequest({
     prompt: promptText,
     attachments: pendingAttachments,
     explicitImageGen,
+    hasThreadGeneratedImage,
+    hasThreadImageContext,
   });
 
   // 1. Local permission gate for restricted device actions
@@ -127,7 +175,7 @@ export async function executeNeuralRequest(
   // 3. Filter PII / UID / secrets & minimize outbound context
   const filtered = buildPrivacyFilteredPayload({
     uid,
-    messages,
+    messages: hydratedMessages,
     pendingAttachments,
     memories,
     customInstructions,
@@ -140,38 +188,66 @@ export async function executeNeuralRequest(
     throw new Error("Message content cannot be empty.");
   }
 
-  // 4. Dedicated 3-Slot Gemini Image Generation routing
-  if (classification.type === "image_generation") {
+  // 4. Dedicated AI Image Generation / Editing routing (Google Gemini Nano Banana + Cloudflare Workers AI)
+  if (
+    classification.type === "image_generation" ||
+    classification.type === "image_editing"
+  ) {
+    const resolvedTraceProvider =
+      (imageProviderId || imageFileSettings.imageGenProvider) === "cloudflare"
+        ? "cloudflare"
+        : "google_gemini_image";
     try {
-      const cleanPrompt = promptText.replace(/^\/image\s*/i, "").trim() || promptText;
+      const cleanPrompt =
+        promptText.replace(/^\/image\s*/i, "").trim() || promptText;
+      const isVariation = /\b(variation|variations)\b|ভ্যারিয়েশন|ভ্যারিয়েশন/i.test(
+        cleanPrompt
+      );
+      const imageMode: "generate" | "edit" | "variation" = isVariation
+        ? "variation"
+        : classification.type === "image_editing" || classification.isImageEdit
+          ? "edit"
+          : "generate";
+
       const imageResult = await generateImageWithSlots({
         uid,
+        threadId,
         prompt: cleanPrompt,
         attachments: pendingAttachments,
+        mode: imageMode,
+        aspectRatio,
+        providerId: imageProviderId,
+        modelId: imageModelId,
+        quality: imageQuality,
         signal,
       });
+
+      const returnedProviderId =
+        imageResult.providerId === "cloudflare"
+          ? "cloudflare"
+          : "google_gemini_image";
 
       appendTrace(uid, {
         id: `tr_${Date.now()}`,
         timestampMs: Date.now(),
-        classification: "image_generation",
+        classification: classification.type,
         requiredCapability: "image_generation",
-        selectedProvider: "google_gemini_image",
+        selectedProvider: returnedProviderId,
         selectedModel: imageResult.modelId,
         slotUsed: imageResult.slotId,
         memoriesInjected: 0,
-        historyTurnsSent: 1,
+        historyTurnsSent: imageResult.interactionId ? 2 : 1,
         redactionCount: filtered.disclosure.redactionCount,
         fallbackTriggered: imageResult.fallbackUsed,
         outcome: "success",
-        note: `Image generated on ${imageResult.slotId}.`,
+        note: `Image ${imageMode} completed on ${imageResult.slotId} (${imageResult.modelId}).`,
       });
 
       return {
         reply: imageResult.caption,
-        providerId: "google_gemini_image",
+        providerId: returnedProviderId,
         modelId: imageResult.modelId,
-        classification: "image_generation",
+        classification: classification.type,
         requiredCapability: "image_generation",
         fallbackUsed: imageResult.fallbackUsed,
         slotUsed: imageResult.slotId,
@@ -184,6 +260,9 @@ export async function executeNeuralRequest(
         },
       };
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
       const msg =
         err instanceof Error
           ? sanitizeSecretString(err.message)
@@ -191,9 +270,9 @@ export async function executeNeuralRequest(
       appendTrace(uid, {
         id: `tr_${Date.now()}`,
         timestampMs: Date.now(),
-        classification: "image_generation",
+        classification: classification.type,
         requiredCapability: "image_generation",
-        selectedProvider: "google_gemini_image",
+        selectedProvider: resolvedTraceProvider,
         selectedModel: "unavailable",
         memoriesInjected: 0,
         historyTurnsSent: 1,
@@ -229,8 +308,8 @@ export async function executeNeuralRequest(
   ): Promise<{ reply: string; modelId: string }> => {
     const meta = PROVIDER_CATALOG[pid];
     const provider = getProviderImplementation(pid);
-    const apiKey = (await getLocalApiKey(uid, pid)).trim();
-    if (!apiKey) {
+    const apiKey = pid === "gemini" ? "" : (await getLocalApiKey(uid, pid)).trim();
+    if (pid !== "gemini" && !apiKey) {
       throw new ProviderRequestError(
         `${meta.name} API key is missing. Add your own key in Settings > AI Chat APIs.`,
         { errorType: "auth", statusCode: 401 }
@@ -264,7 +343,10 @@ export async function executeNeuralRequest(
           cacheScope: uid,
         },
         signal,
-        { requiredCapability: classification.requiredCapability }
+        {
+          requiredCapability: classification.requiredCapability,
+          onStreamText,
+        }
       );
 
       const cleanReply = response.reply.trim();
@@ -303,9 +385,10 @@ export async function executeNeuralRequest(
     }
   };
 
-  // Check if primary provider even has its key configured first:
-  // If user selected Groq cleanly and Groq has NO key configured, we fail loudly with the missing-key error (NO silent Gemini override).
-  const primaryApiKey = (await getLocalApiKey(uid, primaryProviderId)).trim();
+  const primaryHasKey =
+    primaryProviderId === "gemini"
+      ? true
+      : Boolean((await getLocalApiKey(uid, primaryProviderId)).trim());
   const primaryCapable = isProviderCapable(primaryProviderId, classification);
 
   let usedProviderId: ProviderId = primaryProviderId;
@@ -313,7 +396,7 @@ export async function executeNeuralRequest(
   let fallbackUsed = false;
   let primaryError: ProviderRequestError | null = null;
 
-  if (!primaryApiKey) {
+  if (!primaryHasKey) {
     throw new Error(
       `${PROVIDER_CATALOG[primaryProviderId].name} API key is missing. Add your own key in Settings > AI Chat APIs.`
     );
@@ -343,7 +426,6 @@ export async function executeNeuralRequest(
     );
   }
 
-  // Compatible-capability-only fallback when enabled and failure is quota / rate-limit / capability unsupported
   const allowFallbackOnPrimaryError =
     primaryError !== null &&
     neuralSettings.enableProviderFallback &&
@@ -356,8 +438,11 @@ export async function executeNeuralRequest(
       classification
     );
     for (const candidateId of candidates) {
-      const candidateKey = (await getLocalApiKey(uid, candidateId)).trim();
-      if (!candidateKey) continue;
+      const candidateHasKey =
+        candidateId === "gemini"
+          ? true
+          : Boolean((await getLocalApiKey(uid, candidateId)).trim());
+      if (!candidateHasKey) continue;
       const quota = getQuotaSlotState(uid, candidateId, { hasApiKey: true });
       if (quota.availability === "cooldown" || quota.availability === "auth_required") {
         continue;
@@ -371,7 +456,6 @@ export async function executeNeuralRequest(
         if (fallbackErr instanceof DOMException && fallbackErr.name === "AbortError") {
           throw fallbackErr;
         }
-        // Keep trying next compatible candidate
       }
     }
   }
@@ -398,7 +482,6 @@ export async function executeNeuralRequest(
     throw new Error(errMsg);
   }
 
-  // Extract explicit safe memory cue only on successful user turns
   const autoSavedMemory = promptText
     ? maybeExtractSafeMemoryFromTurn(uid, promptText)
     : null;

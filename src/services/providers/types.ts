@@ -117,6 +117,7 @@ export interface ProviderMetadata {
 
 export interface GenerateResponseOptions {
   requiredCapability?: RequestCapability;
+  onStreamText?: (accumulatedText: string, deltaText: string) => void;
 }
 
 export interface AIProvider {

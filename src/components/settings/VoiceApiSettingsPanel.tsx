@@ -113,7 +113,12 @@ export function VoiceApiSettingsPanel({
 
   const handleSaveKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProvider || editingProvider.providerId === "device" || modalSaving) {
+    if (
+      !editingProvider ||
+      editingProvider.providerId === "device" ||
+      editingProvider.providerId === "gemini" ||
+      modalSaving
+    ) {
       return;
     }
     setModalSaving(true);
@@ -138,7 +143,12 @@ export function VoiceApiSettingsPanel({
   };
 
   const handleRemoveKey = async () => {
-    if (!editingProvider || editingProvider.providerId === "device" || modalSaving) {
+    if (
+      !editingProvider ||
+      editingProvider.providerId === "device" ||
+      editingProvider.providerId === "gemini" ||
+      modalSaving
+    ) {
       return;
     }
     setModalSaving(true);
@@ -308,6 +318,23 @@ export function VoiceApiSettingsPanel({
                     {isSelected ? "Active" : "Use"}
                   </button>
                 </div>
+
+                {provider.providerId === "gemini" && (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-xs font-mono text-slate-300">
+                      Access: Server-Managed
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleTest(provider.providerId)}
+                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 disabled:opacity-45"
+                    >
+                      {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Test Connection</span>
+                    </button>
+                  </div>
+                )}
 
                 {provider.requiresApiKey && (
                   <>

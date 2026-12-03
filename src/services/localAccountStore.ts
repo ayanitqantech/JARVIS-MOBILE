@@ -1,19 +1,33 @@
 import {
+  DEFAULT_APP_UPDATE_SETTINGS,
+  DEFAULT_CAPABILITY_DEFAULTS,
   DEFAULT_IMAGE_FILE_SETTINGS,
   DEFAULT_MEMORY_LIMITS,
   DEFAULT_NEURAL_SETTINGS,
   DEFAULT_VOICE_API_SETTINGS,
+  VERIFIED_FREE_IMAGE_DEFAULT,
 } from "../constants/jarvisDefaults";
 import type {
+  AppUpdateSettings,
   BackupMetadataRecord,
+  CapabilityDefaultsMap,
   ImageFileSettings,
   ImageGenSlotId,
+  ImageProviderId,
   MemoryLimitsConfig,
   NeuralSettings,
   SignOutRetentionPolicy,
+  UniversalCapabilityKey,
+  UniversalModelRecord,
+  UniversalProviderInstance,
   VoiceApiSettings,
 } from "../types/jarvis";
-import { sanitizeSegment } from "./secureKeyStorage";
+import {
+  hydratePersistentEntriesFromNative,
+  mirrorPersistentValue,
+  removePersistentValueNative,
+  sanitizeSegment,
+} from "./secureKeyStorage";
 
 export type AccountBucket =
   | "memories"
@@ -24,7 +38,11 @@ export type AccountBucket =
   | "image_file_settings"
   | "image_slots_meta"
   | "quota_states"
-  | "backup_history";
+  | "backup_history"
+  | "app_update_settings"
+  | "universal_providers"
+  | "capability_defaults"
+  | "universal_model_catalogs";
 
 const NAMESPACE_PREFIX = "jarvis_v2_";
 const inMemoryFallbackStore = new Map<string, string>();
@@ -76,6 +94,7 @@ export function writeAccountJson<T>(
   } catch {
     // Graceful degradation on storage quota pressure
   }
+  void mirrorPersistentValue(key, serialized);
   return byteLengthUtf8(serialized);
 }
 
@@ -92,6 +111,44 @@ export function removeAccountBucket(
   } catch {
     // ignore
   }
+  void removePersistentValueNative(key);
+}
+
+/**
+ * Restores any persistent state mirrored in Android private filesDir (jarvis_persistent_state.json)
+ * into WebView localStorage + in-memory cache if localStorage was wiped or evicted across updates.
+ */
+export async function hydrateAccountStoreFromNative(uid: string): Promise<number> {
+  const safeUid = sanitizeSegment(uid);
+  const prefixes = [
+    `${NAMESPACE_PREFIX}${safeUid}_`,
+    `jarvis_active_provider_${safeUid}`,
+    `jarvis_provider_prefs_${safeUid}_`,
+  ];
+  let restoredCount = 0;
+
+  for (const prefix of prefixes) {
+    const nativeEntries = await hydratePersistentEntriesFromNative(prefix);
+    for (const [k, v] of Object.entries(nativeEntries)) {
+      if (typeof v !== "string" || !v) continue;
+      const existingLocal =
+        typeof window !== "undefined" && window.localStorage
+          ? window.localStorage.getItem(k)
+          : null;
+      if (existingLocal === null) {
+        inMemoryFallbackStore.set(k, v);
+        try {
+          if (typeof window !== "undefined" && window.localStorage) {
+            window.localStorage.setItem(k, v);
+          }
+        } catch {
+          // ignore
+        }
+        restoredCount += 1;
+      }
+    }
+  }
+  return restoredCount;
 }
 
 export function byteLengthUtf8(str: string): number {
@@ -202,17 +259,101 @@ export function saveVoiceApiSettings(
   return next;
 }
 
+const VALID_IMAGE_PROVIDER_IDS: ReadonlySet<string> = new Set([
+  "google_gemini",
+  "cloudflare",
+  "openrouter",
+  "openai",
+  "together",
+  "fireworks",
+  "huggingface",
+  "pollinations",
+  "custom_http",
+]);
+
 export function getImageFileSettings(uid: string): ImageFileSettings {
   const stored = readAccountJson<Partial<ImageFileSettings>>(
     uid,
     "image_file_settings",
     {}
   );
+  const imageGenProvider: ImageProviderId =
+    typeof stored.imageGenProvider === "string" &&
+    VALID_IMAGE_PROVIDER_IDS.has(stored.imageGenProvider)
+      ? (stored.imageGenProvider as ImageProviderId)
+      : DEFAULT_IMAGE_FILE_SETTINGS.imageGenProvider;
+
+  const imageGenQuality =
+    stored.imageGenQuality === "fast" ||
+    stored.imageGenQuality === "balanced" ||
+    stored.imageGenQuality === "high"
+      ? stored.imageGenQuality
+      : DEFAULT_IMAGE_FILE_SETTINGS.imageGenQuality;
+  const defaultAspectRatio =
+    stored.defaultAspectRatio === "1:1" ||
+    stored.defaultAspectRatio === "3:4" ||
+    stored.defaultAspectRatio === "4:3" ||
+    stored.defaultAspectRatio === "9:16" ||
+    stored.defaultAspectRatio === "16:9"
+      ? stored.defaultAspectRatio
+      : DEFAULT_IMAGE_FILE_SETTINGS.defaultAspectRatio;
+  const cloudflareAuthMode =
+    stored.cloudflareAuthMode === "byok_keystore" ||
+    stored.cloudflareAuthMode === "custom_worker"
+      ? stored.cloudflareAuthMode
+      : "server_proxy";
+
+  const defaultModelForResolved =
+    imageGenProvider === "cloudflare"
+      ? "@cf/black-forest-labs/flux-1-schnell"
+      : imageGenProvider === "openrouter"
+        ? "google/gemini-3.1-flash-lite-image"
+        : imageGenProvider === "openai"
+          ? "gpt-image-1"
+          : imageGenProvider === "together"
+            ? "black-forest-labs/FLUX.1-schnell"
+            : imageGenProvider === "pollinations"
+              ? "flux"
+              : imageGenProvider === "huggingface"
+                ? "black-forest-labs/FLUX.1-schnell"
+                : DEFAULT_IMAGE_FILE_SETTINGS.imageGenModelId;
+
   return {
     ...DEFAULT_IMAGE_FILE_SETTINGS,
     ...stored,
+    imageGenProvider,
+    imageGenInstanceId:
+      typeof stored.imageGenInstanceId === "string" &&
+      stored.imageGenInstanceId.trim()
+        ? stored.imageGenInstanceId.trim()
+        : imageGenProvider,
+    imageGenModelId:
+      typeof stored.imageGenModelId === "string" && stored.imageGenModelId.trim()
+        ? stored.imageGenModelId.trim()
+        : defaultModelForResolved,
+    imageGenQuality,
+    defaultAspectRatio,
+    allowExplicitImageFallback: Boolean(stored.allowExplicitImageFallback),
+    strictFreeImageProtection:
+      stored.strictFreeImageProtection === undefined
+        ? true
+        : Boolean(stored.strictFreeImageProtection),
+    userCustomizedImageDefault: Boolean(stored.userCustomizedImageDefault),
+    cloudflareAuthMode,
+    cloudflareAccountId:
+      typeof stored.cloudflareAccountId === "string"
+        ? stored.cloudflareAccountId.trim().slice(0, 64)
+        : "",
+    cloudflareWorkerUrl:
+      typeof stored.cloudflareWorkerUrl === "string"
+        ? stored.cloudflareWorkerUrl.trim().slice(0, 300)
+        : "",
     maxTempMediaItems: Math.min(
-      Math.max(Number(stored.maxTempMediaItems) || DEFAULT_IMAGE_FILE_SETTINGS.maxTempMediaItems, 2),
+      Math.max(
+        Number(stored.maxTempMediaItems) ||
+          DEFAULT_IMAGE_FILE_SETTINGS.maxTempMediaItems,
+        2
+      ),
       20
     ),
   };
@@ -227,9 +368,40 @@ export function saveImageFileSettings(
   return next;
 }
 
+export function getAppUpdateSettings(uid: string): AppUpdateSettings {
+  const stored = readAccountJson<Partial<AppUpdateSettings>>(
+    uid,
+    "app_update_settings",
+    {}
+  );
+  return {
+    ...DEFAULT_APP_UPDATE_SETTINGS,
+    ...stored,
+    customManifestUrl:
+      typeof stored.customManifestUrl === "string"
+        ? stored.customManifestUrl.trim().slice(0, 500)
+        : "",
+    autoCheckOnLaunch: Boolean(stored.autoCheckOnLaunch),
+    lastCheckedAtMs:
+      typeof stored.lastCheckedAtMs === "number" ? stored.lastCheckedAtMs : null,
+  };
+}
+
+export function saveAppUpdateSettings(
+  uid: string,
+  patch: Partial<AppUpdateSettings>
+): AppUpdateSettings {
+  const next = { ...getAppUpdateSettings(uid), ...patch };
+  writeAccountJson(uid, "app_update_settings", next);
+  return next;
+}
+
 export interface StoredImageSlotMeta {
   enabled: boolean;
   projectHint: string;
+  discoveredImageModels?: string[];
+  generationTestedAtMs?: number | null;
+  reusedFromChatKey?: boolean;
 }
 
 export function getImageSlotsMeta(
@@ -240,19 +412,24 @@ export function getImageSlotsMeta(
     "image_slots_meta",
     {}
   );
+  const normalize = (
+    entry?: StoredImageSlotMeta
+  ): StoredImageSlotMeta => ({
+    enabled: entry?.enabled ?? true,
+    projectHint: entry?.projectHint ?? "",
+    discoveredImageModels: Array.isArray(entry?.discoveredImageModels)
+      ? entry.discoveredImageModels
+      : [],
+    generationTestedAtMs:
+      typeof entry?.generationTestedAtMs === "number"
+        ? entry.generationTestedAtMs
+        : null,
+    reusedFromChatKey: Boolean(entry?.reusedFromChatKey),
+  });
   return {
-    gemini_image_primary: stored.gemini_image_primary || {
-      enabled: true,
-      projectHint: "",
-    },
-    gemini_image_fallback_1: stored.gemini_image_fallback_1 || {
-      enabled: true,
-      projectHint: "",
-    },
-    gemini_image_fallback_2: stored.gemini_image_fallback_2 || {
-      enabled: true,
-      projectHint: "",
-    },
+    gemini_image_primary: normalize(stored.gemini_image_primary),
+    gemini_image_fallback_1: normalize(stored.gemini_image_fallback_1),
+    gemini_image_fallback_2: normalize(stored.gemini_image_fallback_2),
   };
 }
 
@@ -291,6 +468,206 @@ export function getSignOutRetentionPolicy(uid: string): SignOutRetentionPolicy {
   return getNeuralSettings(uid).signOutRetentionPolicy;
 }
 
+export function hasStoredBucket(uid: string, bucket: AccountBucket): boolean {
+  const key = buildAccountStorageKey(uid, bucket);
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      if (window.localStorage.getItem(key) !== null) return true;
+    }
+  } catch {
+    // ignore
+  }
+  return inMemoryFallbackStore.has(key);
+}
+
+export function sanitizeProviderForPersistence(
+  provider: UniversalProviderInstance
+): UniversalProviderInstance {
+  // Explicitly omit large discovered lists from provider meta (cached separately) and never store raw secrets
+  return {
+    ...provider,
+    keySlots: (provider.keySlots || []).map((slot) => ({
+      slotId: slot.slotId,
+      label: slot.label,
+      enabled: slot.enabled,
+      priority: slot.priority,
+      hasKey: Boolean(slot.hasKey),
+      maskedKey: slot.maskedKey || "",
+      storageMode: slot.storageMode,
+      lastStatus: slot.lastStatus,
+      lastErrorMessage: slot.lastErrorMessage,
+      lastTestedAtMs: slot.lastTestedAtMs ?? null,
+      cooldownUntilMs: slot.cooldownUntilMs ?? null,
+    })),
+    discoveredModels: (provider.discoveredModels || []).slice(0, 250),
+  };
+}
+
+export function getStoredUniversalProviders(
+  uid: string
+): UniversalProviderInstance[] {
+  const list = readAccountJson<UniversalProviderInstance[]>(
+    uid,
+    "universal_providers",
+    []
+  );
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveStoredUniversalProviders(
+  uid: string,
+  providers: UniversalProviderInstance[]
+): UniversalProviderInstance[] {
+  const sanitized = providers.map(sanitizeProviderForPersistence);
+  writeAccountJson(uid, "universal_providers", sanitized);
+  return sanitized;
+}
+
+export function getStoredModelCatalogs(
+  uid: string
+): Record<string, { fetchedAtMs: number; models: UniversalModelRecord[] }> {
+  const raw = readAccountJson<
+    Record<string, { fetchedAtMs: number; models: UniversalModelRecord[] }>
+  >(uid, "universal_model_catalogs", {});
+  return raw && typeof raw === "object" ? raw : {};
+}
+
+export function saveStoredModelCatalogForInstance(
+  uid: string,
+  instanceId: string,
+  models: UniversalModelRecord[]
+): void {
+  const current = getStoredModelCatalogs(uid);
+  current[instanceId] = {
+    fetchedAtMs: Date.now(),
+    models: models.slice(0, 500),
+  };
+  writeAccountJson(uid, "universal_model_catalogs", current);
+}
+
+export function getCapabilityDefaults(uid: string): CapabilityDefaultsMap {
+  const stored = readAccountJson<Partial<CapabilityDefaultsMap>>(
+    uid,
+    "capability_defaults",
+    {}
+  );
+  const out = { ...DEFAULT_CAPABILITY_DEFAULTS };
+  (Object.keys(DEFAULT_CAPABILITY_DEFAULTS) as UniversalCapabilityKey[]).forEach(
+    (cap) => {
+      const candidate = stored?.[cap];
+      if (candidate && typeof candidate.providerInstanceId === "string") {
+        out[cap] = {
+          ...DEFAULT_CAPABILITY_DEFAULTS[cap],
+          ...candidate,
+        };
+      }
+    }
+  );
+  return out;
+}
+
+export function saveCapabilityDefaults(
+  uid: string,
+  patch: Partial<CapabilityDefaultsMap>
+): CapabilityDefaultsMap {
+  const current = getCapabilityDefaults(uid);
+  const next: CapabilityDefaultsMap = { ...current };
+  (Object.keys(patch) as UniversalCapabilityKey[]).forEach((cap) => {
+    const val = patch[cap];
+    if (val) {
+      next[cap] = { ...current[cap], ...val };
+    }
+  });
+  writeAccountJson(uid, "capability_defaults", next);
+
+  // Sync image_generation default with ImageFileSettings when user updates image capability
+  if (patch.image_generation) {
+    const imgBinding = next.image_generation;
+    const mappedImageProvider: ImageProviderId =
+      imgBinding.providerInstanceId === "gemini" ||
+      imgBinding.providerInstanceId === "google_gemini"
+        ? "google_gemini"
+        : VALID_IMAGE_PROVIDER_IDS.has(imgBinding.providerInstanceId)
+          ? (imgBinding.providerInstanceId as ImageProviderId)
+          : getImageFileSettings(uid).imageGenProvider;
+
+    saveImageFileSettings(uid, {
+      imageGenProvider: mappedImageProvider,
+      imageGenInstanceId: imgBinding.providerInstanceId,
+      imageGenModelId: imgBinding.modelId,
+      allowExplicitImageFallback: Boolean(imgBinding.allowFallback),
+      strictFreeImageProtection: imgBinding.strictFreeOnly ?? true,
+      userCustomizedImageDefault: true,
+    });
+  }
+
+  return next;
+}
+
+/**
+ * Initializes the verified free default image generation model (Cloudflare Workers AI · FLUX.1 Schnell)
+ * on first launch or unconfigured accounts WITHOUT ever overwriting an explicit user configuration.
+ */
+export function bootstrapDefaultCapabilities(uid: string): {
+  imageFileSettings: ImageFileSettings;
+  capabilityDefaults: CapabilityDefaultsMap;
+  appliedFreeImageDefault: boolean;
+} {
+  const hasSavedImagePrefs = hasStoredBucket(uid, "image_file_settings");
+  const hasSavedCapDefaults = hasStoredBucket(uid, "capability_defaults");
+
+  let imageSettings = getImageFileSettings(uid);
+  let capDefaults = getCapabilityDefaults(uid);
+  let appliedFreeImageDefault = false;
+
+  if (!hasSavedImagePrefs && !hasSavedCapDefaults) {
+    imageSettings = saveImageFileSettings(uid, {
+      imageGenProvider: VERIFIED_FREE_IMAGE_DEFAULT.providerId,
+      imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
+      imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+      allowExplicitImageFallback: false,
+      strictFreeImageProtection: true,
+      userCustomizedImageDefault: false,
+    });
+    capDefaults = {
+      ...capDefaults,
+      image_generation: {
+        providerInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
+        modelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+        protocol: "cloudflare_workers_ai",
+        allowFallback: false,
+        strictFreeOnly: true,
+      },
+    };
+    writeAccountJson(uid, "capability_defaults", capDefaults);
+    appliedFreeImageDefault = true;
+  } else if (hasSavedImagePrefs && !hasSavedCapDefaults) {
+    // Preserve existing user image choice inside capability_defaults
+    capDefaults = {
+      ...capDefaults,
+      image_generation: {
+        providerInstanceId:
+          imageSettings.imageGenInstanceId ||
+          (imageSettings.imageGenProvider === "google_gemini"
+            ? "gemini"
+            : imageSettings.imageGenProvider),
+        modelId: imageSettings.imageGenModelId,
+        allowFallback: Boolean(imageSettings.allowExplicitImageFallback),
+        strictFreeOnly:
+          imageSettings.strictFreeImageProtection ??
+          imageSettings.imageGenProvider === "cloudflare",
+      },
+    };
+    writeAccountJson(uid, "capability_defaults", capDefaults);
+  }
+
+  return {
+    imageFileSettings: imageSettings,
+    capabilityDefaults: capDefaults,
+    appliedFreeImageDefault,
+  };
+}
+
 export function wipeUidAccountData(uid: string): void {
   const buckets: AccountBucket[] = [
     "memories",
@@ -302,11 +679,20 @@ export function wipeUidAccountData(uid: string): void {
     "image_slots_meta",
     "quota_states",
     "backup_history",
+    "app_update_settings",
+    "universal_providers",
+    "capability_defaults",
+    "universal_model_catalogs",
   ];
   for (const bucket of buckets) {
     removeAccountBucket(uid, bucket);
   }
   const safeUid = sanitizeSegment(uid);
+  void removePersistentValueNative(`jarvis_active_provider_${safeUid}`);
+  void removePersistentValueNative(`jarvis_provider_prefs_${safeUid}_groq`);
+  void removePersistentValueNative(`jarvis_provider_prefs_${safeUid}_openai`);
+  void removePersistentValueNative(`jarvis_provider_prefs_${safeUid}_gemini`);
+
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       const toDelete: string[] = [];

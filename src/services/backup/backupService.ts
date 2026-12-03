@@ -1,4 +1,7 @@
-import type { BackupMetadataRecord } from "../../types/jarvis";
+import type {
+  BackupMetadataRecord,
+  UniversalProviderInstance,
+} from "../../types/jarvis";
 import {
   getCustomInstructions,
   saveCustomInstructions,
@@ -6,13 +9,17 @@ import {
 import {
   appendBackupHistory,
   getBackupHistory,
+  getCapabilityDefaults,
   getImageFileSettings,
   getMemoryLimitsConfig,
   getNeuralSettings,
+  getStoredUniversalProviders,
   getVoiceApiSettings,
+  saveCapabilityDefaults,
   saveImageFileSettings,
   saveMemoryLimitsConfig,
   saveNeuralSettings,
+  saveStoredUniversalProviders,
   saveVoiceApiSettings,
 } from "../localAccountStore";
 import {
@@ -21,6 +28,9 @@ import {
 } from "../memoryService";
 import {
   getLocalActiveProvider,
+  getLocalApiKey,
+  getScopedApiKey,
+  getUniversalSlotKey,
   setLocalActiveProvider,
 } from "../secureKeyStorage";
 import {
@@ -44,6 +54,35 @@ import type {
 } from "./types";
 import { BACKUP_FORMAT_VERSION } from "./types";
 
+function sanitizeUniversalProvidersForBackup(
+  list: UniversalProviderInstance[]
+): UniversalProviderInstance[] {
+  return list.map((p) => ({
+    ...p,
+    keySlots: (p.keySlots || []).map((slot) => ({
+      ...slot,
+      hasKey: false,
+      maskedKey: "",
+    })),
+    discoveredModels: [],
+    customHttp: p.customHttp
+      ? {
+          ...p.customHttp,
+          extraHeaders: p.customHttp.extraHeaders
+            ? Object.fromEntries(
+                Object.entries(p.customHttp.extraHeaders).filter(
+                  ([k]) =>
+                    !/^(authorization|x-api-key|xi-api-key|api-key)$/i.test(
+                      k.trim()
+                    )
+                )
+              )
+            : undefined,
+        }
+      : undefined,
+  }));
+}
+
 export async function buildBackupPayloadForUid(
   uid: string
 ): Promise<JarvisBackupPayload> {
@@ -54,6 +93,8 @@ export async function buildBackupPayloadForUid(
   const voiceApiSettings = getVoiceApiSettings(uid);
   const imageFileSettings = getImageFileSettings(uid);
   const activeProvider = getLocalActiveProvider(uid) ?? undefined;
+  const storedUniversal = getStoredUniversalProviders(uid);
+  const capabilityDefaults = getCapabilityDefaults(uid);
 
   // Strictly exclude API keys, OAuth tokens, passwords, and temporary media
   const core: Omit<JarvisBackupPayload, "createdAtMs" | "contentHash"> = {
@@ -68,6 +109,10 @@ export async function buildBackupPayloadForUid(
         memoryLimits,
         voiceApiSettings,
         imageFileSettings,
+        ...(storedUniversal.length > 0
+          ? { universalProviders: sanitizeUniversalProvidersForBackup(storedUniversal) }
+          : {}),
+        capabilityDefaults,
       },
     },
   };
@@ -224,11 +269,17 @@ export async function removeDriveBackup(
   await deleteDriveBackup(token, fileId);
 }
 
+export interface RestoreOutcome {
+  restoredMemories: number;
+  restoredAtMs: number;
+  missingCredentialsFor: string[];
+}
+
 export async function restoreFromDriveBackup(params: {
   uid: string;
   fileId: string;
   passphrase: string;
-}): Promise<{ restoredMemories: number; restoredAtMs: number }> {
+}): Promise<RestoreOutcome> {
   const token = getValidGoogleDriveToken(params.uid);
   if (!token) {
     throw new Error("Google Drive is not connected.");
@@ -249,7 +300,7 @@ export async function restoreFromEncryptedEnvelope(params: {
   uid: string;
   envelope: EncryptedBackupEnvelope;
   passphrase: string;
-}): Promise<{ restoredMemories: number; restoredAtMs: number }> {
+}): Promise<RestoreOutcome> {
   const { uid, envelope, passphrase } = params;
   const payload = await decryptBackupEnvelope(envelope, passphrase, uid);
 
@@ -262,6 +313,8 @@ export async function restoreFromEncryptedEnvelope(params: {
     voiceApiSettings: getVoiceApiSettings(uid),
     imageFileSettings: getImageFileSettings(uid),
     activeProvider: getLocalActiveProvider(uid),
+    universalProviders: getStoredUniversalProviders(uid),
+    capabilityDefaults: getCapabilityDefaults(uid),
   };
 
   try {
@@ -285,11 +338,63 @@ export async function restoreFromEncryptedEnvelope(params: {
       if (prefs.activeProvider) {
         setLocalActiveProvider(uid, prefs.activeProvider);
       }
+      if (Array.isArray(prefs.universalProviders)) {
+        saveStoredUniversalProviders(uid, prefs.universalProviders);
+      }
+      if (prefs.capabilityDefaults) {
+        saveCapabilityDefaults(uid, prefs.capabilityDefaults);
+      }
+    }
+
+    const missingCredentialsFor: string[] = [];
+    const activeChat = getLocalActiveProvider(uid);
+    if (activeChat === "groq" || activeChat === "openai") {
+      const key = await getLocalApiKey(uid, activeChat);
+      if (!key.trim()) {
+        missingCredentialsFor.push(
+          activeChat === "groq" ? "Groq Chat API key" : "OpenAI Chat API key"
+        );
+      }
+    }
+    const restoredImg = getImageFileSettings(uid);
+    if (
+      restoredImg.imageGenProvider === "cloudflare" &&
+      restoredImg.cloudflareAuthMode === "byok_keystore"
+    ) {
+      const cfToken = await getScopedApiKey(uid, "cloudflare_api_token");
+      if (!cfToken.trim()) {
+        missingCredentialsFor.push("Cloudflare Workers AI BYOK API Token");
+      }
+    }
+    const restoredVoice = getVoiceApiSettings(uid);
+    if (restoredVoice.providerId === "elevenlabs") {
+      const k = await getScopedApiKey(uid, "voice_elevenlabs");
+      if (!k.trim()) missingCredentialsFor.push("ElevenLabs Voice API key");
+    } else if (restoredVoice.providerId === "openai") {
+      const k = await getScopedApiKey(uid, "voice_openai");
+      if (!k.trim()) missingCredentialsFor.push("OpenAI Voice API key");
+    }
+
+    const restoredUniversal = getStoredUniversalProviders(uid);
+    for (const uprov of restoredUniversal) {
+      if (!uprov.enabled || !uprov.requiresApiKey) continue;
+      let hasAnySlotKey = false;
+      for (const slot of uprov.keySlots || []) {
+        const k = await getUniversalSlotKey(uid, uprov.instanceId, slot.slotId);
+        if (k.trim()) {
+          hasAnySlotKey = true;
+          break;
+        }
+      }
+      if (!hasAnySlotKey) {
+        missingCredentialsFor.push(`${uprov.displayName} API key`);
+      }
     }
 
     return {
       restoredMemories: restoredMemories.length,
       restoredAtMs: Date.now(),
+      missingCredentialsFor,
     };
   } catch (err) {
     // Rollback atomically to pre-restore snapshot
@@ -299,6 +404,8 @@ export async function restoreFromEncryptedEnvelope(params: {
     saveMemoryLimitsConfig(uid, snapshot.memoryLimits);
     saveVoiceApiSettings(uid, snapshot.voiceApiSettings);
     saveImageFileSettings(uid, snapshot.imageFileSettings);
+    saveStoredUniversalProviders(uid, snapshot.universalProviders);
+    saveCapabilityDefaults(uid, snapshot.capabilityDefaults);
     if (snapshot.activeProvider) {
       setLocalActiveProvider(uid, snapshot.activeProvider);
     }

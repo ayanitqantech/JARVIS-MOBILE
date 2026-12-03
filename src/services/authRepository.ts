@@ -166,20 +166,84 @@ export async function refreshCurrentUser(): Promise<AuthenticatedUser | null> {
   return toAuthenticatedUser(auth.currentUser);
 }
 
+export type AuthorizedSessionStatus =
+  | "authorized"
+  | "offline_cached"
+  | "reauth_required"
+  | "unverified";
+
+export interface AuthorizedSessionCheck {
+  status: AuthorizedSessionStatus;
+  reason?: string;
+}
+
+const REAUTH_ERROR_CODES = new Set([
+  "auth/id-token-revoked",
+  "auth/user-token-expired",
+  "auth/user-disabled",
+  "auth/invalid-user-token",
+  "auth/user-not-found",
+]);
+
+export async function checkAuthorizedSessionState(
+  expectedUid: string
+): Promise<AuthorizedSessionCheck> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== expectedUid) {
+    return { status: "reauth_required", reason: "Session ended. Please sign in again." };
+  }
+  if (!currentUser.isAnonymous && !currentUser.emailVerified) {
+    return {
+      status: "unverified",
+      reason: "Verify your email address to access your JARVIS account.",
+    };
+  }
+
+  try {
+    const tokenResult = await currentUser.getIdTokenResult();
+    if (!currentUser.isAnonymous && tokenResult.claims.email_verified !== true) {
+      const refreshed = await currentUser.getIdTokenResult(true);
+      if (refreshed.claims.email_verified !== true) {
+        return {
+          status: "unverified",
+          reason: "Email verification claim is not active yet.",
+        };
+      }
+    }
+    return { status: "authorized" };
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: string }).code)
+        : "";
+    if (REAUTH_ERROR_CODES.has(code)) {
+      return {
+        status: "reauth_required",
+        reason: "Your login session expired or was revoked. Please sign in again.",
+      };
+    }
+    const isOffline =
+      code === "auth/network-request-failed" ||
+      (typeof navigator !== "undefined" && navigator.onLine === false);
+    if (isOffline) {
+      return {
+        status: "offline_cached",
+        reason: "Offline mode: using cached account session and local storage.",
+      };
+    }
+    // Transient network error: keep cached UID usable for local features rather than locking the user out
+    return {
+      status: "offline_cached",
+      reason: "Unable to verify session with server right now; local data remains available.",
+    };
+  }
+}
+
 export async function ensureFreshAuthorizedToken(
   expectedUid: string
 ): Promise<boolean> {
-  const currentUser = auth.currentUser;
-  if (!currentUser || currentUser.uid !== expectedUid) return false;
-  if (currentUser.isAnonymous) return true;
-  if (!currentUser.emailVerified) return false;
-
-  const tokenResult = await currentUser.getIdTokenResult();
-  if (tokenResult.claims.email_verified !== true) {
-    const refreshed = await currentUser.getIdTokenResult(true);
-    return refreshed.claims.email_verified === true;
-  }
-  return true;
+  const res = await checkAuthorizedSessionState(expectedUid);
+  return res.status === "authorized" || res.status === "offline_cached";
 }
 
 export async function updateUserDisplayName(name: string): Promise<void> {
