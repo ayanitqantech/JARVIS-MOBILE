@@ -18,7 +18,6 @@ import {
   getImageModelsForProvider,
 } from "../../services/image/imageModelRegistry";
 import {
-  clearCloudflareToken,
   fetchUnifiedImageStatus,
   runPaidServerImageGenTest,
   saveCloudflareConfig,
@@ -51,6 +50,7 @@ import type {
 interface ImageFileSettingsPanelProps {
   uid: string;
   onSettingsChanged?: (next: ImageFileSettings) => void;
+  onOpenAiProviders?: () => void;
 }
 
 const VALIDATION_BADGE_MAP: Record<
@@ -94,6 +94,7 @@ const VALIDATION_BADGE_MAP: Record<
 export function ImageFileSettingsPanel({
   uid,
   onSettingsChanged,
+  onOpenAiProviders,
 }: ImageFileSettingsPanelProps) {
   const [imageFileSettings, setImageFileSettings] = useState<ImageFileSettings>(
     () => getImageFileSettings(uid)
@@ -113,11 +114,10 @@ export function ImageFileSettingsPanel({
   const [tempUsageLabel, setTempUsageLabel] = useState("");
   const [paidTestOpen, setPaidTestOpen] = useState(false);
 
-  // Cloudflare drafts (token held in state only during editing, saved to Keystore)
+  // Cloudflare non-secret routing prefs (API token managed in AI Providers & Models)
   const [cfAccountIdInput, setCfAccountIdInput] = useState(
     () => getImageFileSettings(uid).cloudflareAccountId
   );
-  const [cfTokenInput, setCfTokenInput] = useState("");
   const [cfWorkerUrlInput, setCfWorkerUrlInput] = useState(
     () => getImageFileSettings(uid).cloudflareWorkerUrl
   );
@@ -134,7 +134,9 @@ export function ImageFileSettingsPanel({
         ensureUniversalProvidersInitialized(uid),
       ]);
       setUnifiedStatus(status);
-      setUniversalInstances(instances);
+      setUniversalInstances(
+        Array.from(new Map(instances.map((p) => [p.instanceId, p])).values())
+      );
       const usage = getStorageUsageReport(uid);
       setTempUsageLabel(
         `${usage.tempMediaCount} cached image(s) (${formatBytesCompact(
@@ -151,7 +153,6 @@ export function ImageFileSettingsPanel({
     setImageFileSettings(loaded);
     setCfAccountIdInput(loaded.cloudflareAccountId);
     setCfWorkerUrlInput(loaded.cloudflareWorkerUrl);
-    setCfTokenInput("");
     void refresh();
   }, [uid, refresh]);
 
@@ -244,18 +245,16 @@ export function ImageFileSettingsPanel({
         uid,
         authMode: imageFileSettings.cloudflareAuthMode,
         accountId: cfAccountIdInput,
-        apiToken: cfTokenInput.trim() || undefined,
         workerUrl: cfWorkerUrlInput,
       });
-      setCfTokenInput("");
       const updated = getImageFileSettings(uid);
       setImageFileSettings(updated);
       onSettingsChanged?.(updated);
       setCfFeedback({
         ok: true,
         text: res.hasToken
-          ? `Cloudflare configuration saved. BYOK token encrypted (${res.maskedToken}).`
-          : "Cloudflare settings saved.",
+          ? `Cloudflare routing saved. Active key slot verified (${res.maskedToken}).`
+          : "Cloudflare routing settings saved.",
       });
       await refresh();
     } catch (err) {
@@ -279,28 +278,11 @@ export function ImageFileSettingsPanel({
         uid,
         authMode: imageFileSettings.cloudflareAuthMode,
         accountId: cfAccountIdInput,
-        apiToken: cfTokenInput.trim() || undefined,
         workerUrl: cfWorkerUrlInput,
       });
       setCfFeedback({
         ok: res.ok,
         text: res.ok ? `${res.message} (${res.latencyMs} ms)` : res.message,
-      });
-      await refresh();
-    } finally {
-      setCfBusy(false);
-    }
-  };
-
-  const handleClearCfToken = async () => {
-    setCfBusy(true);
-    setCfFeedback(null);
-    try {
-      await clearCloudflareToken(uid);
-      setCfTokenInput("");
-      setCfFeedback({
-        ok: true,
-        text: "Removed Cloudflare BYOK token from Android Keystore.",
       });
       await refresh();
     } finally {
@@ -323,13 +305,20 @@ export function ImageFileSettingsPanel({
     (p) => p.instanceId === activeImageInstanceId
   );
   const imageCapableInstances = universalInstances.filter(
-    (p) => p.enabled && p.capabilities.image_generation
+    (p) =>
+      p.enabled &&
+      p.providerType !== "elevenlabs" &&
+      p.capabilities.image_generation
   );
   const visionCapableInstances = universalInstances.filter(
-    (p) => p.enabled && p.capabilities.vision
+    (p) =>
+      p.enabled && p.providerType !== "elevenlabs" && p.capabilities.vision
   );
   const docCapableInstances = universalInstances.filter(
-    (p) => p.enabled && (p.capabilities.document_analysis || p.capabilities.chat)
+    (p) =>
+      p.enabled &&
+      p.providerType !== "elevenlabs" &&
+      (p.capabilities.document_analysis || p.capabilities.chat)
   );
   const modelsForSelectedProvider = getImageModelsForProvider(
     imageFileSettings.imageGenProvider,
@@ -583,51 +572,39 @@ export function ImageFileSettingsPanel({
               />
             </div>
 
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label
-                  htmlFor="cf-api-token"
-                  className="text-[11px] font-medium text-slate-300"
+            <div className="rounded-xl border border-white/8 bg-[#081326] px-3 py-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="text-slate-300 font-medium">
+                  Workers AI API Token
+                </span>
+                <span
+                  className={`font-mono text-[11px] ${
+                    cfStatus?.hasByokToken
+                      ? "text-emerald-300"
+                      : "text-amber-300"
+                  }`}
                 >
-                  Workers AI API Token (Encrypted in Keystore)
-                </label>
-                {cfStatus?.hasByokToken && (
-                  <span className="font-mono text-[10px] text-emerald-300">
-                    Saved: {cfStatus.maskedByokToken}
-                  </span>
-                )}
+                  {cfStatus?.hasByokToken
+                    ? cfStatus.maskedByokToken
+                    : "Not configured"}
+                </span>
               </div>
-              <input
-                id="cf-api-token"
-                type="password"
-                autoComplete="off"
-                value={cfTokenInput}
-                onChange={(e) => setCfTokenInput(e.target.value)}
-                placeholder={
-                  cfStatus?.hasByokToken
-                    ? "Enter new token to replace stored token"
-                    : "Paste Cloudflare API Token (Workers AI:Read/Edit)"
-                }
-                className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-              />
-              <p className="mt-1 flex items-center gap-1 text-[10px] text-slate-400">
+              <p className="flex items-center gap-1 text-[10px] text-slate-400">
                 <ShieldCheck className="h-3 w-3 text-sky-300 shrink-0" />
                 <span>
-                  Stored inside Android Keystore &quot;cloudflare&quot; namespace; never backed up or logged.
+                  Managed centrally in AI Providers &amp; Models (encrypted on device).
                 </span>
               </p>
+              {onOpenAiProviders && (
+                <button
+                  type="button"
+                  onClick={onOpenAiProviders}
+                  className="min-h-[36px] w-full rounded-xl border border-sky-400/30 bg-sky-500/15 px-3 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  Manage Key in AI Providers &amp; Models
+                </button>
+              )}
             </div>
-
-            {cfStatus?.hasByokToken && (
-              <button
-                type="button"
-                disabled={cfBusy}
-                onClick={() => void handleClearCfToken()}
-                className="min-h-[36px] w-full rounded-xl border border-rose-400/25 bg-rose-500/10 text-[11px] font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
-              >
-                Remove Stored Cloudflare Token
-              </button>
-            )}
           </div>
         )}
 

@@ -10,6 +10,7 @@ import {
   saveStoredModelCatalogForInstance,
 } from "../localAccountStore";
 import { discoverAnthropicModels } from "./adapters/anthropicAdapter";
+import { discoverElevenLabsVoices } from "./adapters/elevenLabsAdapter";
 import { discoverOpenAICompatibleModels } from "./adapters/openaiCompatibleAdapter";
 import { discoverOpenRouterModels } from "./adapters/openRouterAdapter";
 import { discoverPollinationsImageModels } from "./adapters/pollinationsHfCustomAdapter";
@@ -88,6 +89,9 @@ export function filterModelsByCapability(
 ): UniversalModelRecord[] {
   return models.filter((m) => {
     if (options?.freeOnly && m.pricingTier !== "free") {
+      return false;
+    }
+    if (m.providerType === "elevenlabs" && capability !== "tts") {
       return false;
     }
     if (capability === "image_generation") {
@@ -394,6 +398,15 @@ export async function discoverInstanceModels(params: {
       providerInstanceId: instance.instanceId,
       signal,
     });
+  } else if (instance.protocol === "elevenlabs_tts") {
+    if (apiKey?.trim()) {
+      live = await discoverElevenLabsVoices({
+        baseUrl: instance.baseUrl,
+        apiKey: apiKey.trim(),
+        providerInstanceId: instance.instanceId,
+        signal,
+      });
+    }
   } else if (instance.protocol === "custom_http") {
     live = await discoverCustomHttpModels({
       instance,

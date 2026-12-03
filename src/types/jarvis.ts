@@ -13,6 +13,7 @@ export type BuiltInProviderId =
   | "fireworks"
   | "huggingface"
   | "pollinations"
+  | "elevenlabs"
   | "openai_compatible"
   | "custom_http";
 
@@ -26,6 +27,7 @@ export type ApiProtocolId =
   | "cloudflare_workers_ai"
   | "huggingface_inference"
   | "pollinations"
+  | "elevenlabs_tts"
   | "custom_http";
 
 export type UniversalCapabilityKey =
@@ -655,3 +657,26 @@ export interface UniversalProviderTemplate {
   curatedModels: UniversalModelRecord[];
 }
 
+export interface CredentialMigrationConflict {
+  id: string;
+  sourceSlot: string;
+  targetInstanceId: string;
+  targetSlotId: string;
+  maskedLegacyKey: string;
+  maskedCanonicalKey: string;
+  detectedAtMs: number;
+  resolved: boolean;
+  resolution?: "kept_canonical" | "imported_secondary" | "replaced_primary";
+}
+
+export interface ProviderMigrationDiagnostics {
+  lastRunAtMs: number;
+  migratedSources: string[];
+  duplicateInstancesMerged: Array<{
+    fromId: string;
+    intoId: string;
+    displayName: string;
+    mergedAtMs: number;
+  }>;
+  conflicts: CredentialMigrationConflict[];
+}

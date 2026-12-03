@@ -21,7 +21,13 @@ import {
   saveThreadImageInteractionState,
 } from "./mediaStore";
 import { extractCleanErrorMessage } from "./providers/systemPromptBuilder";
-import { executeUniversalDirectImageGeneration } from "./providers/universalProviderService";
+import {
+  ensureUniversalProvidersInitialized,
+  executeUniversalDirectImageGeneration,
+  removeProviderKeySlot,
+  saveProviderKeySlot,
+  updateUniversalProviderInstance,
+} from "./providers/universalProviderService";
 import {
   recordSlotFailure,
   recordSlotSuccess,
@@ -30,9 +36,9 @@ import {
 import {
   getScopedApiKey,
   maskApiKey,
+  readUniversalSlotKeyWithStatus,
   removeScopedApiKey,
   sanitizeSecretString,
-  setScopedApiKey,
 } from "./secureKeyStorage";
 
 export const DEFAULT_LIGHTWEIGHT_IMAGE_MODEL = "gemini-3.1-flash-lite-image";
@@ -475,12 +481,41 @@ export async function getServerImageGenStatus(): Promise<ServerImageStatusView> 
   }
 }
 
+async function resolveCloudflareByokToken(uid: string): Promise<string> {
+  try {
+    const providers = await ensureUniversalProvidersInitialized(uid);
+    const cfInst = providers.find((p) => p.instanceId === "cloudflare");
+    if (cfInst) {
+      const enabledSlots = [...(cfInst.keySlots || [])]
+        .filter((s) => s.enabled)
+        .sort((a, b) => {
+          if (a.slotId === cfInst.activeSlotId && b.slotId !== cfInst.activeSlotId) {
+            return -1;
+          }
+          if (b.slotId === cfInst.activeSlotId && a.slotId !== cfInst.activeSlotId) {
+            return 1;
+          }
+          return (a.priority || 99) - (b.priority || 99);
+        });
+      for (const slot of enabledSlots) {
+        const res = await readUniversalSlotKeyWithStatus(uid, "cloudflare", slot.slotId);
+        if (res.value.trim()) {
+          return res.value.trim();
+        }
+      }
+    }
+  } catch {
+    // Fall back safely to scoped legacy token read
+  }
+  return (await getScopedApiKey(uid, "cloudflare_api_token")).trim();
+}
+
 export async function fetchUnifiedImageStatus(
   uid: string
 ): Promise<UnifiedImageProviderStatus> {
   const [gemini, byokToken] = await Promise.all([
     getServerImageGenStatus(),
-    getScopedApiKey(uid, "cloudflare_api_token"),
+    resolveCloudflareByokToken(uid),
   ]);
 
   let serverConfigured = false;
@@ -535,10 +570,20 @@ export async function saveCloudflareConfig(params: {
     ...(accountId !== undefined ? { cloudflareAccountId: accountId.trim() } : {}),
     ...(workerUrl !== undefined ? { cloudflareWorkerUrl: workerUrl.trim() } : {}),
   });
-  if (typeof apiToken === "string" && apiToken.trim()) {
-    await setScopedApiKey(uid, "cloudflare_api_token", apiToken.trim());
+  if (accountId !== undefined) {
+    await updateUniversalProviderInstance(uid, "cloudflare", {
+      accountId: accountId.trim(),
+    }).catch(() => undefined);
   }
-  const current = await getScopedApiKey(uid, "cloudflare_api_token");
+  if (typeof apiToken === "string" && apiToken.trim()) {
+    await saveProviderKeySlot(uid, "cloudflare", {
+      slotId: "primary",
+      label: "Primary Key",
+      apiKey: apiToken.trim(),
+      makePrimary: true,
+    });
+  }
+  const current = await resolveCloudflareByokToken(uid);
   return {
     hasToken: Boolean(current.trim()),
     maskedToken: maskApiKey(current),
@@ -546,6 +591,13 @@ export async function saveCloudflareConfig(params: {
 }
 
 export async function clearCloudflareToken(uid: string): Promise<void> {
+  const providers = await ensureUniversalProvidersInitialized(uid);
+  const cfInst = providers.find((p) => p.instanceId === "cloudflare");
+  if (cfInst) {
+    for (const slot of cfInst.keySlots || []) {
+      await removeProviderKeySlot(uid, "cloudflare", slot.slotId).catch(() => undefined);
+    }
+  }
   await removeScopedApiKey(uid, "cloudflare_api_token");
   resetSlotAttention(uid, "cloudflare_image");
 }
@@ -566,8 +618,7 @@ export async function testCloudflareConnection(params: {
   const authMode = params.authMode || settings.cloudflareAuthMode;
   const storedToken =
     authMode === "byok_keystore"
-      ? params.apiToken?.trim() ||
-        (await getScopedApiKey(params.uid, "cloudflare_api_token"))
+      ? params.apiToken?.trim() || (await resolveCloudflareByokToken(params.uid))
       : undefined;
 
   try {
@@ -951,10 +1002,10 @@ export async function generateImageWithSlots(params: {
         bodyPayload.cloudflareWorkerUrl = savedPrefs.cloudflareWorkerUrl;
       }
       if (savedPrefs.cloudflareAuthMode === "byok_keystore") {
-        const cfToken = await getScopedApiKey(uid, "cloudflare_api_token");
+        const cfToken = await resolveCloudflareByokToken(uid);
         if (!cfToken.trim()) {
           throw new Error(
-            "Cloudflare API token is missing from device Keystore. Add it in Settings > Image & File APIs."
+            "Cloudflare API token is missing from device Keystore. Add it in Settings > AI Providers & Models."
           );
         }
         bodyPayload.cloudflareApiToken = cfToken.trim();

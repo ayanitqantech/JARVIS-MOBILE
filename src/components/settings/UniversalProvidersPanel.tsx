@@ -40,8 +40,11 @@ import {
   createUniversalProviderInstance,
   deleteUniversalProviderInstance,
   ensureUniversalProvidersInitialized,
+  getMigrationDiagnosticsSnapshot,
+  normalizeEndpointUrl,
   refreshInstanceModelsAndCredits,
   removeProviderKeySlot,
+  resolveCredentialMigrationConflict,
   saveProviderKeySlot,
   setCapabilityDefaultBinding,
   testUniversalProviderInstance,
@@ -54,8 +57,8 @@ import type {
   CapabilityDefaultsMap,
   CustomHttpProtocolConfig,
   ImageFileSettings,
-  ImageProviderId,
   ProviderApiKeySlot,
+  ProviderMigrationDiagnostics,
   UniversalCapabilityKey,
   UniversalModelRecord,
   UniversalProviderInstance,
@@ -127,10 +130,13 @@ const PROTOCOL_LABELS: Record<ApiProtocolId, string> = {
   cloudflare_workers_ai: "Workers AI",
   huggingface_inference: "HF Router",
   pollinations: "Pollinations API",
+  elevenlabs_tts: "ElevenLabs TTS",
   custom_http: "Custom HTTPS",
 };
 
 const TEMPLATE_ORDER: BuiltInProviderId[] = [
+  "openai_compatible",
+  "custom_http",
   "openrouter",
   "openai",
   "anthropic",
@@ -142,9 +148,8 @@ const TEMPLATE_ORDER: BuiltInProviderId[] = [
   "fireworks",
   "huggingface",
   "pollinations",
+  "elevenlabs",
   "gemini",
-  "openai_compatible",
-  "custom_http",
 ];
 
 function formatInstanceStatus(inst: UniversalProviderInstance): {
@@ -180,6 +185,11 @@ export function UniversalProvidersPanel({
   );
   const [imageSettings, setImageSettings] = useState<ImageFileSettings>(() =>
     getImageFileSettings(uid)
+  );
+  const [migrationDiag, setMigrationDiag] =
+    useState<ProviderMigrationDiagnostics | null>(null);
+  const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(
+    null
   );
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -227,15 +237,15 @@ export function UniversalProvidersPanel({
   // Add Provider Wizard state
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addTemplateType, setAddTemplateType] =
-    useState<BuiltInProviderId>("openrouter");
+    useState<BuiltInProviderId>("openai_compatible");
   const [addDisplayName, setAddDisplayName] = useState(
-    UNIVERSAL_PROVIDER_TEMPLATES.openrouter.displayName
+    UNIVERSAL_PROVIDER_TEMPLATES.openai_compatible.displayName
   );
   const [addBaseUrl, setAddBaseUrl] = useState(
-    UNIVERSAL_PROVIDER_TEMPLATES.openrouter.defaultBaseUrl
+    UNIVERSAL_PROVIDER_TEMPLATES.openai_compatible.defaultBaseUrl
   );
   const [addProtocol, setAddProtocol] = useState<ApiProtocolId>(
-    UNIVERSAL_PROVIDER_TEMPLATES.openrouter.defaultProtocol
+    UNIVERSAL_PROVIDER_TEMPLATES.openai_compatible.defaultProtocol
   );
   const [addAccountId, setAddAccountId] = useState("");
   const [addApiKey, setAddApiKey] = useState("");
@@ -247,9 +257,13 @@ export function UniversalProvidersPanel({
     setLoading(true);
     try {
       const list = await ensureUniversalProvidersInitialized(uid);
-      setInstances(list);
+      const deduped = Array.from(
+        new Map(list.map((p) => [p.instanceId, p])).values()
+      );
+      setInstances(deduped);
       setCapDefaults(getCapabilityDefaults(uid));
       setImageSettings(getImageFileSettings(uid));
+      setMigrationDiag(getMigrationDiagnosticsSnapshot(uid));
     } finally {
       setLoading(false);
     }
@@ -289,7 +303,49 @@ export function UniversalProvidersPanel({
   const notifyParent = () => {
     setCapDefaults(getCapabilityDefaults(uid));
     setImageSettings(getImageFileSettings(uid));
+    setMigrationDiag(getMigrationDiagnosticsSnapshot(uid));
     onStateChanged?.();
+  };
+
+  const handleResolveConflict = async (
+    conflictId: string,
+    resolution: "keep_canonical" | "import_secondary" | "replace_primary"
+  ) => {
+    setResolvingConflictId(conflictId);
+    setFeedback(null);
+    try {
+      const res = await resolveCredentialMigrationConflict(
+        uid,
+        conflictId,
+        resolution
+      );
+      setMigrationDiag(res.diagnostics);
+      setInstances(
+        Array.from(
+          new Map(res.providers.map((p) => [p.instanceId, p])).values()
+        )
+      );
+      setFeedback({
+        ok: true,
+        text:
+          resolution === "import_secondary"
+            ? "Imported legacy credential into an additional failover key slot without overwriting the primary slot."
+            : resolution === "replace_primary"
+              ? "Promoted legacy credential to Primary Key and preserved the previous key in a backup slot."
+              : "Confirmed canonical Primary Key without deleting existing stored credentials.",
+      });
+      notifyParent();
+    } catch (err) {
+      setFeedback({
+        ok: false,
+        text:
+          err instanceof Error
+            ? sanitizeSecretString(err.message)
+            : "Unable to resolve credential conflict.",
+      });
+    } finally {
+      setResolvingConflictId(null);
+    }
   };
 
   const openConfigureModal = (inst: UniversalProviderInstance) => {
@@ -759,6 +815,32 @@ export function UniversalProvidersPanel({
     (p) => p.instanceId === imageBinding.providerInstanceId
   );
 
+  const unresolvedConflicts = useMemo(
+    () => (migrationDiag?.conflicts || []).filter((c) => !c.resolved),
+    [migrationDiag]
+  );
+
+  const existingDuplicateBuiltIn = useMemo(() => {
+    if (
+      addTemplateType === "openai_compatible" ||
+      addTemplateType === "custom_http"
+    ) {
+      return null;
+    }
+    const tpl = UNIVERSAL_PROVIDER_TEMPLATES[addTemplateType];
+    const normNew = normalizeEndpointUrl(addBaseUrl);
+    const normTpl = normalizeEndpointUrl(tpl.defaultBaseUrl);
+    return (
+      instances.find(
+        (p) =>
+          p.providerType === addTemplateType &&
+          (normalizeEndpointUrl(p.baseUrl) === normNew ||
+            normNew === normTpl ||
+            !normNew)
+      ) || null
+    );
+  }, [addTemplateType, addBaseUrl, instances]);
+
   return (
     <div className="space-y-4">
       <div className="flex items-start justify-between gap-3 px-1">
@@ -767,7 +849,7 @@ export function UniversalProvidersPanel({
             AI Providers &amp; Models
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Configure any provider, rotate encrypted keys on-device, and bind separate defaults per capability.
+            Single source of truth for all provider credentials, key rotation slots, and capability defaults.
           </p>
         </div>
         <button
@@ -794,6 +876,82 @@ export function UniversalProvidersPanel({
             <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
           )}
           <span className="break-words">{feedback.text}</span>
+        </div>
+      )}
+
+      {unresolvedConflicts.length > 0 && (
+        <div className="space-y-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/10 p-4">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-amber-100">
+                Credential Migration Review ({unresolvedConflicts.length})
+              </p>
+              <p className="mt-0.5 text-[11px] text-amber-200/90 leading-relaxed">
+                Both a legacy credential and a different canonical key exist on this device. Neither key was overwritten or deleted. Choose how to keep them:
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {unresolvedConflicts.map((conflict) => {
+              const busyConflict = resolvingConflictId === conflict.id;
+              return (
+                <div
+                  key={conflict.id}
+                  className="rounded-xl border border-amber-400/25 bg-[#040B18] p-3 space-y-2 text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-white">
+                      {conflict.targetInstanceId} (from {conflict.sourceSlot})
+                    </span>
+                    <span className="font-mono text-amber-200">
+                      Canonical {conflict.maskedCanonicalKey} vs Legacy{" "}
+                      {conflict.maskedLegacyKey}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={busyConflict}
+                      onClick={() =>
+                        void handleResolveConflict(
+                          conflict.id,
+                          "import_secondary"
+                        )
+                      }
+                      className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                    >
+                      Add Legacy as Backup Slot
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyConflict}
+                      onClick={() =>
+                        void handleResolveConflict(conflict.id, "keep_canonical")
+                      }
+                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                    >
+                      Keep Canonical Primary
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyConflict}
+                      onClick={() =>
+                        void handleResolveConflict(
+                          conflict.id,
+                          "replace_primary"
+                        )
+                      }
+                      className="rounded-lg border border-amber-400/35 bg-amber-500/20 px-2.5 py-1.5 font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                    >
+                      Use Legacy as Primary
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -869,6 +1027,9 @@ export function UniversalProvidersPanel({
               const binding = capDefaults[cap];
               const compatibleProviders = instances.filter((inst) => {
                 if (!inst.enabled) return false;
+                if (inst.providerType === "elevenlabs" && cap !== "tts") {
+                  return false;
+                }
                 if (inst.capabilities[cap]) return true;
                 return (
                   filterModelsByCapability(
@@ -1775,9 +1936,30 @@ export function UniversalProvidersPanel({
               </div>
             )}
 
+            {existingDuplicateBuiltIn && (
+              <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 space-y-2 text-xs text-amber-100">
+                <p className="leading-relaxed">
+                  <strong>{existingDuplicateBuiltIn.displayName}</strong> is already configured for this endpoint. Add additional API key slots inside its Configure modal, or enter a different custom HTTPS base URL.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = existingDuplicateBuiltIn;
+                    setAddModalOpen(false);
+                    setAddError(null);
+                    setAddApiKey("");
+                    openConfigureModal(target);
+                  }}
+                  className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                >
+                  Open Configure ({existingDuplicateBuiltIn.displayName})
+                </button>
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={addSaving}
+              disabled={addSaving || Boolean(existingDuplicateBuiltIn)}
               className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
             >
               {addSaving ? (

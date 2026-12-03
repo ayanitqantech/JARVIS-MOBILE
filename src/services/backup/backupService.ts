@@ -347,37 +347,53 @@ export async function restoreFromEncryptedEnvelope(params: {
     }
 
     const missingCredentialsFor: string[] = [];
+    const checkedInstances = new Set<string>();
     const activeChat = getLocalActiveProvider(uid);
     if (activeChat === "groq" || activeChat === "openai") {
-      const key = await getLocalApiKey(uid, activeChat);
-      if (!key.trim()) {
+      const key =
+        (await getUniversalSlotKey(uid, activeChat, "primary")).trim() ||
+        (await getLocalApiKey(uid, activeChat)).trim();
+      if (!key) {
         missingCredentialsFor.push(
           activeChat === "groq" ? "Groq Chat API key" : "OpenAI Chat API key"
         );
       }
+      checkedInstances.add(activeChat);
     }
     const restoredImg = getImageFileSettings(uid);
     if (
       restoredImg.imageGenProvider === "cloudflare" &&
       restoredImg.cloudflareAuthMode === "byok_keystore"
     ) {
-      const cfToken = await getScopedApiKey(uid, "cloudflare_api_token");
-      if (!cfToken.trim()) {
+      const cfToken =
+        (await getUniversalSlotKey(uid, "cloudflare", "primary")).trim() ||
+        (await getScopedApiKey(uid, "cloudflare_api_token")).trim();
+      if (!cfToken) {
         missingCredentialsFor.push("Cloudflare Workers AI BYOK API Token");
       }
+      checkedInstances.add("cloudflare");
     }
     const restoredVoice = getVoiceApiSettings(uid);
     if (restoredVoice.providerId === "elevenlabs") {
-      const k = await getScopedApiKey(uid, "voice_elevenlabs");
-      if (!k.trim()) missingCredentialsFor.push("ElevenLabs Voice API key");
+      const k =
+        (await getUniversalSlotKey(uid, "elevenlabs", "primary")).trim() ||
+        (await getScopedApiKey(uid, "voice_elevenlabs")).trim();
+      if (!k) missingCredentialsFor.push("ElevenLabs Voice API key");
+      checkedInstances.add("elevenlabs");
     } else if (restoredVoice.providerId === "openai") {
-      const k = await getScopedApiKey(uid, "voice_openai");
-      if (!k.trim()) missingCredentialsFor.push("OpenAI Voice API key");
+      const k =
+        (await getUniversalSlotKey(uid, "openai", "primary")).trim() ||
+        (await getScopedApiKey(uid, "voice_openai")).trim();
+      if (!k && !checkedInstances.has("openai")) {
+        missingCredentialsFor.push("OpenAI Voice API key");
+      }
+      checkedInstances.add("openai");
     }
 
     const restoredUniversal = getStoredUniversalProviders(uid);
     for (const uprov of restoredUniversal) {
       if (!uprov.enabled || !uprov.requiresApiKey) continue;
+      if (checkedInstances.has(uprov.instanceId)) continue;
       let hasAnySlotKey = false;
       for (const slot of uprov.keySlots || []) {
         const k = await getUniversalSlotKey(uid, uprov.instanceId, slot.slotId);

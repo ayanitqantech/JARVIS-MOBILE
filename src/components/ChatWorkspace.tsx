@@ -117,6 +117,13 @@ interface ChatWorkspaceProps {
   isGeneratingImage?: boolean;
   isSpeaking: boolean;
   voiceError?: string | null;
+  selectedOverrideInstanceId?: string;
+  selectedOverrideModelId?: string;
+  reasoningMode?: boolean;
+  onOverrideProviderChange?: (instanceId: string) => void;
+  onOverrideModelChange?: (modelId: string) => void;
+  onToggleReasoningMode?: () => void;
+  onRetryLastUserPrompt?: () => void;
   onOpenMenu: () => void;
   onOpenAiProvider: () => void;
   onNewChat: () => void;
@@ -164,6 +171,13 @@ export function ChatWorkspace({
   isGeneratingImage = false,
   isSpeaking,
   voiceError,
+  selectedOverrideInstanceId,
+  selectedOverrideModelId,
+  reasoningMode: controlledReasoningMode,
+  onOverrideProviderChange,
+  onOverrideModelChange,
+  onToggleReasoningMode,
+  onRetryLastUserPrompt,
   onOpenMenu,
   onOpenAiProvider,
   onNewChat,
@@ -179,9 +193,12 @@ export function ChatWorkspace({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [imageGenMode, setImageGenMode] = useState(false);
-  const [reasoningMode, setReasoningMode] = useState(false);
-  const [overrideInstanceId, setOverrideInstanceId] = useState("");
-  const [overrideModelId, setOverrideModelId] = useState("");
+  const [localReasoningMode, setLocalReasoningMode] = useState(false);
+  const [localOverrideInstanceId, setLocalOverrideInstanceId] = useState("");
+  const [localOverrideModelId, setLocalOverrideModelId] = useState("");
+  const reasoningMode = controlledReasoningMode ?? localReasoningMode;
+  const overrideInstanceId = selectedOverrideInstanceId ?? localOverrideInstanceId;
+  const overrideModelId = selectedOverrideModelId ?? localOverrideModelId;
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>(
     () => imageSettings?.defaultAspectRatio || DEFAULT_IMAGE_FILE_SETTINGS.defaultAspectRatio
   );
@@ -434,19 +451,31 @@ export function ChatWorkspace({
       ? "bg-[#05060A]"
       : "bg-[radial-gradient(ellipse_at_top,rgba(14,165,233,0.12)_0%,rgba(3,9,20,1)_55%)]";
 
+  const dedupedUniversalProviders = useMemo(
+    () =>
+      Array.from(
+        new Map(universalProviders.map((p) => [p.instanceId, p])).values()
+      ),
+    [universalProviders]
+  );
+
   const enabledTextInstances = useMemo(
     () =>
-      universalProviders.filter(
+      dedupedUniversalProviders.filter(
         (p) =>
           p.enabled &&
+          p.providerType !== "elevenlabs" &&
           (reasoningMode ? p.capabilities.reasoning || p.capabilities.chat : p.capabilities.chat)
       ),
-    [universalProviders, reasoningMode]
+    [dedupedUniversalProviders, reasoningMode]
   );
 
   const selectedOverrideInstance = useMemo(
-    () => universalProviders.find((p) => p.instanceId === overrideInstanceId),
-    [universalProviders, overrideInstanceId]
+    () =>
+      dedupedUniversalProviders.find(
+        (p) => p.instanceId === overrideInstanceId
+      ),
+    [dedupedUniversalProviders, overrideInstanceId]
   );
 
   const overrideModels = useMemo(() => {
@@ -456,15 +485,19 @@ export function ChatWorkspace({
       merged,
       reasoningMode ? "reasoning" : "chat"
     );
-    return filtered.length > 0 ? filtered : merged;
+    if (filtered.length > 0) return filtered;
+    return reasoningMode ? filterModelsByCapability(merged, "chat") : [];
   }, [selectedOverrideInstance, uid, reasoningMode]);
 
   const enabledImageInstances = useMemo(
     () =>
-      universalProviders.filter(
-        (p) => p.enabled && p.capabilities.image_generation
+      dedupedUniversalProviders.filter(
+        (p) =>
+          p.enabled &&
+          p.providerType !== "elevenlabs" &&
+          p.capabilities.image_generation
       ),
-    [universalProviders]
+    [dedupedUniversalProviders]
   );
 
   const selectedImageInstance = useMemo(
@@ -493,13 +526,22 @@ export function ChatWorkspace({
     overrideInstanceId ||
     capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId ||
     settings.activeProvider;
-  const effectiveUniversalInstance = universalProviders.find(
+  const effectiveUniversalInstance = dedupedUniversalProviders.find(
     (p) => p.instanceId === effectiveChatInstanceId
   );
 
+  const hasEnabledUniversalKey = effectiveUniversalInstance
+    ? !effectiveUniversalInstance.requiresApiKey ||
+      effectiveUniversalInstance.keySlots.some((s) => s.enabled && s.hasKey)
+    : false;
+  const hasDisabledKeyedSlots = Boolean(
+    effectiveUniversalInstance &&
+      effectiveUniversalInstance.requiresApiKey &&
+      !hasEnabledUniversalKey &&
+      effectiveUniversalInstance.keySlots.some((s) => s.hasKey)
+  );
   const missingActiveKey = effectiveUniversalInstance
-    ? effectiveUniversalInstance.requiresApiKey &&
-      !effectiveUniversalInstance.keySlots.some((s) => s.enabled && s.hasKey)
+    ? effectiveUniversalInstance.requiresApiKey && !hasEnabledUniversalKey
     : Boolean(activeProviderInfo && !activeProviderInfo.hasApiKey);
 
   const missingProviderDisplayName =
@@ -507,7 +549,7 @@ export function ChatWorkspace({
     activeProviderInfo?.name ||
     "AI Provider";
 
-  const activeDefaultChatInstance = universalProviders.find(
+  const activeDefaultChatInstance = dedupedUniversalProviders.find(
     (p) => p.instanceId === capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId
   );
   const activeDefaultLabel =
@@ -552,7 +594,9 @@ export function ChatWorkspace({
         {missingActiveKey && (
           <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
             <span className="min-w-0">
-              {missingProviderDisplayName} API key is not configured yet.
+              {hasDisabledKeyedSlots
+                ? `All ${missingProviderDisplayName} API key slots are currently disabled.`
+                : `${missingProviderDisplayName} API key is not configured yet.`}
             </span>
             <button
               type="button"
@@ -975,6 +1019,28 @@ export function ChatWorkspace({
               </div>
             ))}
 
+            {!isGenerating &&
+              messages.length > 0 &&
+              messages[messages.length - 1]?.role === "user" &&
+              onRetryLastUserPrompt && (
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/20 bg-[#09152B] px-3.5 py-2 text-xs text-slate-200">
+                  <span className="truncate">
+                    Ready to send via{" "}
+                    <strong className="text-sky-200">
+                      {effectiveUniversalInstance?.displayName || activeDefaultLabel}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRetryLastUserPrompt}
+                    className="inline-flex min-h-[32px] shrink-0 items-center gap-1.5 rounded-lg bg-sky-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-sky-400 transition-colors"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              )}
+
             {isGenerating && (
               <div className="flex items-center justify-between gap-3 rounded-2xl border border-sky-400/15 bg-[#09152B] px-3.5 py-2.5 text-xs text-sky-200">
                 <div className="flex items-center gap-2">
@@ -1189,7 +1255,14 @@ export function ChatWorkspace({
             <button
               type="button"
               disabled={isGenerating}
-              onClick={() => setReasoningMode((v) => !v)}
+              onClick={() => {
+                setAttachError(null);
+                if (onToggleReasoningMode) {
+                  onToggleReasoningMode();
+                } else {
+                  setLocalReasoningMode((v) => !v);
+                }
+              }}
               aria-pressed={reasoningMode}
               className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-medium transition-colors ${
                 reasoningMode
@@ -1207,8 +1280,14 @@ export function ChatWorkspace({
                 disabled={isGenerating}
                 value={overrideInstanceId}
                 onChange={(e) => {
-                  setOverrideInstanceId(e.target.value);
-                  setOverrideModelId("");
+                  const nextId = e.target.value;
+                  setAttachError(null);
+                  if (onOverrideProviderChange) {
+                    onOverrideProviderChange(nextId);
+                  } else {
+                    setLocalOverrideInstanceId(nextId);
+                    setLocalOverrideModelId("");
+                  }
                 }}
                 className="h-8 shrink-0 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
               >
@@ -1226,7 +1305,15 @@ export function ChatWorkspace({
                 aria-label="Override chat model"
                 disabled={isGenerating}
                 value={overrideModelId}
-                onChange={(e) => setOverrideModelId(e.target.value)}
+                onChange={(e) => {
+                  const nextModel = e.target.value;
+                  setAttachError(null);
+                  if (onOverrideModelChange) {
+                    onOverrideModelChange(nextModel);
+                  } else {
+                    setLocalOverrideModelId(nextModel);
+                  }
+                }}
                 className="h-8 min-w-0 max-w-[175px] shrink-0 rounded-lg border border-white/12 bg-[#0A162C] px-2 text-[11px] text-slate-200 focus:border-sky-400 focus:outline-none"
               >
                 <option value="">Auto model</option>

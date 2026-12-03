@@ -153,6 +153,9 @@ export default function App() {
   const [capabilityDefaults, setCapabilityDefaults] = useState<
     CapabilityDefaultsMap | undefined
   >(undefined);
+  const [chatProviderOverride, setChatProviderOverride] = useState("");
+  const [chatModelOverride, setChatModelOverride] = useState("");
+  const [chatReasoningMode, setChatReasoningMode] = useState(false);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const providerFetchSeqRef = useRef(0);
@@ -321,6 +324,17 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!chatProviderOverride || universalProviders.length === 0) return;
+    const match = universalProviders.find(
+      (p) => p.instanceId === chatProviderOverride
+    );
+    if (!match || !match.enabled) {
+      setChatProviderOverride("");
+      setChatModelOverride("");
+    }
+  }, [chatProviderOverride, universalProviders]);
+
   const refreshProviders = useCallback(async () => {
     if (!syncedUid) return;
 
@@ -374,6 +388,9 @@ export default function App() {
       setImageFileSettings(DEFAULT_IMAGE_FILE_SETTINGS);
       setUniversalProviders([]);
       setCapabilityDefaults(undefined);
+      setChatProviderOverride("");
+      setChatModelOverride("");
+      setChatReasoningMode(false);
     }
   }, [activeUid]);
 
@@ -549,6 +566,46 @@ export default function App() {
       [threadId]: (prev[threadId] || []).filter((m) => m.id !== msgId),
     }));
   }, []);
+
+  const clearTrailingThreadErrors = useCallback((threadId: string) => {
+    setVoiceError(null);
+    if (!threadId) return;
+    setEphemeralByThread((prev) => {
+      const list = prev[threadId];
+      if (!list || list.length === 0) return prev;
+      let end = list.length;
+      while (end > 0 && list[end - 1]?.error) {
+        end -= 1;
+      }
+      if (end === list.length) return prev;
+      return {
+        ...prev,
+        [threadId]: list.slice(0, end),
+      };
+    });
+  }, []);
+
+  const handleSelectChatProviderOverride = useCallback(
+    (nextInstanceId: string) => {
+      setChatProviderOverride(nextInstanceId);
+      setChatModelOverride("");
+      clearTrailingThreadErrors(activeThreadId);
+    },
+    [activeThreadId, clearTrailingThreadErrors]
+  );
+
+  const handleSelectChatModelOverride = useCallback(
+    (nextModelId: string) => {
+      setChatModelOverride(nextModelId);
+      clearTrailingThreadErrors(activeThreadId);
+    },
+    [activeThreadId, clearTrailingThreadErrors]
+  );
+
+  const handleToggleChatReasoningMode = useCallback(() => {
+    setChatReasoningMode((prev) => !prev);
+    clearTrailingThreadErrors(activeThreadId);
+  }, [activeThreadId, clearTrailingThreadErrors]);
 
   const handleUpdateSettings = useCallback(
     (patch: Partial<AssistantSettings>) => {
@@ -822,11 +879,24 @@ export default function App() {
         setActiveThreadId(threadId);
       }
 
+      clearTrailingThreadErrors(threadId);
+
+      const resolvedSendOptions = {
+        ...options,
+        reasoningMode: options?.reasoningMode ?? chatReasoningMode,
+        overrideProviderInstanceId:
+          options?.overrideProviderInstanceId !== undefined
+            ? options.overrideProviderInstanceId
+            : chatProviderOverride || undefined,
+        overrideModelId:
+          options?.overrideModelId !== undefined
+            ? options.overrideModelId
+            : chatModelOverride || undefined,
+      };
+
       const userMsgId = `msg_${Date.now()}_u`;
       const tsLabel = nowTimeLabel();
-      if (options) {
-        turnOptionsByUserMsgIdRef.current.set(userMsgId, options);
-      }
+      turnOptionsByUserMsgIdRef.current.set(userMsgId, resolvedSendOptions);
 
       if (options?.attachments && options.attachments.length > 0) {
         await saveChatAttachmentsForMessage({
@@ -878,8 +948,8 @@ export default function App() {
         });
       }
 
-      const nextHistory = [...activeMessages, userMessage];
-      await requestAssistantReply(threadId, nextHistory, options);
+      const nextHistory = [...activeMessages.filter((m) => !m.error), userMessage];
+      await requestAssistantReply(threadId, nextHistory, resolvedSendOptions);
     },
     [
       isGenerating,
@@ -887,6 +957,10 @@ export default function App() {
       activeThreadId,
       activeMessages,
       appendEphemeral,
+      clearTrailingThreadErrors,
+      chatReasoningMode,
+      chatProviderOverride,
+      chatModelOverride,
       settings.saveChatHistory,
       threads,
       requestAssistantReply,
@@ -903,9 +977,22 @@ export default function App() {
   const resolveTurnOptionsForHistory = useCallback(
     (truncated: ChatMessage[]) => {
       const lastUser = [...truncated].reverse().find((m) => m.role === "user");
-      if (!lastUser) return undefined;
+      if (!lastUser) {
+        return {
+          reasoningMode: chatReasoningMode,
+          overrideProviderInstanceId: chatProviderOverride || undefined,
+          overrideModelId: chatModelOverride || undefined,
+        };
+      }
       const recorded = turnOptionsByUserMsgIdRef.current.get(lastUser.id);
-      if (recorded) return recorded;
+      if (recorded) {
+        return {
+          ...recorded,
+          reasoningMode: chatReasoningMode,
+          overrideProviderInstanceId: chatProviderOverride || undefined,
+          overrideModelId: chatModelOverride || undefined,
+        };
+      }
       const rebuiltAttachments: ChatAttachment[] | undefined =
         lastUser.attachments
           ?.filter((a) => a.kind === "image" && (a.base64Data || a.previewDataUrl))
@@ -923,11 +1010,16 @@ export default function App() {
             previewDataUrl: a.previewDataUrl,
             storageId: a.storageId || a.id,
           }));
-      return rebuiltAttachments && rebuiltAttachments.length > 0
-        ? { attachments: rebuiltAttachments }
-        : undefined;
+      return {
+        ...(rebuiltAttachments && rebuiltAttachments.length > 0
+          ? { attachments: rebuiltAttachments }
+          : {}),
+        reasoningMode: chatReasoningMode,
+        overrideProviderInstanceId: chatProviderOverride || undefined,
+        overrideModelId: chatModelOverride || undefined,
+      };
     },
-    []
+    [chatReasoningMode, chatProviderOverride, chatModelOverride]
   );
 
   const handleRegenerateMessage = useCallback(
@@ -983,6 +1075,21 @@ export default function App() {
     ]
   );
 
+  const handleRetryLastUserPrompt = useCallback(async () => {
+    if (isGenerating || activeMessages.length === 0) return;
+    if (activeMessages[activeMessages.length - 1]?.role !== "user") return;
+    clearTrailingThreadErrors(activeThreadId);
+    const opts = resolveTurnOptionsForHistory(activeMessages);
+    await requestAssistantReply(activeThreadId, activeMessages, opts);
+  }, [
+    isGenerating,
+    activeMessages,
+    activeThreadId,
+    clearTrailingThreadErrors,
+    resolveTurnOptionsForHistory,
+    requestAssistantReply,
+  ]);
+
   const startVoiceCapture = useCallback(() => {
     if (isSpeaking) {
       handleStopSpeaking();
@@ -999,7 +1106,12 @@ export default function App() {
           setIsListening(false);
           stopDictationRef.current?.();
           stopDictationRef.current = null;
-          handleSendMessage(text.trim(), { voiceOnly: true });
+          handleSendMessage(text.trim(), {
+            voiceOnly: true,
+            reasoningMode: chatReasoningMode,
+            overrideProviderInstanceId: chatProviderOverride || undefined,
+            overrideModelId: chatModelOverride || undefined,
+          });
         }
       },
       onError: (msg) => {
@@ -1009,7 +1121,16 @@ export default function App() {
         setIsListening(false);
       },
     });
-  }, [activeUid, handleSendMessage, handleStopSpeaking, isSpeaking, settings.language]);
+  }, [
+    activeUid,
+    chatModelOverride,
+    chatProviderOverride,
+    chatReasoningMode,
+    handleSendMessage,
+    handleStopSpeaking,
+    isSpeaking,
+    settings.language,
+  ]);
 
   const handleToggleVoiceMic = useCallback(() => {
     if (isListening) {
@@ -1292,6 +1413,13 @@ export default function App() {
                 isGeneratingImage={isGeneratingImage}
                 isSpeaking={isSpeaking}
                 voiceError={voiceError}
+                selectedOverrideInstanceId={chatProviderOverride}
+                selectedOverrideModelId={chatModelOverride}
+                reasoningMode={chatReasoningMode}
+                onOverrideProviderChange={handleSelectChatProviderOverride}
+                onOverrideModelChange={handleSelectChatModelOverride}
+                onToggleReasoningMode={handleToggleChatReasoningMode}
+                onRetryLastUserPrompt={() => void handleRetryLastUserPrompt()}
                 onOpenMenu={() => setDrawerOpen(true)}
                 onOpenAiProvider={() =>
                   navigateTo("settings", { settingsSection: "ai_provider" })
@@ -1371,6 +1499,8 @@ export default function App() {
                 onUniversalStateChanged={() => {
                   if (activeUid) {
                     void refreshUniversalState(activeUid);
+                    void refreshProviders();
+                    clearTrailingThreadErrors(activeThreadId);
                   }
                 }}
                 onRestoreComplete={() => {

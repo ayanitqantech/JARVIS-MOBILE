@@ -401,7 +401,10 @@ function resolveLegacyMirrorKey(
   uid: string,
   instanceId: string,
   slotId: string
-): { kind: "provider"; providerId: ProviderId } | { kind: "scoped"; scopedId: "cloudflare_api_token" } | null {
+):
+  | { kind: "provider"; providerId: ProviderId }
+  | { kind: "scoped"; scopedId: "cloudflare_api_token" | "voice_elevenlabs" }
+  | null {
   if (slotId !== "primary" && slotId !== "default") return null;
   if (instanceId === "groq" || instanceId === "openai") {
     return { kind: "provider", providerId: instanceId };
@@ -409,7 +412,19 @@ function resolveLegacyMirrorKey(
   if (instanceId === "cloudflare") {
     return { kind: "scoped", scopedId: "cloudflare_api_token" };
   }
+  if (instanceId === "elevenlabs") {
+    return { kind: "scoped", scopedId: "voice_elevenlabs" };
+  }
   return null;
+}
+
+export async function readDirectUniversalSlotKeyWithStatus(
+  uid: string,
+  instanceId: string,
+  slotId: string
+): Promise<SecretReadResult> {
+  const storageKey = makeUniversalSecretKey(uid, instanceId, slotId);
+  return readSecretDetailed(storageKey, `uprov:${instanceId}:${slotId}`);
 }
 
 export async function readUniversalSlotKeyWithStatus(
@@ -417,8 +432,7 @@ export async function readUniversalSlotKeyWithStatus(
   instanceId: string,
   slotId: string
 ): Promise<SecretReadResult> {
-  const storageKey = makeUniversalSecretKey(uid, instanceId, slotId);
-  const res = await readSecretDetailed(storageKey, `uprov:${instanceId}:${slotId}`);
+  const res = await readDirectUniversalSlotKeyWithStatus(uid, instanceId, slotId);
   if (res.value || res.status !== "missing") {
     return res;
   }
@@ -451,9 +465,15 @@ export async function setUniversalSlotKey(
   await writeSecretByStorageKey(storageKey, apiKey, `uprov:${instanceId}:${slotId}`);
   const mirror = resolveLegacyMirrorKey(uid, instanceId, slotId);
   if (mirror?.kind === "provider") {
-    await setLocalApiKey(uid, mirror.providerId, apiKey);
+    const existing = (await getLocalApiKey(uid, mirror.providerId)).trim();
+    if (!existing) {
+      await setLocalApiKey(uid, mirror.providerId, apiKey);
+    }
   } else if (mirror?.kind === "scoped") {
-    await setScopedApiKey(uid, mirror.scopedId, apiKey);
+    const existing = (await getScopedApiKey(uid, mirror.scopedId)).trim();
+    if (!existing) {
+      await setScopedApiKey(uid, mirror.scopedId, apiKey);
+    }
   }
 }
 

@@ -16,6 +16,7 @@ import type {
   ImageProviderId,
   MemoryLimitsConfig,
   NeuralSettings,
+  ProviderMigrationDiagnostics,
   SignOutRetentionPolicy,
   UniversalCapabilityKey,
   UniversalModelRecord,
@@ -42,7 +43,8 @@ export type AccountBucket =
   | "app_update_settings"
   | "universal_providers"
   | "capability_defaults"
-  | "universal_model_catalogs";
+  | "universal_model_catalogs"
+  | "migration_diagnostics";
 
 const NAMESPACE_PREFIX = "jarvis_v2_";
 const inMemoryFallbackStore = new Map<string, string>();
@@ -708,6 +710,34 @@ export function bootstrapDefaultCapabilities(uid: string): {
   };
 }
 
+export function getProviderMigrationDiagnostics(
+  uid: string
+): ProviderMigrationDiagnostics {
+  const stored = readAccountJson<Partial<ProviderMigrationDiagnostics>>(
+    uid,
+    "migration_diagnostics",
+    {}
+  );
+  return {
+    lastRunAtMs: typeof stored.lastRunAtMs === "number" ? stored.lastRunAtMs : 0,
+    migratedSources: Array.isArray(stored.migratedSources)
+      ? stored.migratedSources.filter((s): s is string => typeof s === "string")
+      : [],
+    duplicateInstancesMerged: Array.isArray(stored.duplicateInstancesMerged)
+      ? stored.duplicateInstancesMerged
+      : [],
+    conflicts: Array.isArray(stored.conflicts) ? stored.conflicts : [],
+  };
+}
+
+export function saveProviderMigrationDiagnostics(
+  uid: string,
+  report: ProviderMigrationDiagnostics
+): ProviderMigrationDiagnostics {
+  writeAccountJson(uid, "migration_diagnostics", report);
+  return report;
+}
+
 export function wipeUidAccountData(uid: string): void {
   const buckets: AccountBucket[] = [
     "memories",
@@ -723,6 +753,7 @@ export function wipeUidAccountData(uid: string): void {
     "universal_providers",
     "capability_defaults",
     "universal_model_catalogs",
+    "migration_diagnostics",
   ];
   for (const bucket of buckets) {
     removeAccountBucket(uid, bucket);

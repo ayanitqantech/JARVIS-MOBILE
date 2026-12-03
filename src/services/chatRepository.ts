@@ -30,6 +30,7 @@ import {
   getLocalProviderPrefs,
   getStorageMode,
   maskApiKey,
+  readUniversalSlotKeyWithStatus,
   removeLocalApiKey,
   sanitizeSecretString,
   setLocalActiveProvider,
@@ -113,7 +114,9 @@ async function buildPublicProviders(
         };
       }
 
-      const apiKey = await getLocalApiKey(uid, id);
+      const apiKey = (
+        await readUniversalSlotKeyWithStatus(uid, id, "primary")
+      ).value;
       const prefs = getLocalProviderPrefs(uid, id);
       const hasApiKey = Boolean(apiKey.trim());
       const customEndpoint = meta.supportsCustomEndpoint
@@ -344,7 +347,9 @@ export async function testProvider(
 }> {
   const provider = getProviderImplementation(providerId);
   const apiKey =
-    providerId === "gemini" ? "" : await getLocalApiKey(uid, providerId);
+    providerId === "gemini"
+      ? ""
+      : (await readUniversalSlotKeyWithStatus(uid, providerId, "primary")).value;
   const prefs = getLocalProviderPrefs(uid, providerId);
 
   const result = await provider.testConnection({

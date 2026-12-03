@@ -5,7 +5,13 @@ import type {
 } from "../../types/jarvis";
 import { apiFetch, parseApiErrorResponse } from "../apiClient";
 import { getCapabilityDefaults } from "../localAccountStore";
-import { synthesizeWithUniversalTts } from "../providers/universalProviderService";
+import {
+  ensureUniversalProvidersInitialized,
+  removeProviderKeySlot,
+  saveProviderKeySlot,
+  synthesizeWithUniversalTts,
+  testUniversalProviderInstance,
+} from "../providers/universalProviderService";
 import {
   getQuotaSlotState,
   recordSlotFailure,
@@ -17,9 +23,9 @@ import {
   getScopedApiKey,
   getStorageMode,
   maskApiKey,
+  readUniversalSlotKeyWithStatus,
   removeScopedApiKey,
   sanitizeSecretString,
-  setScopedApiKey,
 } from "../secureKeyStorage";
 
 const elevenLabsVoicesCache = new Map<
@@ -41,11 +47,46 @@ function toQuotaSlotId(providerId: VoiceProviderId) {
   }
 }
 
+async function resolveCanonicalVoiceKey(
+  uid: string,
+  providerId: Exclude<VoiceProviderId, "device" | "gemini">
+): Promise<string> {
+  try {
+    const providers = await ensureUniversalProvidersInitialized(uid);
+    const inst = providers.find((p) => p.instanceId === providerId);
+    if (inst) {
+      const enabledSlots = [...(inst.keySlots || [])]
+        .filter((s) => s.enabled)
+        .sort((a, b) => {
+          if (a.slotId === inst.activeSlotId && b.slotId !== inst.activeSlotId) return -1;
+          if (b.slotId === inst.activeSlotId && a.slotId !== inst.activeSlotId) return 1;
+          return (a.priority || 99) - (b.priority || 99);
+        });
+      for (const slot of enabledSlots) {
+        const res = await readUniversalSlotKeyWithStatus(uid, providerId, slot.slotId);
+        if (res.value.trim()) return res.value.trim();
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  const slotId = toQuotaSlotId(providerId) as "voice_elevenlabs" | "voice_openai";
+  const scoped = (await getScopedApiKey(uid, slotId)).trim();
+  if (scoped) return scoped;
+  if (providerId === "openai") {
+    return (await getLocalApiKey(uid, "openai")).trim();
+  }
+  return "";
+}
+
 export async function listVoiceProviders(
   uid: string
 ): Promise<PublicVoiceProviderView[]> {
   const storageMode = getStorageMode();
   const ids: VoiceProviderId[] = ["device", "gemini", "elevenlabs", "openai"];
+  const universalProviders = await ensureUniversalProvidersInitialized(uid).catch(
+    () => []
+  );
 
   return await Promise.all(
     ids.map(async (providerId) => {
@@ -93,13 +134,14 @@ export async function listVoiceProviders(
       const slotId = toQuotaSlotId(providerId) as
         | "voice_elevenlabs"
         | "voice_openai";
-      const apiKey = (await getScopedApiKey(uid, slotId)).trim();
+      const apiKey = await resolveCanonicalVoiceKey(uid, providerId);
       const hasApiKey = Boolean(apiKey);
       const quota = getQuotaSlotState(uid, slotId, { hasApiKey });
+      const uInst = universalProviders.find((p) => p.instanceId === providerId);
 
       let connectionStatus: PublicVoiceProviderView["connectionStatus"] =
         "missing_key";
-      let lastStatusMessage = `Add your own ${meta.name} API key to enable voice output.`;
+      let lastStatusMessage = `Configure your ${meta.name} API key in Settings > AI Providers & Models.`;
 
       if (hasApiKey) {
         if (quota.availability === "auth_required") {
@@ -113,7 +155,7 @@ export async function listVoiceProviders(
             Math.ceil((quota.cooldownUntilMs - Date.now()) / 1000)
           );
           lastStatusMessage = `Rate limit cooldown (~${secs}s remaining).`;
-        } else if (quota.lastSuccessAtMs) {
+        } else if (quota.lastSuccessAtMs || uInst?.connectionStatus === "connected") {
           connectionStatus = "connected";
           lastStatusMessage =
             storageMode === "android_keystore"
@@ -121,12 +163,22 @@ export async function listVoiceProviders(
               : "Verified · Held in session memory.";
         } else {
           connectionStatus = "configured";
-          lastStatusMessage = "API key saved locally.";
+          lastStatusMessage = "Managed via AI Providers & Models.";
         }
       }
 
       const cachedEleven =
         providerId === "elevenlabs" ? elevenLabsVoicesCache.get(uid) : undefined;
+      const discoveredEleven =
+        providerId === "elevenlabs" &&
+        uInst?.discoveredModels &&
+        uInst.discoveredModels.length > 0
+          ? uInst.discoveredModels.map((m) => ({
+              id: m.id,
+              label: m.displayName,
+              description: m.description,
+            }))
+          : undefined;
 
       return {
         providerId,
@@ -139,9 +191,11 @@ export async function listVoiceProviders(
         connectionStatus,
         lastStatusMessage,
         availableVoices:
-          cachedEleven && cachedEleven.length > 0
-            ? cachedEleven
-            : meta.defaultVoices,
+          discoveredEleven && discoveredEleven.length > 0
+            ? discoveredEleven
+            : cachedEleven && cachedEleven.length > 0
+              ? cachedEleven
+              : meta.defaultVoices,
       };
     })
   );
@@ -167,7 +221,12 @@ export async function configureVoiceProviderKey(params: {
     throw new Error(validation.message);
   }
 
-  await setScopedApiKey(uid, slotId, trimmed);
+  await saveProviderKeySlot(uid, providerId, {
+    slotId: "primary",
+    label: "Primary Key",
+    apiKey: trimmed,
+    makePrimary: true,
+  });
   resetSlotAttention(uid, slotId);
   recordSlotSuccess(uid, slotId);
   return validation;
@@ -222,7 +281,7 @@ export async function testVoiceProviderConnection(
   const slotId = toQuotaSlotId(providerId) as
     | "voice_elevenlabs"
     | "voice_openai";
-  const key = (await getScopedApiKey(uid, slotId)).trim();
+  const key = await resolveCanonicalVoiceKey(uid, providerId);
   if (!key) {
     return {
       ok: false,
@@ -230,7 +289,7 @@ export async function testVoiceProviderConnection(
     };
   }
 
-  const res = await verifyVoiceApiKey(uid, providerId, key);
+  const res = await testUniversalProviderInstance(uid, providerId);
   if (res.ok) {
     resetSlotAttention(uid, slotId);
     recordSlotSuccess(uid, slotId);
@@ -240,7 +299,7 @@ export async function testVoiceProviderConnection(
       message: res.message,
     });
   }
-  return res;
+  return { ok: res.ok, message: res.message };
 }
 
 export async function removeVoiceProviderKey(
@@ -250,6 +309,7 @@ export async function removeVoiceProviderKey(
   const slotId = toQuotaSlotId(providerId) as
     | "voice_elevenlabs"
     | "voice_openai";
+  await removeProviderKeySlot(uid, providerId, "primary").catch(() => undefined);
   await removeScopedApiKey(uid, slotId);
   resetSlotAttention(uid, slotId);
   if (providerId === "elevenlabs") {
@@ -391,111 +451,24 @@ export async function synthesizeExternalTtsAudio(params: {
       };
     }
 
-    let apiKey = (await getScopedApiKey(uid, slotId)).trim();
-    if (!apiKey && providerId === "openai") {
-      apiKey = (await getLocalApiKey(uid, "openai")).trim();
-    }
-    if (!apiKey) {
-      throw new Error(
-        `${VOICE_PROVIDER_CATALOG[providerId].name} API key is missing.`
-      );
-    }
-
-    if (providerId === "elevenlabs") {
-      const chosenVoice = voiceOptionId || "EXAVITQu4vr4xnSDxMaL";
-      const res = await fetch(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(chosenVoice)}`,
-        {
-          method: "POST",
-          headers: {
-            "xi-api-key": apiKey,
-            "Content-Type": "application/json",
-            Accept: "audio/mpeg",
-          },
-          signal,
-          body: JSON.stringify({
-            text: text.slice(0, 1500),
-            model_id: "eleven_multilingual_v2",
-            voice_settings: {
-              stability: 0.48,
-              similarity_boost: 0.72,
-              speed: Math.min(Math.max(speechRate, 0.7), 1.2),
-            },
-          }),
-        }
-      );
-
-      if (!res.ok) {
-        const msg = `ElevenLabs TTS failed (HTTP ${res.status}).`;
-        recordSlotFailure(uid, slotId, {
-          errorType:
-            res.status === 429 ? "quota" : res.status === 401 ? "auth" : "other",
-          retryAfterHeader: res.headers.get("retry-after"),
-          message: msg,
-        });
-        throw new Error(msg);
-      }
-
-      const blob = await res.blob();
-      const base64 = await blobToBase64(blob);
-      recordSlotSuccess(uid, slotId);
-      return {
-        audioDataUrl: `data:audio/mpeg;base64,${base64}`,
-        mimeType: "audio/mpeg",
-      };
-    }
-
-    // OpenAI Speech
-    const voice = [
-      "alloy",
-      "echo",
-      "fable",
-      "onyx",
-      "nova",
-      "shimmer",
-    ].includes(voiceOptionId)
-      ? voiceOptionId
-      : "alloy";
-    const requestSpeech = async (model: string) =>
-      fetch("https://api.openai.com/v1/audio/speech", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        signal,
-        body: JSON.stringify({
-          model,
-          voice,
-          input: text.slice(0, 1500),
-          speed: Math.min(Math.max(speechRate, 0.7), 1.5),
-          response_format: "mp3",
-        }),
-      });
-
-    let res = await requestSpeech("gpt-4o-mini-tts");
-    if (res.status === 404) {
-      res = await requestSpeech("tts-1");
-    }
-
-    if (!res.ok) {
-      const msg = `OpenAI Speech failed (HTTP ${res.status}).`;
-      recordSlotFailure(uid, slotId, {
-        errorType:
-          res.status === 429 ? "quota" : res.status === 401 ? "auth" : "other",
-        retryAfterHeader: res.headers.get("retry-after"),
-        message: msg,
-      });
-      throw new Error(msg);
-    }
-
-    const blob = await res.blob();
-    const base64 = await blobToBase64(blob);
+    const out = await synthesizeWithUniversalTts({
+      uid,
+      instanceId: providerId,
+      modelId: providerId === "openai" ? "gpt-4o-mini-tts" : voiceOptionId,
+      voice:
+        providerId === "openai"
+          ? ["alloy", "echo", "fable", "onyx", "nova", "shimmer"].includes(
+              voiceOptionId
+            )
+            ? voiceOptionId
+            : "alloy"
+          : voiceOptionId || "EXAVITQu4vr4xnSDxMaL",
+      text,
+      speed: speechRate,
+      signal,
+    });
     recordSlotSuccess(uid, slotId);
-    return {
-      audioDataUrl: `data:audio/mpeg;base64,${base64}`,
-      mimeType: "audio/mpeg",
-    };
+    return out;
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
       throw err;
@@ -557,7 +530,11 @@ export async function synthesizeTtsForCapabilityOrSettings(params: {
     });
   }
 
-  if (boundInstance === "gemini" || boundInstance === "openai") {
+  if (
+    boundInstance === "gemini" ||
+    boundInstance === "openai" ||
+    boundInstance === "elevenlabs"
+  ) {
     return synthesizeExternalTtsAudio({
       uid: params.uid,
       providerId: boundInstance,

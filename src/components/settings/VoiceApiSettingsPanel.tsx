@@ -1,29 +1,30 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Loader2,
   Play,
+  RefreshCw,
   Square,
-  X,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { VOICE_PROFILES } from "../../constants/jarvisDefaults";
 import {
   getCapabilityDefaults,
   getVoiceApiSettings,
   saveVoiceApiSettings,
 } from "../../services/localAccountStore";
-import { selectDefaultModelForCapability } from "../../services/providers/universalModelRegistry";
+import {
+  filterModelsByCapability,
+  getMergedModelsForInstance,
+  selectDefaultModelForCapability,
+} from "../../services/providers/universalModelRegistry";
 import {
   ensureUniversalProvidersInitialized,
   setCapabilityDefaultBinding,
+  testUniversalProviderInstance,
 } from "../../services/providers/universalProviderService";
-import {
-  configureVoiceProviderKey,
-  listVoiceProviders,
-  removeVoiceProviderKey,
-  testVoiceProviderConnection,
-} from "../../services/voice/voiceProviders";
+import { listVoiceProviders, testVoiceProviderConnection } from "../../services/voice/voiceProviders";
 import { unlockAudioPlayback } from "../../services/voiceService";
 import type {
   AssistantSettings,
@@ -43,6 +44,8 @@ interface VoiceApiSettingsPanelProps {
   onPreviewVoice: (profile: VoiceProfile, voiceApiSettings: VoiceApiSettings) => void;
   onStopSpeaking: () => void;
   onVoiceSettingsChanged: (next: VoiceApiSettings) => void;
+  onOpenAiProviders?: () => void;
+  onUniversalStateChanged?: () => void;
 }
 
 export function VoiceApiSettingsPanel({
@@ -54,52 +57,88 @@ export function VoiceApiSettingsPanel({
   onPreviewVoice,
   onStopSpeaking,
   onVoiceSettingsChanged,
+  onOpenAiProviders,
+  onUniversalStateChanged,
 }: VoiceApiSettingsPanelProps) {
   const [voiceSettings, setVoiceSettings] = useState<VoiceApiSettings>(() =>
     getVoiceApiSettings(uid)
   );
-  const [providers, setProviders] = useState<PublicVoiceProviderView[]>([]);
+  const [legacyVoiceViews, setLegacyVoiceViews] = useState<
+    PublicVoiceProviderView[]
+  >([]);
+  const [universalInstances, setUniversalInstances] = useState<
+    UniversalProviderInstance[]
+  >([]);
+  const [sttProviderId, setSttProviderId] = useState<string>(
+    () => getCapabilityDefaults(uid).stt.providerInstanceId
+  );
+  const [ttsProviderId, setTtsProviderId] = useState<string>(
+    () =>
+      getCapabilityDefaults(uid).tts.providerInstanceId ||
+      getVoiceApiSettings(uid).providerId ||
+      "device"
+  );
+  const [ttsModelId, setTtsModelId] = useState<string>(
+    () => getCapabilityDefaults(uid).tts.modelId || ""
+  );
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<VoiceProviderId | null>(null);
+  const [testingTts, setTestingTts] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(
     null
   );
 
-  // Key modal
-  const [editingProvider, setEditingProvider] =
-    useState<PublicVoiceProviderView | null>(null);
-  const [draftKey, setDraftKey] = useState("");
-  const [modalSaving, setModalSaving] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
-
-  const [sttProviderId, setSttProviderId] = useState<string>(
-    () => getCapabilityDefaults(uid).stt.providerInstanceId
-  );
-  const [sttCapableInstances, setSttCapableInstances] = useState<
-    UniversalProviderInstance[]
-  >([]);
-
-  const refreshProviders = useCallback(async () => {
+  const refreshData = useCallback(async () => {
     setLoading(true);
     try {
-      const [list, universal] = await Promise.all([
+      const [voiceViews, universal] = await Promise.all([
         listVoiceProviders(uid),
         ensureUniversalProvidersInitialized(uid),
       ]);
-      setProviders(list);
-      setSttCapableInstances(
-        universal.filter((p) => p.enabled && p.capabilities.stt)
+      const deduped = Array.from(
+        new Map(universal.map((p) => [p.instanceId, p])).values()
       );
-      setSttProviderId(getCapabilityDefaults(uid).stt.providerInstanceId);
+      setLegacyVoiceViews(voiceViews);
+      setUniversalInstances(deduped);
+
+      const capDefaults = getCapabilityDefaults(uid);
+      const currentVoice = getVoiceApiSettings(uid);
+      setVoiceSettings(currentVoice);
+      setSttProviderId(capDefaults.stt.providerInstanceId || "device");
+      setTtsProviderId(
+        capDefaults.tts.providerInstanceId || currentVoice.providerId || "device"
+      );
+      setTtsModelId(capDefaults.tts.modelId || currentVoice.voiceOptionId || "");
     } finally {
       setLoading(false);
     }
   }, [uid]);
 
   useEffect(() => {
-    setVoiceSettings(getVoiceApiSettings(uid));
-    void refreshProviders();
-  }, [uid, refreshProviders]);
+    void refreshData();
+  }, [refreshData]);
+
+  const sttCapableInstances = useMemo(
+    () =>
+      universalInstances.filter(
+        (p) => p.enabled && p.providerType !== "elevenlabs" && p.capabilities.stt
+      ),
+    [universalInstances]
+  );
+
+  const ttsCapableInstances = useMemo(
+    () =>
+      universalInstances.filter(
+        (p) => p.enabled && p.capabilities.tts
+      ),
+    [universalInstances]
+  );
+
+  const updateVoicePrefs = (patch: Partial<VoiceApiSettings>) => {
+    const next = saveVoiceApiSettings(uid, patch);
+    setVoiceSettings(next);
+    onVoiceSettingsChanged(next);
+    return next;
+  };
 
   const handleSttChange = async (instanceId: string) => {
     setSttProviderId(instanceId);
@@ -108,7 +147,10 @@ export function VoiceApiSettingsPanel({
     const modelId =
       instanceId === "device"
         ? "device_speech_recognition"
-        : selectDefaultModelForCapability(inst?.discoveredModels || [], "stt")?.id ||
+        : selectDefaultModelForCapability(
+            inst ? getMergedModelsForInstance(uid, inst) : [],
+            "stt"
+          )?.id ||
           (inst?.providerType === "groq"
             ? "whisper-large-v3-turbo"
             : "whisper-1");
@@ -117,93 +159,192 @@ export function VoiceApiSettingsPanel({
       providerInstanceId: instanceId,
       modelId,
     });
+    onUniversalStateChanged?.();
   };
 
-  const updateVoicePrefs = (patch: Partial<VoiceApiSettings>) => {
-    const next = saveVoiceApiSettings(uid, patch);
-    setVoiceSettings(next);
-    onVoiceSettingsChanged(next);
-  };
+  const handleTtsEngineChange = async (instanceId: string) => {
+    setTtsProviderId(instanceId);
+    setFeedback(null);
+    const currentTtsBinding = getCapabilityDefaults(uid).tts;
 
-  const activeVoiceProviderView =
-    providers.find((p) => p.providerId === voiceSettings.providerId) ||
-    providers[0];
+    if (instanceId === "device") {
+      const deviceVoice = settings.voiceId || VOICE_PROFILES[2].id;
+      setTtsModelId(deviceVoice);
+      updateVoicePrefs({
+        providerId: "device",
+        voiceOptionId: deviceVoice,
+      });
+      await setCapabilityDefaultBinding(uid, "tts", {
+        ...currentTtsBinding,
+        providerInstanceId: "device",
+        modelId: deviceVoice,
+        allowFallback: voiceSettings.fallbackToDevice,
+      });
+      onUniversalStateChanged?.();
+      return;
+    }
 
-  const handleSelectVoiceProvider = (provider: PublicVoiceProviderView) => {
-    const firstVoice = provider.availableVoices[0]?.id || "liam";
-    updateVoicePrefs({
-      providerId: provider.providerId,
-      voiceOptionId:
-        provider.providerId === "device" ? settings.voiceId || firstVoice : firstVoice,
+    const inst = ttsCapableInstances.find((p) => p.instanceId === instanceId);
+    const models = inst
+      ? filterModelsByCapability(getMergedModelsForInstance(uid, inst), "tts")
+      : [];
+    const legacyView = legacyVoiceViews.find(
+      (v) => v.providerId === instanceId
+    );
+    const defaultModelOrVoice =
+      models[0]?.id ||
+      legacyView?.availableVoices[0]?.id ||
+      (inst?.providerType === "elevenlabs"
+        ? "EXAVITQu4vr4xnSDxMaL"
+        : inst?.providerType === "gemini"
+          ? "Kore"
+          : "alloy");
+
+    setTtsModelId(defaultModelOrVoice);
+    const mappedLegacyProvider: VoiceProviderId =
+      instanceId === "gemini" ||
+      instanceId === "elevenlabs" ||
+      instanceId === "openai"
+        ? instanceId
+        : "device";
+
+    if (mappedLegacyProvider !== "device") {
+      updateVoicePrefs({
+        providerId: mappedLegacyProvider,
+        voiceOptionId:
+          instanceId === "openai"
+            ? legacyView?.availableVoices[0]?.id || "alloy"
+            : defaultModelOrVoice,
+      });
+    }
+
+    await setCapabilityDefaultBinding(uid, "tts", {
+      ...currentTtsBinding,
+      providerInstanceId: instanceId,
+      modelId: defaultModelOrVoice,
+      protocol: inst?.protocol,
+      allowFallback: voiceSettings.fallbackToDevice,
     });
+    onUniversalStateChanged?.();
   };
 
-  const handleTest = async (providerId: VoiceProviderId) => {
-    setBusyId(providerId);
+  const handleToggleFallbackToDevice = async () => {
+    const nextFallback = !voiceSettings.fallbackToDevice;
+    updateVoicePrefs({ fallbackToDevice: nextFallback });
+    const currentTts = getCapabilityDefaults(uid).tts;
+    await setCapabilityDefaultBinding(uid, "tts", {
+      ...currentTts,
+      allowFallback: nextFallback,
+    });
+    onUniversalStateChanged?.();
+  };
+
+  const selectedSttInstance = sttCapableInstances.find(
+    (p) => p.instanceId === sttProviderId
+  );
+  const selectedSttNeedsKey = Boolean(
+    selectedSttInstance &&
+      selectedSttInstance.requiresApiKey &&
+      !selectedSttInstance.serverManaged &&
+      !selectedSttInstance.keySlots.some((s) => s.enabled && s.hasKey)
+  );
+
+  const selectedTtsInstance = ttsCapableInstances.find(
+    (p) => p.instanceId === ttsProviderId
+  );
+  const selectedTtsNeedsKey = Boolean(
+    selectedTtsInstance &&
+      selectedTtsInstance.requiresApiKey &&
+      !selectedTtsInstance.serverManaged &&
+      !selectedTtsInstance.keySlots.some((s) => s.enabled && s.hasKey)
+  );
+
+  const selectedTtsLegacyView = legacyVoiceViews.find(
+    (v) => v.providerId === ttsProviderId
+  );
+
+  const ttsVoiceOptions = useMemo(() => {
+    if (ttsProviderId === "device") {
+      return VOICE_PROFILES.map((v) => ({
+        id: v.id,
+        label: `${v.name} (${v.tone})`,
+      }));
+    }
+    if (selectedTtsInstance?.providerType === "elevenlabs") {
+      const merged = filterModelsByCapability(
+        getMergedModelsForInstance(uid, selectedTtsInstance),
+        "tts"
+      );
+      if (merged.length > 0) {
+        return merged.map((m) => ({
+          id: m.id,
+          label: m.displayName,
+        }));
+      }
+    }
+    if (selectedTtsLegacyView) {
+      return selectedTtsLegacyView.availableVoices;
+    }
+    if (selectedTtsInstance) {
+      return filterModelsByCapability(
+        getMergedModelsForInstance(uid, selectedTtsInstance),
+        "tts"
+      ).map((m) => ({
+        id: m.id,
+        label: m.displayName,
+      }));
+    }
+    return [];
+  }, [ttsProviderId, selectedTtsInstance, selectedTtsLegacyView, uid]);
+
+  const handleSelectVoiceOption = async (voiceId: string) => {
+    setTtsModelId(voiceId);
+    if (ttsProviderId === "device") {
+      onUpdateSettings({ voiceId });
+      updateVoicePrefs({ providerId: "device", voiceOptionId: voiceId });
+    } else if (
+      ttsProviderId === "gemini" ||
+      ttsProviderId === "elevenlabs" ||
+      ttsProviderId === "openai"
+    ) {
+      updateVoicePrefs({
+        providerId: ttsProviderId,
+        voiceOptionId: voiceId,
+      });
+    }
+
+    const currentTts = getCapabilityDefaults(uid).tts;
+    await setCapabilityDefaultBinding(uid, "tts", {
+      ...currentTts,
+      providerInstanceId: ttsProviderId,
+      modelId:
+        ttsProviderId === "openai"
+          ? currentTts.modelId || "gpt-4o-mini-tts"
+          : voiceId,
+    });
+    onUniversalStateChanged?.();
+  };
+
+  const handleVerifyTtsEngine = async () => {
+    setTestingTts(true);
     setFeedback(null);
     try {
-      const res = await testVoiceProviderConnection(uid, providerId);
-      setFeedback({ ok: res.ok, text: res.message });
-      await refreshProviders();
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleSaveKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !editingProvider ||
-      editingProvider.providerId === "device" ||
-      editingProvider.providerId === "gemini" ||
-      modalSaving
-    ) {
-      return;
-    }
-    setModalSaving(true);
-    setModalError(null);
-    try {
-      const res = await configureVoiceProviderKey({
-        uid,
-        providerId: editingProvider.providerId,
-        apiKey: draftKey,
-      });
-      setFeedback({ ok: true, text: res.message });
-      setEditingProvider(null);
-      setDraftKey("");
-      await refreshProviders();
-    } catch (err) {
-      setModalError(
-        err instanceof Error ? err.message : "Unable to save Voice API key."
-      );
-    } finally {
-      setModalSaving(false);
-    }
-  };
-
-  const handleRemoveKey = async () => {
-    if (
-      !editingProvider ||
-      editingProvider.providerId === "device" ||
-      editingProvider.providerId === "gemini" ||
-      modalSaving
-    ) {
-      return;
-    }
-    setModalSaving(true);
-    try {
-      await removeVoiceProviderKey(uid, editingProvider.providerId);
-      if (voiceSettings.providerId === editingProvider.providerId) {
-        updateVoicePrefs({ providerId: "device", voiceOptionId: settings.voiceId });
+      if (ttsProviderId === "device" || ttsProviderId === "gemini") {
+        const res = await testVoiceProviderConnection(
+          uid,
+          ttsProviderId as VoiceProviderId
+        );
+        setFeedback({ ok: res.ok, text: res.message });
+      } else {
+        const res = await testUniversalProviderInstance(uid, ttsProviderId);
+        setFeedback({
+          ok: res.ok,
+          text: res.ok ? `${res.message} (${res.latencyMs} ms)` : res.message,
+        });
       }
-      setEditingProvider(null);
-      setFeedback({
-        ok: true,
-        text: `Removed key for ${editingProvider.name}.`,
-      });
-      await refreshProviders();
+      await refreshData();
     } finally {
-      setModalSaving(false);
+      setTestingTts(false);
     }
   };
 
@@ -212,7 +353,7 @@ export function VoiceApiSettingsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Playback Controls */}
+      {/* Playback & Input Routing */}
       <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -234,15 +375,13 @@ export function VoiceApiSettingsPanel({
           <div>
             <p className="text-sm font-medium text-white">Fallback to Device Speech</p>
             <p className="text-xs text-slate-400">
-              Use local Android/Device TTS if cloud Voice API fails
+              Use local Android/Device TTS if cloud speech fails
             </p>
           </div>
           <ToggleBtn
             checked={voiceSettings.fallbackToDevice}
             label="Toggle device TTS fallback"
-            onClick={() =>
-              updateVoicePrefs({ fallbackToDevice: !voiceSettings.fallbackToDevice })
-            }
+            onClick={() => void handleToggleFallbackToDevice()}
           />
         </div>
 
@@ -266,10 +405,10 @@ export function VoiceApiSettingsPanel({
           />
         </div>
 
-        <div>
+        <div className="space-y-2">
           <label
             htmlFor="voice-stt-engine-select"
-            className="block text-xs font-medium text-slate-300 mb-1.5"
+            className="block text-xs font-medium text-slate-300"
           >
             Voice Input (Speech-to-Text Engine)
           </label>
@@ -286,6 +425,26 @@ export function VoiceApiSettingsPanel({
               </option>
             ))}
           </select>
+
+          {selectedSttNeedsKey && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              <span className="flex items-center gap-1.5 min-w-0">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {selectedSttInstance?.displayName} key is missing.
+                </span>
+              </span>
+              {onOpenAiProviders && (
+                <button
+                  type="button"
+                  onClick={onOpenAiProviders}
+                  className="shrink-0 rounded-lg border border-sky-400/35 bg-sky-500/20 px-2.5 py-1 font-semibold text-sky-200"
+                >
+                  Manage Key
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -312,195 +471,134 @@ export function VoiceApiSettingsPanel({
         </div>
       )}
 
-      {/* Voice Providers */}
-      <div className="space-y-2.5">
-        <div className="px-1">
-          <h2 className="font-display text-base font-semibold text-white">
-            Voice Speech Providers (Separate from Chat APIs)
-          </h2>
-          <p className="text-xs text-slate-400">
-            Configure speech output independently with explicit capability visibility.
-          </p>
+      {/* Unified Voice Output Engine & Persona Selection */}
+      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3.5">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-semibold text-white">
+              Voice Output (Text-to-Speech)
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Select your speech engine and voice profile. API keys are managed centrally in AI Providers &amp; Models.
+            </p>
+          </div>
+          {loading && <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />}
         </div>
 
-        {loading && providers.length === 0 ? (
-          <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#081326] p-4 text-xs text-slate-300">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-            <span>Loading Voice APIs...</span>
-          </div>
-        ) : (
-          providers.map((provider) => {
-            const isSelected = voiceSettings.providerId === provider.providerId;
-            const isBusy = busyId === provider.providerId;
+        <div>
+          <label
+            htmlFor="voice-tts-engine-select"
+            className="block text-xs font-medium text-slate-300 mb-1.5"
+          >
+            Speech Output Engine
+          </label>
+          <select
+            id="voice-tts-engine-select"
+            value={ttsProviderId}
+            onChange={(e) => void handleTtsEngineChange(e.target.value)}
+            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+          >
+            <option value="device">Android / Device Speech (Built-in)</option>
+            {ttsCapableInstances.map((inst) => {
+              const hasKey =
+                inst.serverManaged ||
+                !inst.requiresApiKey ||
+                inst.keySlots.some((s) => s.enabled && s.hasKey);
+              return (
+                <option key={inst.instanceId} value={inst.instanceId}>
+                  {inst.displayName}
+                  {hasKey ? "" : " (Needs Key)"}
+                </option>
+              );
+            })}
+          </select>
+        </div>
 
-            return (
-              <div
-                key={provider.providerId}
-                className={`rounded-2xl border p-4 space-y-3 ${
-                  isSelected
-                    ? "border-sky-400/50 bg-[#0B1B36]"
-                    : "border-white/10 bg-[#081326]"
-                }`}
+        {selectedTtsNeedsKey && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+            <span className="min-w-0">
+              {selectedTtsInstance?.displayName} requires an API key in AI Providers &amp; Models.
+            </span>
+            {onOpenAiProviders && (
+              <button
+                type="button"
+                onClick={onOpenAiProviders}
+                className="shrink-0 rounded-lg border border-sky-400/35 bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/30"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-display text-sm font-semibold text-white">
-                      {provider.name}
-                    </p>
-                    <p className="mt-0.5 text-xs text-slate-400">
-                      {provider.lastStatusMessage}
-                    </p>
-                    <p className="mt-1.5 text-[11px] text-slate-300">
-                      Capabilities:{" "}
-                      <span className="text-slate-400">
-                        {provider.capabilities.speechRecognition
-                          ? "Recognition ✓"
-                          : "Recognition ✕"}{" "}
-                        · {provider.capabilities.textToSpeech ? "TTS ✓" : "TTS ✕"} ·{" "}
-                        {provider.capabilities.realtimeConversation
-                          ? "Realtime Audio ✓"
-                          : "Standard Turns"}
-                      </span>
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={
-                      isSelected || (provider.requiresApiKey && !provider.hasApiKey)
-                    }
-                    onClick={() => handleSelectVoiceProvider(provider)}
-                    className={`min-h-[38px] shrink-0 rounded-xl px-3 text-xs font-semibold ${
-                      isSelected
-                        ? "border border-sky-400/35 bg-sky-500/20 text-sky-200"
-                        : "bg-sky-500 text-slate-950 hover:bg-sky-400 disabled:opacity-40"
-                    }`}
-                  >
-                    {isSelected ? "Active" : "Use"}
-                  </button>
-                </div>
-
-                {provider.providerId === "gemini" && (
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    <span className="text-xs font-mono text-slate-300">
-                      Access: Server-Managed
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleTest(provider.providerId)}
-                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 disabled:opacity-45"
-                    >
-                      {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      <span>Test Connection</span>
-                    </button>
-                  </div>
-                )}
-
-                {provider.requiresApiKey && (
-                  <>
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
-                      <span className="text-slate-400">Voice Key</span>
-                      <span className="font-mono text-slate-200">
-                        {provider.hasApiKey ? provider.maskedKey : "Not configured"}
-                      </span>
-                    </div>
-
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => {
-                          setEditingProvider(provider);
-                          setDraftKey("");
-                          setModalError(null);
-                        }}
-                        className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-100 hover:bg-white/10"
-                      >
-                        Configure
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy || !provider.hasApiKey}
-                        onClick={() => void handleTest(provider.providerId)}
-                        className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 disabled:opacity-45"
-                      >
-                        {isBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                        <span>Verify Key</span>
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
-
-      {/* Active Provider Voices + Test Playback */}
-      {activeVoiceProviderView && (
-        <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-white">
-                Voice Selection ({activeVoiceProviderView.name})
-              </h3>
-              <p className="text-xs text-slate-400">
-                Choose a voice persona and test playback reliability on this device.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                unlockAudioPlayback();
-                if (isSpeaking) {
-                  onStopSpeaking();
-                } else {
-                  onPreviewVoice(activeDeviceProfile, voiceSettings);
-                }
-              }}
-              className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-            >
-              {isSpeaking ? (
-                <>
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  <span>Stop</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  <span>Test Voice</span>
-                </>
-              )}
-            </button>
+                Manage Key in AI Providers &amp; Models
+              </button>
+            )}
           </div>
+        )}
 
-          <div className="space-y-2">
-            {activeVoiceProviderView.availableVoices.map((voice) => {
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button
+            type="button"
+            disabled={testingTts || selectedTtsNeedsKey}
+            onClick={() => void handleVerifyTtsEngine()}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-45"
+          >
+            {testingTts ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="h-3.5 w-3.5" />
+            )}
+            <span>Test Engine</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              unlockAudioPlayback();
+              if (isSpeaking) {
+                onStopSpeaking();
+              } else {
+                onPreviewVoice(activeDeviceProfile, voiceSettings);
+              }
+            }}
+            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+          >
+            {isSpeaking ? (
+              <>
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Test Voice</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {ttsVoiceOptions.length > 0 && (
+          <div className="space-y-2 pt-1">
+            <p className="text-xs font-medium text-slate-300">
+              Voice Profile ({selectedTtsInstance?.displayName || "Device Speech"})
+            </p>
+            {ttsVoiceOptions.map((voice) => {
               const selected =
-                voiceSettings.providerId === "device"
+                ttsProviderId === "device"
                   ? settings.voiceId === voice.id
-                  : voiceSettings.voiceOptionId === voice.id;
+                  : ttsProviderId === "openai"
+                    ? voiceSettings.voiceOptionId === voice.id
+                    : (ttsModelId || voiceSettings.voiceOptionId) === voice.id;
 
               return (
                 <button
                   key={voice.id}
                   type="button"
-                  onClick={() => {
-                    if (voiceSettings.providerId === "device") {
-                      onUpdateSettings({ voiceId: voice.id });
-                    }
-                    updateVoicePrefs({ voiceOptionId: voice.id });
-                  }}
+                  onClick={() => void handleSelectVoiceOption(voice.id)}
                   className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2 text-left text-xs transition-colors ${
                     selected
                       ? "border-sky-400 bg-sky-500/15 text-white"
                       : "border-white/10 bg-[#040B18] text-slate-300"
                   }`}
                 >
-                  <span className="font-medium">{voice.label}</span>
+                  <span className="font-medium truncate pr-2">{voice.label}</span>
                   {selected && (
-                    <span className="text-[11px] font-semibold text-sky-300">
+                    <span className="text-[11px] font-semibold text-sky-300 shrink-0">
                       Selected
                     </span>
                   )}
@@ -508,85 +606,8 @@ export function VoiceApiSettingsPanel({
               );
             })}
           </div>
-        </div>
-      )}
-
-      {/* Voice Key Modal */}
-      {editingProvider && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
-        >
-          <form
-            onSubmit={handleSaveKey}
-            className="w-full max-w-[400px] rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-base font-semibold text-white">
-                Configure {editingProvider.name}
-              </h2>
-              <button
-                type="button"
-                onClick={() => setEditingProvider(null)}
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl text-slate-400"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {modalError && (
-              <div className="rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-                {modalError}
-              </div>
-            )}
-
-            <div>
-              <label
-                htmlFor="voice-api-key-input"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
-              >
-                API Key (stored locally on device only)
-              </label>
-              <input
-                id="voice-api-key-input"
-                type="password"
-                value={draftKey}
-                onChange={(e) => setDraftKey(e.target.value)}
-                placeholder={
-                  editingProvider.providerId === "elevenlabs"
-                    ? "sk_..."
-                    : editingProvider.providerId === "openai"
-                      ? "sk-..."
-                      : "AIza..."
-                }
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white focus:border-sky-400 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <button
-                type="submit"
-                disabled={modalSaving || !draftKey.trim()}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 disabled:opacity-50"
-              >
-                {modalSaving && <Loader2 className="h-4 w-4 animate-spin" />}
-                <span>{modalSaving ? "Verifying..." : "Save Voice Key"}</span>
-              </button>
-              {editingProvider.hasApiKey && (
-                <button
-                  type="button"
-                  disabled={modalSaving}
-                  onClick={() => void handleRemoveKey()}
-                  className="min-h-[44px] w-full rounded-xl border border-rose-400/30 bg-rose-500/10 text-xs font-medium text-rose-200"
-                >
-                  Remove Voice Key
-                </button>
-              )}
-            </div>
-          </form>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

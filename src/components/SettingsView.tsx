@@ -179,8 +179,8 @@ export function SettingsView({
   const sectionTitle: Record<SettingsSection, string> = {
     main: "Settings",
     ai_provider: "AI Providers & Models",
-    image_file_apis: "Image & File APIs",
-    voice: "Voice APIs",
+    image_file_apis: "Image & File Settings",
+    voice: "Voice Settings",
     memory: "Local Memory",
     personalization: "Custom Instructions",
     neural: "Neural Management",
@@ -224,14 +224,14 @@ export function SettingsView({
     },
     {
       id: "image_file_apis",
-      label: "Image & File APIs",
-      subtitle: "Cloudflare Workers AI, Gemini Nano Banana & Vision",
+      label: "Image & File Settings",
+      subtitle: "Default image engine, quality, Cloudflare & multimodal routing",
       icon: ImageIcon,
     },
     {
       id: "voice",
-      label: "Voice APIs",
-      subtitle: `Speech output & playback (${
+      label: "Voice Settings",
+      subtitle: `Speech input, output & playback (${
         VOICE_PROFILES.find((v) => v.id === settings.voiceId)?.name || "Liam"
       })`,
       icon: Volume2,
@@ -273,6 +273,12 @@ export function SettingsView({
       icon: RefreshCw,
     },
     {
+      id: "privacy",
+      label: "Privacy & Storage",
+      subtitle: "UID isolation, Keystore & sign-out policy",
+      icon: Shield,
+    },
+    {
       id: "appearance",
       label: "Appearance",
       subtitle:
@@ -286,12 +292,6 @@ export function SettingsView({
       label: "Chat History",
       subtitle: `${threadCount} saved conversations`,
       icon: History,
-    },
-    {
-      id: "privacy",
-      label: "Privacy & Storage",
-      subtitle: "UID isolation, Keystore & sign-out policy",
-      icon: Shield,
     },
     {
       id: "about",
@@ -460,6 +460,7 @@ export function SettingsView({
           <ImageFileSettingsPanel
             uid={user.uid}
             onSettingsChanged={onImageFileSettingsChanged}
+            onOpenAiProviders={() => onSelectSection("ai_provider")}
           />
         )}
 
@@ -473,6 +474,8 @@ export function SettingsView({
             onPreviewVoice={onPreviewVoice}
             onStopSpeaking={onStopSpeaking}
             onVoiceSettingsChanged={onVoiceSettingsChanged}
+            onOpenAiProviders={() => onSelectSection("ai_provider")}
+            onUniversalStateChanged={onUniversalStateChanged}
           />
         )}
 

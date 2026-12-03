@@ -7,11 +7,14 @@ import type {
   BuiltInProviderId,
   CapabilityDefaultBinding,
   CapabilityDefaultsMap,
+  CredentialMigrationConflict,
   CustomHttpProtocolConfig,
   ImageAspectRatio,
+  ImageFileSettings,
   ImageQualityTier,
   ProviderApiKeySlot,
   ProviderCreditsSummary,
+  ProviderMigrationDiagnostics,
   UniversalCapabilityKey,
   UniversalModelRecord,
   UniversalProviderInstance,
@@ -21,9 +24,13 @@ import {
   bootstrapDefaultCapabilities,
   getCapabilityDefaults,
   getImageFileSettings,
+  getProviderMigrationDiagnostics,
   getStoredUniversalProviders,
   getVoiceApiSettings,
+  hasStoredBucket,
   saveCapabilityDefaults,
+  saveImageFileSettings,
+  saveProviderMigrationDiagnostics,
   saveStoredUniversalProviders,
   saveVoiceApiSettings,
 } from "../localAccountStore";
@@ -40,6 +47,7 @@ import {
   getScopedApiKey,
   getStorageMode,
   maskApiKey,
+  readDirectUniversalSlotKeyWithStatus,
   readUniversalSlotKeyWithStatus,
   removeUniversalSlotKey,
   sanitizeSecretString,
@@ -51,6 +59,10 @@ import {
   discoverAnthropicModels,
   executeAnthropicMessages,
 } from "./adapters/anthropicAdapter";
+import {
+  discoverElevenLabsVoices,
+  synthesizeElevenLabsTts,
+} from "./adapters/elevenLabsAdapter";
 import {
   createOpenAICompatibleEmbeddings,
   executeOpenAICompatibleChat,
@@ -97,6 +109,7 @@ const BUILTIN_DEFAULT_ORDER: BuiltInProviderId[] = [
   "fireworks",
   "huggingface",
   "pollinations",
+  "elevenlabs",
 ];
 
 const DEFAULT_CUSTOM_HTTP_CONFIG: CustomHttpProtocolConfig = {
@@ -220,40 +233,665 @@ function makeDefaultInstanceFromTemplate(
   };
 }
 
+export function normalizeEndpointUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/")) {
+    return trimmed.replace(/\/+$/, "");
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}${cleanPath}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+function isDuplicateBuiltInInstance(
+  inst: UniversalProviderInstance,
+  canonical: UniversalProviderInstance
+): boolean {
+  if (inst.instanceId === canonical.instanceId) return false;
+  if (inst.providerType !== canonical.providerType) return false;
+  if (
+    inst.providerType === "openai_compatible" ||
+    inst.providerType === "custom_http"
+  ) {
+    return false;
+  }
+  if (inst.customHttp?.endpointUrl) return false;
+
+  const tplDefault = normalizeEndpointUrl(
+    UNIVERSAL_PROVIDER_TEMPLATES[inst.providerType]?.defaultBaseUrl || ""
+  );
+  const instUrl = normalizeEndpointUrl(inst.baseUrl);
+  const canonicalUrl = normalizeEndpointUrl(canonical.baseUrl);
+  return !instUrl || instUrl === tplDefault || (Boolean(canonicalUrl) && instUrl === canonicalUrl);
+}
+
+function remappedPreferencesForMergedDuplicates(
+  uid: string,
+  mergeMap: Map<string, string>
+): void {
+  if (mergeMap.size === 0) return;
+
+  const capDefaults = getCapabilityDefaults(uid);
+  const capPatch: Partial<CapabilityDefaultsMap> = {};
+  (Object.keys(capDefaults) as UniversalCapabilityKey[]).forEach((cap) => {
+    const binding = capDefaults[cap];
+    const targetId = mergeMap.get(binding.providerInstanceId);
+    if (targetId && targetId !== binding.providerInstanceId) {
+      capPatch[cap] = {
+        ...binding,
+        providerInstanceId: targetId,
+      };
+    }
+  });
+  if (Object.keys(capPatch).length > 0) {
+    saveCapabilityDefaults(uid, capPatch);
+  }
+
+  const imgSettings = getImageFileSettings(uid);
+  const imgPatch: Partial<ImageFileSettings> = {};
+  if (imgSettings.imageGenInstanceId && mergeMap.has(imgSettings.imageGenInstanceId)) {
+    imgPatch.imageGenInstanceId = mergeMap.get(imgSettings.imageGenInstanceId);
+  }
+  if (mergeMap.has(imgSettings.visionProviderPreference)) {
+    imgPatch.visionProviderPreference =
+      mergeMap.get(imgSettings.visionProviderPreference) ||
+      imgSettings.visionProviderPreference;
+  }
+  if (mergeMap.has(imgSettings.documentProviderPreference)) {
+    imgPatch.documentProviderPreference =
+      mergeMap.get(imgSettings.documentProviderPreference) ||
+      imgSettings.documentProviderPreference;
+  }
+  if (Object.keys(imgPatch).length > 0) {
+    saveImageFileSettings(uid, imgPatch, { skipCapabilitySync: true });
+  }
+}
+
+async function deduplicateSameInstanceSlots(
+  uid: string,
+  inst: UniversalProviderInstance
+): Promise<boolean> {
+  const slots = inst.keySlots || [];
+  if (slots.length <= 1) return false;
+
+  const seenSlotIds = new Set<string>();
+  const seenSecretValues = new Map<string, string>();
+  const kept: ProviderApiKeySlot[] = [];
+  let changed = false;
+
+  // Sort so "primary" is inspected first and always preferred as canonical owner of an identical key
+  const ordered = [...slots].sort((a, b) => {
+    if (a.slotId === "primary" && b.slotId !== "primary") return -1;
+    if (b.slotId === "primary" && a.slotId !== "primary") return 1;
+    return (a.priority || 99) - (b.priority || 99);
+  });
+
+  for (const slot of ordered) {
+    if (seenSlotIds.has(slot.slotId)) {
+      changed = true;
+      continue;
+    }
+    const read = await readDirectUniversalSlotKeyWithStatus(
+      uid,
+      inst.instanceId,
+      slot.slotId
+    );
+    const val = read.value.trim();
+    if (val) {
+      const existingOwner = seenSecretValues.get(val);
+      if (existingOwner) {
+        // Duplicate exact secret in another slot of the same instance: drop redundant slot
+        await removeUniversalSlotKey(uid, inst.instanceId, slot.slotId);
+        if (inst.activeSlotId === slot.slotId) {
+          inst.activeSlotId = existingOwner;
+        }
+        changed = true;
+        continue;
+      }
+      seenSecretValues.set(val, slot.slotId);
+    }
+    seenSlotIds.add(slot.slotId);
+    kept.push(slot);
+  }
+
+  if (changed) {
+    inst.keySlots = kept.length > 0 ? kept : [ordered[0]];
+    if (!inst.keySlots.some((s) => s.slotId === inst.activeSlotId)) {
+      inst.activeSlotId = inst.keySlots[0].slotId;
+    }
+  }
+  return changed;
+}
+
+async function readLegacySourceSecret(
+  uid: string,
+  sourceSlot: string
+): Promise<string> {
+  switch (sourceSlot) {
+    case "groq":
+      return (await getLocalApiKey(uid, "groq")).trim();
+    case "openai":
+      return (await getLocalApiKey(uid, "openai")).trim();
+    case "cloudflare_api_token":
+      return (await getScopedApiKey(uid, "cloudflare_api_token")).trim();
+    case "voice_elevenlabs":
+      return (await getScopedApiKey(uid, "voice_elevenlabs")).trim();
+    case "voice_openai":
+      return (await getScopedApiKey(uid, "voice_openai")).trim();
+    default:
+      return "";
+  }
+}
+
+async function migrateLegacySecretIntoSlot(params: {
+  uid: string;
+  targetInst: UniversalProviderInstance;
+  targetSlotId: string;
+  sourceSlot: string;
+  legacySecret: string;
+  storageMode: "android_keystore" | "session_memory";
+  diagnostics: ProviderMigrationDiagnostics;
+}): Promise<{ changed: boolean; diagnosticsChanged: boolean }> {
+  const {
+    uid,
+    targetInst,
+    targetSlotId,
+    sourceSlot,
+    legacySecret,
+    storageMode,
+    diagnostics,
+  } = params;
+  const legacyKey = legacySecret.trim();
+  if (!legacyKey) {
+    return { changed: false, diagnosticsChanged: false };
+  }
+
+  let changed = false;
+  let diagnosticsChanged = false;
+
+  // Ensure primary slot object exists on instance metadata
+  let slotMeta = targetInst.keySlots.find((s) => s.slotId === targetSlotId);
+  if (!slotMeta) {
+    slotMeta = {
+      slotId: targetSlotId,
+      label: "Primary Key",
+      enabled: true,
+      priority: 1,
+      hasKey: false,
+      maskedKey: "",
+      storageMode,
+      lastStatus: "untested",
+    };
+    targetInst.keySlots = [slotMeta, ...targetInst.keySlots];
+    changed = true;
+  }
+
+  const directRead = await readDirectUniversalSlotKeyWithStatus(
+    uid,
+    targetInst.instanceId,
+    targetSlotId
+  );
+  if (
+    directRead.status === "corrupted" ||
+    directRead.status === "key_invalidated" ||
+    directRead.status === "decryption_failed"
+  ) {
+    // Do not overwrite corrupted keystore entries automatically
+    return { changed: false, diagnosticsChanged: false };
+  }
+
+  const directKey = directRead.value.trim();
+
+  if (!directKey) {
+    // Write into canonical universal slot and verify readback before marking metadata
+    await setUniversalSlotKey(uid, targetInst.instanceId, targetSlotId, legacyKey);
+    const verified = await readDirectUniversalSlotKeyWithStatus(
+      uid,
+      targetInst.instanceId,
+      targetSlotId
+    );
+    if (verified.value.trim() !== legacyKey) {
+      throw new Error(
+        `Credential migration verification failed for ${targetInst.displayName}. Legacy key preserved.`
+      );
+    }
+    slotMeta.hasKey = true;
+    slotMeta.maskedKey = maskApiKey(legacyKey);
+    slotMeta.storageMode = storageMode;
+    if (targetInst.connectionStatus === "missing_key") {
+      targetInst.connectionStatus = "configured";
+      targetInst.lastStatusMessage = `Migrated saved ${targetInst.displayName} credential.`;
+    }
+    changed = true;
+
+    if (!diagnostics.migratedSources.includes(sourceSlot)) {
+      diagnostics.migratedSources.push(sourceSlot);
+      diagnosticsChanged = true;
+    }
+    return { changed, diagnosticsChanged };
+  }
+
+  if (directKey === legacyKey) {
+    const masked = maskApiKey(directKey);
+    if (!slotMeta.hasKey || slotMeta.maskedKey !== masked) {
+      slotMeta.hasKey = true;
+      slotMeta.maskedKey = masked;
+      slotMeta.storageMode = storageMode;
+      changed = true;
+    }
+    if (targetInst.connectionStatus === "missing_key") {
+      targetInst.connectionStatus = "configured";
+      targetInst.lastStatusMessage = `Migrated saved ${targetInst.displayName} credential.`;
+      changed = true;
+    }
+    if (!diagnostics.migratedSources.includes(sourceSlot)) {
+      diagnostics.migratedSources.push(sourceSlot);
+      diagnosticsChanged = true;
+    }
+    return { changed, diagnosticsChanged };
+  }
+
+  // Both canonical and legacy slots hold different non-empty keys!
+  // If this legacy source was already cleanly migrated in an earlier run and has no unresolved conflict,
+  // the user intentionally updated the canonical slot afterward — keep both without raising a false conflict.
+  const existingConflict = diagnostics.conflicts.find(
+    (c) =>
+      c.sourceSlot === sourceSlot &&
+      c.targetInstanceId === targetInst.instanceId &&
+      c.targetSlotId === targetSlotId
+  );
+  if (
+    diagnostics.migratedSources.includes(sourceSlot) &&
+    (!existingConflict || existingConflict.resolved)
+  ) {
+    return { changed: false, diagnosticsChanged: false };
+  }
+
+  // First check if another slot on targetInst already holds legacyKey (previously imported as backup).
+  for (const existingSlot of targetInst.keySlots) {
+    if (existingSlot.slotId === targetSlotId) continue;
+    const altRead = await readDirectUniversalSlotKeyWithStatus(
+      uid,
+      targetInst.instanceId,
+      existingSlot.slotId
+    );
+    if (altRead.value.trim() === legacyKey) {
+      return { changed: false, diagnosticsChanged: false };
+    }
+  }
+
+  const maskedLegacy = maskApiKey(legacyKey);
+  const maskedCanonical = maskApiKey(directKey);
+
+  if (!existingConflict) {
+    diagnostics.conflicts.push({
+      id: `conflict_${sanitizeSegment(sourceSlot)}_${sanitizeSegment(targetInst.instanceId)}`,
+      sourceSlot,
+      targetInstanceId: targetInst.instanceId,
+      targetSlotId,
+      maskedLegacyKey: maskedLegacy,
+      maskedCanonicalKey: maskedCanonical,
+      detectedAtMs: Date.now(),
+      resolved: false,
+    });
+    diagnosticsChanged = true;
+  } else if (
+    existingConflict.maskedLegacyKey !== maskedLegacy ||
+    existingConflict.maskedCanonicalKey !== maskedCanonical
+  ) {
+    existingConflict.maskedLegacyKey = maskedLegacy;
+    existingConflict.maskedCanonicalKey = maskedCanonical;
+    existingConflict.detectedAtMs = Date.now();
+    existingConflict.resolved = false;
+    existingConflict.resolution = undefined;
+    diagnosticsChanged = true;
+  }
+
+  return { changed, diagnosticsChanged };
+}
+
+export function getMigrationDiagnosticsSnapshot(
+  uid: string
+): ProviderMigrationDiagnostics {
+  return getProviderMigrationDiagnostics(uid);
+}
+
+export async function resolveCredentialMigrationConflict(
+  uid: string,
+  conflictId: string,
+  resolution: "keep_canonical" | "import_secondary" | "replace_primary"
+): Promise<{
+  diagnostics: ProviderMigrationDiagnostics;
+  providers: UniversalProviderInstance[];
+}> {
+  const providers = await ensureUniversalProvidersInitialized(uid);
+  const diagnostics = getProviderMigrationDiagnostics(uid);
+  const conflict = diagnostics.conflicts.find((c) => c.id === conflictId);
+  if (!conflict) {
+    throw new Error("Credential conflict record was not found.");
+  }
+
+  const inst = providers.find((p) => p.instanceId === conflict.targetInstanceId);
+  if (!inst) {
+    throw new Error(`Provider "${conflict.targetInstanceId}" was not found.`);
+  }
+
+  if (resolution === "keep_canonical") {
+    conflict.resolved = true;
+    conflict.resolution = "kept_canonical";
+    diagnostics.lastRunAtMs = Date.now();
+    saveProviderMigrationDiagnostics(uid, diagnostics);
+    return { diagnostics, providers };
+  }
+
+  const legacyKey = await readLegacySourceSecret(uid, conflict.sourceSlot);
+  if (!legacyKey) {
+    conflict.resolved = true;
+    conflict.resolution = "kept_canonical";
+    diagnostics.lastRunAtMs = Date.now();
+    saveProviderMigrationDiagnostics(uid, diagnostics);
+    return { diagnostics, providers };
+  }
+
+  if (resolution === "import_secondary") {
+    const existingIds = new Set((inst.keySlots || []).map((s) => s.slotId));
+    let candidateId = `legacy_${sanitizeSegment(conflict.sourceSlot)}`;
+    let counter = 2;
+    while (existingIds.has(candidateId)) {
+      candidateId = `legacy_${sanitizeSegment(conflict.sourceSlot)}_${counter}`;
+      counter += 1;
+    }
+    await saveProviderKeySlot(uid, inst.instanceId, {
+      slotId: candidateId,
+      label: `Imported (${conflict.sourceSlot})`,
+      apiKey: legacyKey,
+      enabled: true,
+      priority: (inst.keySlots?.length || 1) + 1,
+      makePrimary: false,
+    });
+    const verified = await readDirectUniversalSlotKeyWithStatus(
+      uid,
+      inst.instanceId,
+      candidateId
+    );
+    if (verified.value.trim() !== legacyKey) {
+      throw new Error("Failed to verify imported backup slot key.");
+    }
+    conflict.resolved = true;
+    conflict.resolution = "imported_secondary";
+  } else if (resolution === "replace_primary") {
+    // Preserve previous canonical primary key in a backup slot so zero secrets are ever lost
+    const currentCanonical = (
+      await readDirectUniversalSlotKeyWithStatus(
+        uid,
+        inst.instanceId,
+        conflict.targetSlotId
+      )
+    ).value.trim();
+
+    await saveProviderKeySlot(uid, inst.instanceId, {
+      slotId: conflict.targetSlotId,
+      label: "Primary Key",
+      apiKey: legacyKey,
+      enabled: true,
+      priority: 1,
+      makePrimary: true,
+    });
+
+    if (currentCanonical && currentCanonical !== legacyKey) {
+      const existingIds = new Set((inst.keySlots || []).map((s) => s.slotId));
+      let backupId = "previous_primary_backup";
+      let counter = 2;
+      while (existingIds.has(backupId)) {
+        backupId = `previous_primary_backup_${counter}`;
+        counter += 1;
+      }
+      await saveProviderKeySlot(uid, inst.instanceId, {
+        slotId: backupId,
+        label: "Previous Primary Backup",
+        apiKey: currentCanonical,
+        enabled: true,
+        priority: (inst.keySlots?.length || 1) + 1,
+        makePrimary: false,
+      });
+    }
+    conflict.resolved = true;
+    conflict.resolution = "replaced_primary";
+  }
+
+  if (!diagnostics.migratedSources.includes(conflict.sourceSlot)) {
+    diagnostics.migratedSources.push(conflict.sourceSlot);
+  }
+  diagnostics.lastRunAtMs = Date.now();
+  saveProviderMigrationDiagnostics(uid, diagnostics);
+  return {
+    diagnostics,
+    providers: getStoredUniversalProviders(uid),
+  };
+}
+
 export async function ensureUniversalProvidersInitialized(
   uid: string
 ): Promise<UniversalProviderInstance[]> {
+  const hadCapabilityDefaultsBucket = hasStoredBucket(uid, "capability_defaults");
+  const hadVoiceSettingsBucket = hasStoredBucket(uid, "voice_settings");
   bootstrapDefaultCapabilities(uid);
-  const existing = getStoredUniversalProviders(uid);
 
+  const existing = getStoredUniversalProviders(uid);
   const byId = new Map<string, UniversalProviderInstance>();
+  const extraNonDuplicateInstances: UniversalProviderInstance[] = [];
+  const duplicateCandidates: UniversalProviderInstance[] = [];
+
   for (const inst of existing) {
-    byId.set(inst.instanceId, inst);
+    if (!inst || typeof inst.instanceId !== "string") continue;
+    if (
+      BUILTIN_DEFAULT_ORDER.includes(inst.providerType) &&
+      inst.instanceId === inst.providerType
+    ) {
+      byId.set(inst.instanceId, inst);
+    } else {
+      duplicateCandidates.push(inst);
+    }
   }
 
   let changed = existing.length === 0;
   for (const providerType of BUILTIN_DEFAULT_ORDER) {
-    if (!byId.has(providerType)) {
+    const tpl = UNIVERSAL_PROVIDER_TEMPLATES[providerType];
+    const current = byId.get(providerType);
+    if (!current) {
       byId.set(providerType, makeDefaultInstanceFromTemplate(providerType));
+      changed = true;
+    } else {
+      // Keep built-in capability flags aligned with canonical template
+      const capsDiff = (Object.keys(tpl.capabilities) as Array<keyof typeof tpl.capabilities>).some(
+        (k) => Boolean(current.capabilities?.[k]) !== Boolean(tpl.capabilities[k])
+      );
+      if (capsDiff || current.builtIn === false) {
+        current.capabilities = { ...tpl.capabilities };
+        current.builtIn = true;
+        changed = true;
+      }
+    }
+  }
+
+  const diagnostics = getProviderMigrationDiagnostics(uid);
+  let diagnosticsChanged = false;
+  const storageMode = getStorageMode();
+  const mergeMap = new Map<string, string>();
+
+  // Reconcile duplicate built-in instances safely into canonical instances
+  for (const cand of duplicateCandidates) {
+    const canonical = byId.get(cand.providerType);
+    if (!canonical || !isDuplicateBuiltInInstance(cand, canonical)) {
+      extraNonDuplicateInstances.push(cand);
+      continue;
+    }
+
+    changed = true;
+    mergeMap.set(cand.instanceId, canonical.instanceId);
+
+    // Collect direct secret values already stored on canonical to prevent duplicate keys
+    const canonicalSecrets = new Set<string>();
+    for (const cSlot of canonical.keySlots || []) {
+      const read = await readDirectUniversalSlotKeyWithStatus(
+        uid,
+        canonical.instanceId,
+        cSlot.slotId
+      );
+      if (read.value.trim()) {
+        canonicalSecrets.add(read.value.trim());
+      }
+    }
+
+    for (const dupSlot of cand.keySlots || []) {
+      const dupRead = await readDirectUniversalSlotKeyWithStatus(
+        uid,
+        cand.instanceId,
+        dupSlot.slotId
+      );
+      const dupVal = dupRead.value.trim();
+      if (!dupVal) continue;
+
+      if (!canonicalSecrets.has(dupVal)) {
+        const primarySlot = canonical.keySlots.find((s) => s.slotId === "primary");
+        const primaryRead = primarySlot
+          ? await readDirectUniversalSlotKeyWithStatus(
+              uid,
+              canonical.instanceId,
+              "primary"
+            )
+          : null;
+
+        if (
+          (dupSlot.slotId === "primary" || dupSlot.slotId === "default") &&
+          primarySlot &&
+          !primaryRead?.value.trim()
+        ) {
+          await setUniversalSlotKey(uid, canonical.instanceId, "primary", dupVal);
+          const verified = await readDirectUniversalSlotKeyWithStatus(
+            uid,
+            canonical.instanceId,
+            "primary"
+          );
+          if (verified.value.trim() === dupVal) {
+            primarySlot.hasKey = true;
+            primarySlot.maskedKey = maskApiKey(dupVal);
+            primarySlot.storageMode = storageMode;
+            primarySlot.enabled = dupSlot.enabled;
+            canonicalSecrets.add(dupVal);
+            await removeUniversalSlotKey(uid, cand.instanceId, dupSlot.slotId);
+          }
+        } else {
+          const existingIds = new Set(canonical.keySlots.map((s) => s.slotId));
+          let targetId = `imported_${sanitizeSegment(dupSlot.slotId)}`;
+          let idx = 2;
+          while (existingIds.has(targetId)) {
+            targetId = `imported_${sanitizeSegment(dupSlot.slotId)}_${idx}`;
+            idx += 1;
+          }
+          await setUniversalSlotKey(uid, canonical.instanceId, targetId, dupVal);
+          const verified = await readDirectUniversalSlotKeyWithStatus(
+            uid,
+            canonical.instanceId,
+            targetId
+          );
+          if (verified.value.trim() === dupVal) {
+            canonical.keySlots.push({
+              slotId: targetId,
+              label: dupSlot.label || `Imported (${cand.displayName})`,
+              enabled: dupSlot.enabled,
+              priority: canonical.keySlots.length + 1,
+              hasKey: true,
+              maskedKey: maskApiKey(dupVal),
+              storageMode,
+              lastStatus: dupSlot.lastStatus || "untested",
+            });
+            canonicalSecrets.add(dupVal);
+            await removeUniversalSlotKey(uid, cand.instanceId, dupSlot.slotId);
+          }
+        }
+      } else {
+        // Canonical already holds identical secret: safe to clean up duplicate's slot copy
+        await removeUniversalSlotKey(uid, cand.instanceId, dupSlot.slotId);
+      }
+    }
+
+    if (!canonical.accountId && cand.accountId) {
+      canonical.accountId = cand.accountId;
+    }
+    if (
+      (canonical.discoveredModels || []).length === 0 &&
+      (cand.discoveredModels || []).length > 0
+    ) {
+      canonical.discoveredModels = cand.discoveredModels;
+      canonical.lastModelRefreshMs = cand.lastModelRefreshMs;
+    }
+    if (cand.enabled) {
+      canonical.enabled = true;
+    }
+
+    const activeCanonicalSlot = canonical.keySlots.find(
+      (s) => s.slotId === canonical.activeSlotId
+    );
+    if (!activeCanonicalSlot?.hasKey) {
+      const keyedSlot = canonical.keySlots.find((s) => s.enabled && s.hasKey);
+      if (keyedSlot) {
+        canonical.activeSlotId = keyedSlot.slotId;
+      }
+    }
+    if (
+      canonical.connectionStatus === "missing_key" &&
+      canonical.keySlots.some((s) => s.enabled && s.hasKey)
+    ) {
+      canonical.connectionStatus = "configured";
+      canonical.lastStatusMessage = `Merged duplicate ${cand.displayName} configuration.`;
+    }
+
+    diagnostics.duplicateInstancesMerged.push({
+      fromId: cand.instanceId,
+      intoId: canonical.instanceId,
+      displayName: cand.displayName,
+      mergedAtMs: Date.now(),
+    });
+    diagnosticsChanged = true;
+  }
+
+  remappedPreferencesForMergedDuplicates(uid, mergeMap);
+
+  const allInstances = [
+    ...Array.from(byId.values()),
+    ...extraNonDuplicateInstances,
+  ];
+
+  // Deduplicate duplicate key slots / duplicate secret values within any single instance
+  for (const inst of allInstances) {
+    if (await deduplicateSameInstanceSlots(uid, inst)) {
       changed = true;
     }
   }
 
-  // Migrate legacy keys / custom endpoints / Cloudflare account ID cleanly into built-in instances
-  const storageMode = getStorageMode();
+  // Safely migrate legacy credentials into canonical Universal Provider primary slots
   const groqInst = byId.get("groq");
   if (groqInst) {
-    const legacyGroq = (await getLocalApiKey(uid, "groq")).trim();
+    const legacyGroq = await getLocalApiKey(uid, "groq");
+    const mig = await migrateLegacySecretIntoSlot({
+      uid,
+      targetInst: groqInst,
+      targetSlotId: "primary",
+      sourceSlot: "groq",
+      legacySecret: legacyGroq,
+      storageMode,
+      diagnostics,
+    });
+    if (mig.changed) changed = true;
+    if (mig.diagnosticsChanged) diagnosticsChanged = true;
+
     const legacyPrefs = getLocalProviderPrefs(uid, "groq");
-    const primarySlot = groqInst.keySlots.find((s) => s.slotId === "primary");
-    if (legacyGroq && primarySlot && !primarySlot.hasKey) {
-      primarySlot.hasKey = true;
-      primarySlot.maskedKey = maskApiKey(legacyGroq);
-      primarySlot.storageMode = storageMode;
-      groqInst.connectionStatus = "configured";
-      groqInst.lastStatusMessage = "Migrated from saved Groq API key.";
-      changed = true;
-    }
     if (
       legacyPrefs.customEndpoint &&
       groqInst.baseUrl === UNIVERSAL_PROVIDER_TEMPLATES.groq.defaultBaseUrl
@@ -265,17 +903,36 @@ export async function ensureUniversalProvidersInitialized(
 
   const openaiInst = byId.get("openai");
   if (openaiInst) {
-    const legacyOpenai = (await getLocalApiKey(uid, "openai")).trim();
-    const legacyPrefs = getLocalProviderPrefs(uid, "openai");
-    const primarySlot = openaiInst.keySlots.find((s) => s.slotId === "primary");
-    if (legacyOpenai && primarySlot && !primarySlot.hasKey) {
-      primarySlot.hasKey = true;
-      primarySlot.maskedKey = maskApiKey(legacyOpenai);
-      primarySlot.storageMode = storageMode;
-      openaiInst.connectionStatus = "configured";
-      openaiInst.lastStatusMessage = "Migrated from saved OpenAI API key.";
-      changed = true;
+    const legacyOpenai = await getLocalApiKey(uid, "openai");
+    const mig = await migrateLegacySecretIntoSlot({
+      uid,
+      targetInst: openaiInst,
+      targetSlotId: "primary",
+      sourceSlot: "openai",
+      legacySecret: legacyOpenai,
+      storageMode,
+      diagnostics,
+    });
+    if (mig.changed) changed = true;
+    if (mig.diagnosticsChanged) diagnosticsChanged = true;
+
+    // Also migrate legacy Voice OpenAI key cleanly (or flag conflict if different from Chat OpenAI key)
+    const legacyVoiceOpenai = await getScopedApiKey(uid, "voice_openai");
+    if (legacyVoiceOpenai.trim()) {
+      const voiceMig = await migrateLegacySecretIntoSlot({
+        uid,
+        targetInst: openaiInst,
+        targetSlotId: "primary",
+        sourceSlot: "voice_openai",
+        legacySecret: legacyVoiceOpenai,
+        storageMode,
+        diagnostics,
+      });
+      if (voiceMig.changed) changed = true;
+      if (voiceMig.diagnosticsChanged) diagnosticsChanged = true;
     }
+
+    const legacyPrefs = getLocalProviderPrefs(uid, "openai");
     if (
       legacyPrefs.customEndpoint &&
       openaiInst.baseUrl === UNIVERSAL_PROVIDER_TEMPLATES.openai.defaultBaseUrl
@@ -288,20 +945,38 @@ export async function ensureUniversalProvidersInitialized(
   const cfInst = byId.get("cloudflare");
   if (cfInst) {
     const imgPrefs = getImageFileSettings(uid);
-    const cfToken = (await getScopedApiKey(uid, "cloudflare_api_token")).trim();
-    const primarySlot = cfInst.keySlots.find((s) => s.slotId === "primary");
     if (imgPrefs.cloudflareAccountId && !cfInst.accountId) {
       cfInst.accountId = imgPrefs.cloudflareAccountId;
       changed = true;
     }
-    if (cfToken && primarySlot && !primarySlot.hasKey) {
-      primarySlot.hasKey = true;
-      primarySlot.maskedKey = maskApiKey(cfToken);
-      primarySlot.storageMode = storageMode;
-      cfInst.connectionStatus = "configured";
-      cfInst.lastStatusMessage = "Cloudflare Workers AI BYOK token configured.";
-      changed = true;
-    }
+    const cfToken = await getScopedApiKey(uid, "cloudflare_api_token");
+    const mig = await migrateLegacySecretIntoSlot({
+      uid,
+      targetInst: cfInst,
+      targetSlotId: "primary",
+      sourceSlot: "cloudflare_api_token",
+      legacySecret: cfToken,
+      storageMode,
+      diagnostics,
+    });
+    if (mig.changed) changed = true;
+    if (mig.diagnosticsChanged) diagnosticsChanged = true;
+  }
+
+  const elevenInst = byId.get("elevenlabs");
+  if (elevenInst) {
+    const legacyEleven = await getScopedApiKey(uid, "voice_elevenlabs");
+    const mig = await migrateLegacySecretIntoSlot({
+      uid,
+      targetInst: elevenInst,
+      targetSlotId: "primary",
+      sourceSlot: "voice_elevenlabs",
+      legacySecret: legacyEleven,
+      storageMode,
+      diagnostics,
+    });
+    if (mig.changed) changed = true;
+    if (mig.diagnosticsChanged) diagnosticsChanged = true;
   }
 
   // Sync legacy activeProvider if user hasn't explicitly bound universal chat capability differently
@@ -330,11 +1005,39 @@ export async function ensureUniversalProvidersInitialized(
     });
   }
 
-  const list = Array.from(byId.values());
-  if (changed) {
-    return saveStoredUniversalProviders(uid, list);
+  // Sync legacy voice_settings into capabilityDefaults.tts when migrating an older account
+  if (!hadCapabilityDefaultsBucket && hadVoiceSettingsBucket) {
+    const voicePrefs = getVoiceApiSettings(uid);
+    if (voicePrefs.providerId && voicePrefs.providerId !== "device") {
+      const ttsInst = byId.get(voicePrefs.providerId);
+      saveCapabilityDefaults(uid, {
+        tts: {
+          providerInstanceId: voicePrefs.providerId,
+          modelId:
+            voicePrefs.providerId === "openai"
+              ? "gpt-4o-mini-tts"
+              : voicePrefs.voiceOptionId ||
+                selectDefaultModelForCapability(
+                  ttsInst ? getMergedModelsForInstance(uid, ttsInst) : [],
+                  "tts"
+                )?.id ||
+                "",
+          protocol: ttsInst?.protocol,
+          allowFallback: voicePrefs.fallbackToDevice,
+        },
+      });
+    }
   }
-  return list;
+
+  if (diagnosticsChanged || diagnostics.lastRunAtMs === 0) {
+    diagnostics.lastRunAtMs = Date.now();
+    saveProviderMigrationDiagnostics(uid, diagnostics);
+  }
+
+  if (changed) {
+    return saveStoredUniversalProviders(uid, allInstances);
+  }
+  return allInstances;
 }
 
 export function getUniversalProvidersSnapshotSync(
@@ -420,16 +1123,25 @@ export async function setCapabilityDefaultBinding(
       saveVoiceApiSettings(uid, {
         providerId: "device",
         voiceOptionId: binding.modelId || currentVoice.voiceOptionId,
+        fallbackToDevice: binding.allowFallback,
       });
     } else if (binding.providerInstanceId === "gemini") {
       saveVoiceApiSettings(uid, {
         providerId: "gemini",
         voiceOptionId: binding.modelId || "Kore",
+        fallbackToDevice: binding.allowFallback,
+      });
+    } else if (binding.providerInstanceId === "elevenlabs") {
+      saveVoiceApiSettings(uid, {
+        providerId: "elevenlabs",
+        voiceOptionId: binding.modelId || "EXAVITQu4vr4xnSDxMaL",
+        fallbackToDevice: binding.allowFallback,
       });
     } else if (binding.providerInstanceId === "openai") {
       saveVoiceApiSettings(uid, {
         providerId: "openai",
         voiceOptionId: currentVoice.voiceOptionId || "alloy",
+        fallbackToDevice: binding.allowFallback,
       });
     }
   }
@@ -477,6 +1189,33 @@ export async function createUniversalProviderInstance(
         ? assertSafeUniversalBaseUrl(params.customHttp.modelsEndpointUrl)
         : "",
     };
+  }
+
+  // Prevent accidental duplicate built-in provider entries sharing the default/identical endpoint
+  if (
+    params.providerType !== "openai_compatible" &&
+    params.providerType !== "custom_http"
+  ) {
+    const normNewUrl = normalizeEndpointUrl(validatedUrl);
+    const normTplDefault = normalizeEndpointUrl(tpl.defaultBaseUrl);
+    const matchingExisting = list.find(
+      (p) =>
+        p.providerType === params.providerType &&
+        (normalizeEndpointUrl(p.baseUrl) === normNewUrl ||
+          normNewUrl === normTplDefault)
+    );
+    if (matchingExisting) {
+      if (normNewUrl === normTplDefault || !normNewUrl) {
+        throw new Error(
+          `${tpl.displayName} is already configured. Open Configure on its provider card to add extra API key slots, or provide a different custom HTTPS base URL.`
+        );
+      }
+      if (normalizeEndpointUrl(matchingExisting.baseUrl) === normNewUrl) {
+        throw new Error(
+          `An endpoint for ${tpl.displayName} (${validatedUrl}) is already configured under "${matchingExisting.displayName}".`
+        );
+      }
+    }
   }
 
   const trimmedKey = (params.initialApiKey || "").trim();
@@ -576,6 +1315,27 @@ export async function updateUniversalProviderInstance(
     customHttp: nextCustomHttp,
     updatedAtMs: Date.now(),
   };
+
+  if (
+    patch.baseUrl !== undefined ||
+    patch.protocol !== undefined ||
+    patch.customHttp !== undefined
+  ) {
+    for (const slot of updated.keySlots || []) {
+      resetSlotAttention(uid, buildQuotaIdForUniversalSlot(instanceId, slot.slotId));
+    }
+    if (updated.connectionStatus === "error") {
+      updated.connectionStatus = updated.keySlots.some((s) => s.enabled && s.hasKey)
+        ? "configured"
+        : updated.serverManaged
+          ? "server_ready"
+          : updated.requiresApiKey
+            ? "missing_key"
+            : "configured";
+      updated.lastStatusMessage = "Configuration updated. Ready to verify.";
+    }
+  }
+
   list[idx] = updated;
   saveStoredUniversalProviders(uid, list);
   return updated;
@@ -635,7 +1395,7 @@ export async function saveProviderKeySlot(
   instanceId: string,
   params: {
     slotId?: string;
-    label: string;
+    label?: string;
     apiKey?: string;
     enabled?: boolean;
     priority?: number;
@@ -655,14 +1415,22 @@ export async function saveProviderKeySlot(
   if (trimmedKey) {
     await setUniversalSlotKey(uid, instanceId, slotId, trimmedKey);
     resetSlotAttention(uid, buildQuotaIdForUniversalSlot(instanceId, slotId));
+  } else if (params.enabled === true || params.makePrimary === true) {
+    resetSlotAttention(uid, buildQuotaIdForUniversalSlot(instanceId, slotId));
   }
 
   const existingSlotIdx = inst.keySlots.findIndex((s) => s.slotId === slotId);
   const storageMode = inst.serverManaged ? "server_managed" : getStorageMode();
   const prevSlot = existingSlotIdx >= 0 ? inst.keySlots[existingSlotIdx] : undefined;
+  const reactivated = Boolean(
+    !trimmedKey && (params.enabled === true || params.makePrimary === true)
+  );
   const nextSlot: ProviderApiKeySlot = {
     slotId,
-    label: params.label.trim() || prevSlot?.label || `Key ${inst.keySlots.length + 1}`,
+    label:
+      (params.label || "").trim() ||
+      prevSlot?.label ||
+      (slotId === "primary" ? "Primary Key" : `Key ${inst.keySlots.length + 1}`),
     enabled: params.enabled ?? prevSlot?.enabled ?? true,
     priority: params.priority ?? prevSlot?.priority ?? inst.keySlots.length + 1,
     hasKey: Boolean(trimmedKey) || Boolean(prevSlot?.hasKey) || Boolean(inst.serverManaged),
@@ -670,9 +1438,13 @@ export async function saveProviderKeySlot(
       ? maskApiKey(trimmedKey)
       : prevSlot?.maskedKey || "",
     storageMode,
-    lastStatus: trimmedKey ? "untested" : prevSlot?.lastStatus || "untested",
-    lastErrorMessage: trimmedKey ? undefined : prevSlot?.lastErrorMessage,
-    cooldownUntilMs: trimmedKey ? null : prevSlot?.cooldownUntilMs ?? null,
+    lastStatus: trimmedKey
+      ? "untested"
+      : reactivated && prevSlot?.lastStatus !== "connected"
+        ? "untested"
+        : prevSlot?.lastStatus || "untested",
+    lastErrorMessage: trimmedKey || reactivated ? undefined : prevSlot?.lastErrorMessage,
+    cooldownUntilMs: trimmedKey || reactivated ? null : prevSlot?.cooldownUntilMs ?? null,
   };
 
   if (existingSlotIdx >= 0) {
@@ -684,10 +1456,23 @@ export async function saveProviderKeySlot(
   if (params.makePrimary || !inst.activeSlotId) {
     inst.activeSlotId = slotId;
   }
-  const anyKey = inst.keySlots.some((s) => s.enabled && s.hasKey);
-  if (anyKey && inst.connectionStatus === "missing_key") {
-    inst.connectionStatus = "configured";
-    inst.lastStatusMessage = "API key saved encrypted on device.";
+  const anyEnabledKey = inst.keySlots.some((s) => s.enabled && s.hasKey);
+  if (anyEnabledKey) {
+    if (
+      inst.connectionStatus === "missing_key" ||
+      (inst.connectionStatus === "error" && (Boolean(trimmedKey) || reactivated))
+    ) {
+      inst.connectionStatus = "configured";
+      inst.lastStatusMessage = trimmedKey
+        ? "API key saved encrypted on device."
+        : "API key slot enabled.";
+    }
+  } else if (inst.requiresApiKey) {
+    const anyStoredKey = inst.keySlots.some((s) => s.hasKey);
+    inst.connectionStatus = anyStoredKey ? "configured" : "missing_key";
+    inst.lastStatusMessage = anyStoredKey
+      ? `All ${inst.displayName} API key slots are currently disabled.`
+      : `Add a ${inst.displayName} API key in a key slot.`;
   }
   inst.updatedAtMs = Date.now();
   list[idx] = inst;
@@ -740,11 +1525,32 @@ export async function removeProviderKeySlot(
   return inst;
 }
 
-async function resolveOrderedExecutionSlots(
+interface ResolvedExecutionSlot {
+  slot: ProviderApiKeySlot;
+  apiKey: string;
+  quotaId: string;
+  cooldownUntilMs?: number | null;
+}
+
+interface ExecutionSlotResolution {
+  readySlots: ResolvedExecutionSlot[];
+  authBlockedSlots: ResolvedExecutionSlot[];
+  cooldownSlots: ResolvedExecutionSlot[];
+  corruptedSlots: Array<{ slotId: string; status: string }>;
+  enabledSlotsCount: number;
+  disabledKeyedSlotsCount: number;
+}
+
+async function resolveExecutionSlotsWithDiagnostics(
   uid: string,
   instance: UniversalProviderInstance
-): Promise<Array<{ slot: ProviderApiKeySlot; apiKey: string; quotaId: string }>> {
-  const enabledSlots = [...(instance.keySlots || [])].filter((s) => s.enabled);
+): Promise<ExecutionSlotResolution> {
+  const configuredSlots = [...(instance.keySlots || [])];
+  const disabledKeyedSlotsCount = configuredSlots.filter(
+    (s) => !s.enabled && s.hasKey
+  ).length;
+  const enabledSlots = configuredSlots.filter((s) => s.enabled);
+
   enabledSlots.sort((a, b) => {
     if (a.slotId === instance.activeSlotId && b.slotId !== instance.activeSlotId) {
       return -1;
@@ -755,7 +1561,7 @@ async function resolveOrderedExecutionSlots(
     return (a.priority || 99) - (b.priority || 99);
   });
 
-  if (enabledSlots.length === 0) {
+  if (enabledSlots.length === 0 && configuredSlots.length === 0) {
     enabledSlots.push({
       slotId: "primary",
       label: "Primary Key",
@@ -767,31 +1573,138 @@ async function resolveOrderedExecutionSlots(
     });
   }
 
-  const resolved: Array<{
-    slot: ProviderApiKeySlot;
-    apiKey: string;
-    quotaId: string;
-  }> = [];
+  const readySlots: ResolvedExecutionSlot[] = [];
+  const authBlockedSlots: ResolvedExecutionSlot[] = [];
+  const cooldownSlots: ResolvedExecutionSlot[] = [];
+  const corruptedSlots: Array<{ slotId: string; status: string }> = [];
+
   for (const slot of enabledSlots) {
     const quotaId = buildQuotaIdForUniversalSlot(instance.instanceId, slot.slotId);
-    const read = await readUniversalSlotKeyWithStatus(
+    let read = await readUniversalSlotKeyWithStatus(
       uid,
       instance.instanceId,
       slot.slotId
     );
-    const apiKey = read.value.trim();
+    let apiKey = read.value.trim();
+
+    if (
+      !apiKey &&
+      (read.status === "corrupted" ||
+        read.status === "key_invalidated" ||
+        read.status === "decryption_failed")
+    ) {
+      corruptedSlots.push({ slotId: slot.slotId, status: read.status });
+      continue;
+    }
+
+    // Defensive legacy mirror fallback for custom/duplicated provider instances when canonical primary has no key
+    if (
+      !apiKey &&
+      instance.requiresApiKey &&
+      slot.slotId === (enabledSlots[0]?.slotId || "primary") &&
+      instance.instanceId !== instance.providerType &&
+      (instance.providerType === "groq" ||
+        instance.providerType === "openai" ||
+        instance.providerType === "cloudflare" ||
+        instance.providerType === "elevenlabs")
+    ) {
+      const legacyRead = await readUniversalSlotKeyWithStatus(
+        uid,
+        instance.providerType,
+        "primary"
+      );
+      if (legacyRead.value.trim()) {
+        read = legacyRead;
+        apiKey = legacyRead.value.trim();
+      }
+    }
+
     if (instance.requiresApiKey && !apiKey) continue;
 
     const q = getQuotaSlotState(uid, quotaId, {
       hasApiKey: !instance.requiresApiKey || Boolean(apiKey),
       enabled: slot.enabled,
     });
-    if (q.availability === "cooldown" || q.availability === "auth_required") {
+    const entry: ResolvedExecutionSlot = {
+      slot,
+      apiKey,
+      quotaId,
+      cooldownUntilMs: q.cooldownUntilMs,
+    };
+
+    if (q.availability === "cooldown") {
+      cooldownSlots.push(entry);
       continue;
     }
-    resolved.push({ slot, apiKey, quotaId });
+    if (q.availability === "auth_required") {
+      authBlockedSlots.push(entry);
+      continue;
+    }
+    readySlots.push(entry);
   }
-  return resolved;
+
+  return {
+    readySlots,
+    authBlockedSlots,
+    cooldownSlots,
+    corruptedSlots,
+    enabledSlotsCount: enabledSlots.length,
+    disabledKeyedSlotsCount,
+  };
+}
+
+async function resolveOrderedExecutionSlots(
+  uid: string,
+  instance: UniversalProviderInstance
+): Promise<Array<{ slot: ProviderApiKeySlot; apiKey: string; quotaId: string }>> {
+  const diag = await resolveExecutionSlotsWithDiagnostics(uid, instance);
+  if (diag.readySlots.length > 0) {
+    return diag.readySlots;
+  }
+
+  if (diag.corruptedSlots.length > 0 && diag.cooldownSlots.length === 0 && diag.authBlockedSlots.length === 0) {
+    throw new ProviderRequestError(
+      `${instance.displayName} saved API key could not be decrypted by Android Keystore (${diag.corruptedSlots[0].status}). Re-enter your API key in Settings > AI Providers & Models.`,
+      { errorType: "auth", statusCode: 401 }
+    );
+  }
+
+  if (diag.cooldownSlots.length > 0 && diag.authBlockedSlots.length === 0) {
+    const earliestReset = Math.min(
+      ...diag.cooldownSlots.map((c) => c.cooldownUntilMs || Date.now() + 15_000)
+    );
+    const remainingSec = Math.max(1, Math.ceil((earliestReset - Date.now()) / 1000));
+    throw new ProviderRequestError(
+      `${instance.displayName} is temporarily rate-limited (~${remainingSec}s cooldown remaining). Wait briefly or switch providers.`,
+      { errorType: "quota", statusCode: 429 }
+    );
+  }
+
+  // If a configured key slot previously recorded auth_required (needsAttention) and no ready slots remain,
+  // allow executing against the real provider endpoint so fixed/updated keys recover cleanly instead of
+  // falsely claiming the API key is missing.
+  if (diag.authBlockedSlots.length > 0) {
+    return diag.authBlockedSlots;
+  }
+
+  if (diag.enabledSlotsCount === 0 && diag.disabledKeyedSlotsCount > 0) {
+    throw new ProviderRequestError(
+      `All configured ${instance.displayName} API key slots are currently disabled. Enable a key slot in Settings > AI Providers & Models.`,
+      { errorType: "auth", statusCode: 401 }
+    );
+  }
+
+  if (instance.requiresApiKey) {
+    throw new ProviderRequestError(
+      `${instance.displayName} API key is missing. Add your API key in Settings > AI Providers & Models.`,
+      { errorType: "auth", statusCode: 401 }
+    );
+  }
+
+  throw new ProviderRequestError(
+    `${instance.displayName} has no active slot available right now.`,
+    { errorType: "auth", statusCode: 401 }
+  );
 }
 
 function updateSlotOutcomeOnInstance(
@@ -986,6 +1899,7 @@ export async function testUniversalProviderInstance(
           );
         }
       }
+      resetSlotAttention(uid, quotaId);
       recordSlotSuccess(uid, quotaId);
       const msg = key
         ? `Cloudflare Workers AI BYOK verified · ${models.length} models ready.`
@@ -1033,6 +1947,7 @@ export async function testUniversalProviderInstance(
         providerInstanceId: inst.instanceId,
         signal: options?.signal,
       });
+      resetSlotAttention(uid, quotaId);
       recordSlotSuccess(uid, quotaId);
       const msg = `Connected to Anthropic · ${models.length} models discovered.`;
       updateSlotOutcomeOnInstance(uid, instanceId, slotId, {
@@ -1050,6 +1965,31 @@ export async function testUniversalProviderInstance(
       };
     }
 
+    if (inst.protocol === "elevenlabs_tts") {
+      const voices = await discoverElevenLabsVoices({
+        baseUrl: inst.baseUrl,
+        apiKey: key,
+        providerInstanceId: inst.instanceId,
+        signal: options?.signal,
+      });
+      resetSlotAttention(uid, quotaId);
+      recordSlotSuccess(uid, quotaId);
+      const msg = `Connected to ElevenLabs Speech · ${voices.length} voices loaded.`;
+      updateSlotOutcomeOnInstance(uid, instanceId, slotId, {
+        lastStatus: "connected",
+        lastTestedAtMs: Date.now(),
+        connectionStatus: "connected",
+        lastStatusMessage: msg,
+        discoveredModels: voices,
+      });
+      return {
+        ok: true,
+        latencyMs: Date.now() - start,
+        message: msg,
+        modelsCount: voices.length,
+      };
+    }
+
     if (inst.protocol === "custom_http") {
       const endpoint = assertSafeUniversalBaseUrl(
         inst.customHttp?.modelsEndpointUrl || inst.customHttp?.endpointUrl || inst.baseUrl
@@ -1064,6 +2004,7 @@ export async function testUniversalProviderInstance(
         forceRefresh: true,
         signal: options?.signal,
       });
+      resetSlotAttention(uid, quotaId);
       recordSlotSuccess(uid, quotaId);
       const msg = `Custom HTTPS endpoint validated (${new URL(endpoint).hostname}).`;
       updateSlotOutcomeOnInstance(uid, instanceId, slotId, {
@@ -1086,6 +2027,27 @@ export async function testUniversalProviderInstance(
       instanceId,
       { forceRefresh: true, slotId, signal: options?.signal }
     );
+    if (inst.providerType === "openrouter" && key && !creditsSummary) {
+      const base = (inst.baseUrl || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+      const { signal: authSig, cleanup } = withTimeoutSignal(options?.signal, 12_000);
+      try {
+        const authRes = await smartProviderFetch({
+          url: `${base}/auth/key`,
+          method: "GET",
+          headers: { Authorization: `Bearer ${key}` },
+          useProxy: false,
+          signal: authSig,
+        }).catch(() => null);
+        if (authRes && (authRes.status === 401 || authRes.status === 403)) {
+          throw new ProviderRequestError(
+            `OpenRouter rejected the saved API key (HTTP ${authRes.status}).`,
+            { errorType: "auth", statusCode: authRes.status }
+          );
+        }
+      } finally {
+        cleanup();
+      }
+    }
     resetSlotAttention(uid, quotaId);
     recordSlotSuccess(uid, quotaId);
     const creditNote = creditsSummary?.label ? ` · ${creditsSummary.label}` : "";
@@ -1111,10 +2073,10 @@ export async function testUniversalProviderInstance(
     );
     const isAuth =
       (err instanceof ProviderRequestError && err.errorType === "auth") ||
-      /401|403|unauthorized|invalid.*key/i.test(cleanMsg);
+      /\b(401|403)\b|unauthorized|invalid.*api.*key/i.test(cleanMsg);
     const isQuota =
       (err instanceof ProviderRequestError && err.errorType === "quota") ||
-      /429|402|quota|rate limit/i.test(cleanMsg);
+      /\b(429|402)\b|quota|rate limit/i.test(cleanMsg);
 
     recordSlotFailure(uid, quotaId, {
       errorType: isAuth ? "auth" : isQuota ? "quota" : "other",
@@ -1134,6 +2096,136 @@ export async function testUniversalProviderInstance(
       modelsCount: 0,
     };
   }
+}
+
+const NON_CHAT_MODEL_PATTERNS: RegExp[] = [
+  /^tts-/i,
+  /^gpt-4o-mini-tts$/i,
+  /^whisper-/i,
+  /^dall-e-/i,
+  /^gpt-image-/i,
+  /^text-embedding-/i,
+  /^@cf\/black-forest-labs\/flux-/i,
+  /^@cf\/stabilityai\/stable-diffusion/i,
+  /^black-forest-labs\/flux/i,
+  /^google\/gemini-.*-image/i,
+  /^gemini-.*-image/i,
+];
+
+function isTextCapabilitySupportedByInstance(
+  inst: UniversalProviderInstance,
+  capKey: UniversalCapabilityKey,
+  capability: "chat" | "reasoning" | "vision" | "document_analysis" | "video"
+): boolean {
+  if (capability === "document_analysis") {
+    return Boolean(inst.capabilities.document_analysis || inst.capabilities.chat);
+  }
+  if (capKey === "reasoning") {
+    return Boolean(inst.capabilities.reasoning || inst.capabilities.chat);
+  }
+  return Boolean(inst.capabilities[capKey]);
+}
+
+function findCuratedOwnerProvider(modelId: string): BuiltInProviderId | null {
+  for (const [provId, tpl] of Object.entries(UNIVERSAL_PROVIDER_TEMPLATES) as Array<
+    [BuiltInProviderId, (typeof UNIVERSAL_PROVIDER_TEMPLATES)[BuiltInProviderId]]
+  >) {
+    if (tpl.curatedModels.some((m) => m.id === modelId)) {
+      return provId;
+    }
+  }
+  return null;
+}
+
+function validateAndResolveTextModel(params: {
+  inst: UniversalProviderInstance;
+  models: UniversalModelRecord[];
+  capKey: UniversalCapabilityKey;
+  capability: "chat" | "reasoning" | "vision" | "document_analysis" | "video";
+  requestedModelId?: string;
+  explicitModelOverride: boolean;
+  strictFreeOnly: boolean;
+}): string {
+  const {
+    inst,
+    models,
+    capKey,
+    capability,
+    requestedModelId,
+    explicitModelOverride,
+    strictFreeOnly,
+  } = params;
+
+  if (!isTextCapabilitySupportedByInstance(inst, capKey, capability)) {
+    throw new ProviderRequestError(
+      `${inst.displayName} does not support ${capability.replace("_", " ")}. Select a chat-capable provider such as OpenRouter, Groq, OpenAI, or Gemini.`,
+      { errorType: "unsupported", statusCode: 400 }
+    );
+  }
+
+  let candidate = requestedModelId?.trim() || "";
+  if (candidate) {
+    const matchedRecord = models.find((m) => m.id === candidate);
+    const isNonChatModel =
+      NON_CHAT_MODEL_PATTERNS.some((re) => re.test(candidate)) ||
+      (matchedRecord !== undefined &&
+        !matchedRecord.capabilities.chat &&
+        !matchedRecord.capabilities[capKey] &&
+        !(capability === "document_analysis" && matchedRecord.capabilities.document_analysis));
+
+    if (isNonChatModel) {
+      if (explicitModelOverride) {
+        throw new ProviderRequestError(
+          `Model "${candidate}" is not compatible with ${capability.replace("_", " ")} on ${inst.displayName}. Choose a text chat model.`,
+          { errorType: "unsupported", statusCode: 400 }
+        );
+      }
+      candidate = "";
+    }
+  }
+
+  if (candidate && inst.protocol !== "custom_http" && inst.providerType !== "openai_compatible") {
+    const inCatalog = models.some((m) => m.id === candidate);
+    if (!inCatalog) {
+      const curatedOwner = findCuratedOwnerProvider(candidate);
+      const isCrossProviderMismatch =
+        (curatedOwner && curatedOwner !== inst.providerType) ||
+        (inst.providerType === "openrouter" &&
+          !candidate.includes("/") &&
+          curatedOwner !== null);
+
+      if (isCrossProviderMismatch) {
+        if (explicitModelOverride) {
+          throw new ProviderRequestError(
+            `Model "${candidate}" belongs to another provider and is not compatible with ${inst.displayName}.`,
+            { errorType: "model", statusCode: 400 }
+          );
+        }
+        candidate = "";
+      }
+    }
+  }
+
+  if (!candidate) {
+    const selected = selectDefaultModelForCapability(models, capKey, {
+      strictFreeOnly,
+    });
+    candidate = selected?.id || "";
+  }
+
+  if (
+    strictFreeOnly &&
+    inst.providerType === "openrouter" &&
+    candidate &&
+    !isFreeOpenRouterTextOnlyModel(candidate)
+  ) {
+    const freePick = selectDefaultModelForCapability(models, capKey, {
+      strictFreeOnly: true,
+    });
+    candidate = freePick?.id || "openrouter/free";
+  }
+
+  return candidate;
 }
 
 export async function executeUniversalTextCapability(params: {
@@ -1185,7 +2277,8 @@ export async function executeUniversalTextCapability(params: {
 
   const executeOnInstance = async (
     inst: UniversalProviderInstance,
-    requestedModelId?: string
+    requestedModelId?: string,
+    explicitModelOverride = false
   ): Promise<{ reply: string; modelId: string; slotUsed: string }> => {
     if (!inst.enabled) {
       throw new ProviderRequestError(
@@ -1195,35 +2288,17 @@ export async function executeUniversalTextCapability(params: {
     }
 
     const models = getMergedModelsForInstance(uid, inst);
-    let modelToUse = requestedModelId?.trim() || "";
-    if (!modelToUse) {
-      const selected = selectDefaultModelForCapability(models, capKey, {
-        strictFreeOnly,
-      });
-      modelToUse = selected?.id || "";
-    }
-
-    if (
-      strictFreeOnly &&
-      inst.providerType === "openrouter" &&
-      modelToUse &&
-      !isFreeOpenRouterTextOnlyModel(modelToUse)
-    ) {
-      const freePick = selectDefaultModelForCapability(models, capKey, {
-        strictFreeOnly: true,
-      });
-      modelToUse = freePick?.id || "openrouter/free";
-    }
+    let modelToUse = validateAndResolveTextModel({
+      inst,
+      models,
+      capKey,
+      capability,
+      requestedModelId,
+      explicitModelOverride,
+      strictFreeOnly,
+    });
 
     const slots = await resolveOrderedExecutionSlots(uid, inst);
-    if (slots.length === 0) {
-      throw new ProviderRequestError(
-        inst.requiresApiKey
-          ? `${inst.displayName} API key is missing or needs attention. Check Settings > AI Providers & Models.`
-          : `${inst.displayName} has no active slot available right now.`,
-        { errorType: "auth", statusCode: 401 }
-      );
-    }
 
     const execOpts: GenerateResponseOptions = {
       requiredCapability: capability === "chat" ? "text_chat" : capability,
@@ -1404,11 +2479,19 @@ export async function executeUniversalTextCapability(params: {
     throw new Error(`Configured provider "${primaryInstanceId}" was not found.`);
   }
 
+  const trimmedOverrideModel = overrideModelId?.trim() || "";
+  const effectiveRequestedModel =
+    trimmedOverrideModel ||
+    (!overrideInstanceId || overrideInstanceId === binding.providerInstanceId
+      ? binding.modelId
+      : "");
+
   let primaryError: Error | null = null;
   try {
     const primaryRes = await executeOnInstance(
       primaryInst,
-      overrideModelId || binding.modelId
+      effectiveRequestedModel,
+      Boolean(trimmedOverrideModel)
     );
     return {
       reply: primaryRes.reply,
@@ -1813,25 +2896,55 @@ export async function synthesizeWithUniversalTts(params: {
   if (slots.length === 0) {
     throw new Error(`${inst.displayName} API key is required for TTS.`);
   }
-  const { apiKey, quotaId } = slots[0];
-  try {
-    const out = await synthesizeOpenAICompatibleTts({
-      baseUrl: inst.baseUrl,
-      apiKey,
-      providerName: inst.displayName,
-      modelId: params.modelId,
-      voice: params.voice,
-      text: params.text,
-      speed: params.speed,
-      signal: params.signal,
-    });
-    recordSlotSuccess(params.uid, quotaId);
-    return out;
-  } catch (err) {
-    recordSlotFailure(params.uid, quotaId, {
-      errorType: err instanceof ProviderRequestError ? err.errorType : "other",
-      message: err instanceof Error ? err.message : "TTS failed.",
-    });
-    throw err;
+
+  let lastErr: Error | null = null;
+  for (const { apiKey, quotaId } of slots) {
+    try {
+      const out =
+        inst.protocol === "elevenlabs_tts" || inst.providerType === "elevenlabs"
+          ? await synthesizeElevenLabsTts({
+              baseUrl: inst.baseUrl,
+              apiKey,
+              voiceId: params.voice || params.modelId || "EXAVITQu4vr4xnSDxMaL",
+              text: params.text,
+              speed: params.speed,
+              signal: params.signal,
+            })
+          : await synthesizeOpenAICompatibleTts({
+              baseUrl: inst.baseUrl,
+              apiKey,
+              providerName: inst.displayName,
+              modelId: params.modelId,
+              voice: params.voice,
+              text: params.text,
+              speed: params.speed,
+              signal: params.signal,
+            });
+      recordSlotSuccess(params.uid, quotaId);
+      return out;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
+      }
+      const typed =
+        err instanceof ProviderRequestError
+          ? err
+          : new ProviderRequestError(
+              err instanceof Error ? sanitizeSecretString(err.message) : "TTS failed.",
+              { errorType: "other" }
+            );
+      recordSlotFailure(params.uid, quotaId, {
+        errorType: typed.errorType,
+        message: typed.message,
+        retryAfterHeader: typed.retryAfterHeader,
+        rateLimitHeaders: typed.rateLimitHeaders,
+      });
+      lastErr = typed;
+      if (typed.errorType !== "auth" && typed.errorType !== "quota") {
+        throw typed;
+      }
+    }
   }
+  throw lastErr || new Error(`${inst.displayName} TTS failed.`);
 }
+
