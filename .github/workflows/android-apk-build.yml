@@ -49,31 +49,39 @@ jobs:
         id: version
         shell: bash
         env:
+          RUN_NUMBER: ${{ github.run_number }}
           INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
         run: |
           set -euo pipefail
+
+          BASE_VERSION_CODE=100
+
           if [ -n "$INPUT_VERSION_CODE" ]; then
             if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
               echo "::error::Invalid version_code input '$INPUT_VERSION_CODE'. Must be a positive integer."
               exit 1
             fi
-            VC="$INPUT_VERSION_CODE"
+            VERSION_CODE="$INPUT_VERSION_CODE"
           else
-            # Offset by 100 above github.run_number so CI builds stay strictly newer
+            # Offset by 100 above RUN_NUMBER so CI builds stay strictly newer
             # than default local builds (versionCode 3) and avoid collisions.
-            VC=$((github.run_number + 100))
+            VERSION_CODE=$((BASE_VERSION_CODE + RUN_NUMBER))
           fi
 
           if [ -n "$INPUT_VERSION_NAME" ]; then
-            VN="$INPUT_VERSION_NAME"
+            VERSION_NAME="$INPUT_VERSION_NAME"
           else
-            VN="1.2.${github.run_number}"
+            VERSION_NAME="1.2.${RUN_NUMBER}"
           fi
 
-          echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
-          echo "Resolved Android version: versionCode=${VC}, versionName=${VN}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "JARVIS_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "JARVIS_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+
+          echo "Resolved versionCode: ${VERSION_CODE}"
+          echo "Resolved versionName: ${VERSION_NAME}"
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
