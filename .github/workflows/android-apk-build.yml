@@ -340,42 +340,48 @@ jobs:
             exit 1
           fi
 
-          APK_CONTENTS=$(unzip -l "$APK_PATH")
+          # Read ZIP entry paths directly. Avoid grep -q on a piped listing:
+          # with set -o pipefail, early pipe closure can cause SIGPIPE and a
+          # false missing-asset failure.
+          APK_ENTRIES_FILE="$RUNNER_TEMP/jarvis-apk-entries.txt"
+          unzip -Z1 "$APK_PATH" > "$APK_ENTRIES_FILE"
+          test -s "$APK_ENTRIES_FILE"
+
           echo "=== Forensic APK ZIP search for index.html and Capacitor assets ==="
-          echo "$APK_CONTENTS" | grep -iE "(index\.html|assets/public/|capacitor\.config\.json|capacitor\.plugins\.json)" || echo "(no matching entries found)"
+          grep -iE '(index\.html|assets/public/|capacitor\.config\.json|capacitor\.plugins\.json)' "$APK_ENTRIES_FILE" || echo "(no matching entries found)"
           echo "=== Any index.html entries anywhere inside APK ==="
-          echo "$APK_CONTENTS" | grep -i "index\.html" || echo "(no index.html found anywhere in APK)"
+          grep -i 'index\.html' "$APK_ENTRIES_FILE" || echo "(no index.html found anywhere in APK)"
 
-          echo "$APK_CONTENTS" | grep -q "res/.*ic_launcher\.xml" || { echo "::error::Adaptive ic_launcher.xml missing from APK."; exit 1; }
-          echo "$APK_CONTENTS" | grep -q "res/.*ic_launcher_round\.xml" || { echo "::error::Adaptive ic_launcher_round.xml missing from APK."; exit 1; }
-          echo "$APK_CONTENTS" | grep -q "res/.*ic_launcher_foreground\.png" || { echo "::error::Adaptive ic_launcher_foreground.png missing from APK."; exit 1; }
-          echo "$APK_CONTENTS" | grep -q "res/.*ic_launcher\.png" || { echo "::error::Legacy ic_launcher.png missing from APK."; exit 1; }
-          echo "$APK_CONTENTS" | grep -q "res/.*ic_launcher_round\.png" || { echo "::error::Round ic_launcher_round.png missing from APK."; exit 1; }
+          grep -Eq '^res/.*/ic_launcher\.xml$' "$APK_ENTRIES_FILE" || { echo "::error::Adaptive ic_launcher.xml missing from APK."; exit 1; }
+          grep -Eq '^res/.*/ic_launcher_round\.xml$' "$APK_ENTRIES_FILE" || { echo "::error::Adaptive ic_launcher_round.xml missing from APK."; exit 1; }
+          grep -Eq '^res/.*/ic_launcher_foreground\.png$' "$APK_ENTRIES_FILE" || { echo "::error::Adaptive ic_launcher_foreground.png missing from APK."; exit 1; }
+          grep -Eq '^res/.*/ic_launcher\.png$' "$APK_ENTRIES_FILE" || { echo "::error::Legacy ic_launcher.png missing from APK."; exit 1; }
+          grep -Eq '^res/.*/ic_launcher_round\.png$' "$APK_ENTRIES_FILE" || { echo "::error::Round ic_launcher_round.png missing from APK."; exit 1; }
 
-          if ! echo "$APK_CONTENTS" | grep -qE "[[:space:]]assets/public/index\.html$"; then
+          if ! grep -Fxq 'assets/public/index.html' "$APK_ENTRIES_FILE"; then
             echo "::error::Capacitor assets/public/index.html missing from APK."
             echo "All assets/ entries in APK:"
-            echo "$APK_CONTENTS" | grep "assets/" || echo "(no assets/ entries in APK)"
+            grep '^assets/' "$APK_ENTRIES_FILE" || echo "(no assets/ entries in APK)"
             exit 1
           fi
-          if ! echo "$APK_CONTENTS" | grep -qE "[[:space:]]assets/capacitor\.config\.json$"; then
+          if ! grep -Fxq 'assets/capacitor.config.json' "$APK_ENTRIES_FILE"; then
             echo "::error::assets/capacitor.config.json missing from APK."
-            echo "$APK_CONTENTS" | grep "assets/" || true
+            grep '^assets/' "$APK_ENTRIES_FILE" || true
             exit 1
           fi
-          if ! echo "$APK_CONTENTS" | grep -qE "[[:space:]]assets/capacitor\.plugins\.json$"; then
+          if ! grep -Fxq 'assets/capacitor.plugins.json' "$APK_ENTRIES_FILE"; then
             echo "::error::assets/capacitor.plugins.json missing from APK."
-            echo "$APK_CONTENTS" | grep "assets/" || true
+            grep '^assets/' "$APK_ENTRIES_FILE" || true
             exit 1
           fi
-          if ! echo "$APK_CONTENTS" | grep -qE "[[:space:]]assets/public/assets/.*\.js$"; then
+          if ! grep -Eq '^assets/public/assets/[^/]+\.js$' "$APK_ENTRIES_FILE"; then
             echo "::error::Compiled JS bundle missing from APK assets/public/assets/."
-            echo "$APK_CONTENTS" | grep "assets/" || true
+            grep '^assets/' "$APK_ENTRIES_FILE" || true
             exit 1
           fi
-          if ! echo "$APK_CONTENTS" | grep -qE "[[:space:]]assets/public/assets/.*\.css$"; then
+          if ! grep -Eq '^assets/public/assets/[^/]+\.css$' "$APK_ENTRIES_FILE"; then
             echo "::error::Compiled CSS bundle missing from APK assets/public/assets/."
-            echo "$APK_CONTENTS" | grep "assets/" || true
+            grep '^assets/' "$APK_ENTRIES_FILE" || true
             exit 1
           fi
 
