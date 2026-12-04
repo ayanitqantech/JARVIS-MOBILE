@@ -43,18 +43,25 @@ jobs:
       - name: Resolve monotonic Android versionCode and versionName
         id: version
         shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_REF: ${{ github.ref }}
         run: |
-          if [ -n "${{ github.event.inputs.version_code }}" ]; then
-            VC="${{ github.event.inputs.version_code }}"
+          set -euo pipefail
+          if [ -n "$INPUT_VERSION_CODE" ]; then
+            VC="$INPUT_VERSION_CODE"
           else
-            VC=$((github.run_number + 10))
+            VC=$((RUN_NUMBER + 100))
           fi
-          if [ -n "${{ github.event.inputs.version_name }}" ]; then
-            VN="${{ github.event.inputs.version_name }}"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            VN="${GITHUB_REF_NAME#v}"
+          if [ -n "$INPUT_VERSION_NAME" ]; then
+            VN="$INPUT_VERSION_NAME"
+          elif [[ "$TARGET_REF" == refs/tags/v* ]]; then
+            VN="${REF_NAME#v}"
           else
-            VN="1.1.${VC}"
+            VN="1.2.${RUN_NUMBER}"
           fi
           echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
