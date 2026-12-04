@@ -85,3 +85,25 @@ try {
 } catch(Exception e) {
     logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
 }
+
+tasks.register("printAssetSourceSets") {
+    doLast {
+        println "=== Gradle Resolved Android Asset SourceSets ==="
+        android.sourceSets.each { s ->
+            println "sourceSet[${s.name}].assets.srcDirs = ${s.assets.srcDirs.collect { it.absolutePath }}"
+        }
+        try {
+            println "androidResources.ignoreAssetsPatterns = ${android.androidResources.ignoreAssetsPatterns}"
+        } catch (Exception ignored) {}
+        try {
+            println "aaptOptions.ignoreAssetsPattern = ${android.aaptOptions.ignoreAssetsPattern}"
+        } catch (Exception ignored) {}
+        def publicIndex = file("src/main/assets/public/index.html")
+        def capConfig = file("src/main/assets/capacitor.config.json")
+        def capPlugins = file("src/main/assets/capacitor.plugins.json")
+        println "src/main/assets/public/index.html: exists=${publicIndex.exists()}, size=${publicIndex.exists() ? publicIndex.length() : 0}"
+        println "src/main/assets/capacitor.config.json: exists=${capConfig.exists()}, size=${capConfig.exists() ? capConfig.length() : 0}"
+        println "src/main/assets/capacitor.plugins.json: exists=${capPlugins.exists()}, size=${capPlugins.exists() ? capPlugins.length() : 0}"
+    }
+}
+
