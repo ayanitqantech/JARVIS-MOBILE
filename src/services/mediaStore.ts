@@ -1,4 +1,4 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { registerPlugin } from "@capacitor/core";
 import type {
   ChatAttachment,
   ChatMessage,
@@ -7,6 +7,7 @@ import type {
 } from "../types/jarvis";
 import { extractDataUrlParts } from "./fileProcessor";
 import { byteLengthUtf8, getImageFileSettings } from "./localAccountStore";
+import { isNativeIos, isNativeMobile } from "./platform/devicePlatform";
 
 interface MediaSaverPluginInterface {
   saveToGallery(options: {
@@ -18,6 +19,7 @@ interface MediaSaverPluginInterface {
     uri?: string;
     fileName?: string;
     location?: string;
+    platform?: string;
   }>;
   shareImage(options: {
     base64Data: string;
@@ -28,17 +30,19 @@ interface MediaSaverPluginInterface {
     shared: boolean;
     fileName?: string;
   }>;
+  shareFile(options: {
+    content?: string;
+    base64Data?: string;
+    mimeType?: string;
+    fileName: string;
+    title?: string;
+  }): Promise<{
+    shared: boolean;
+    completed?: boolean;
+  }>;
 }
 
-const MediaSaver = registerPlugin<MediaSaverPluginInterface>("MediaSaver");
-
-function isNativeAndroid(): boolean {
-  try {
-    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
-  } catch {
-    return false;
-  }
-}
+export const MediaSaver = registerPlugin<MediaSaverPluginInterface>("MediaSaver");
 
 const DB_NAME = "jarvis_media_vault_v1";
 const DB_VERSION = 1;
@@ -639,13 +643,14 @@ export async function saveImageToGalleryOrShare(params: {
   promptSummary?: string;
 }): Promise<{
   ok: boolean;
-  method: "android_mediastore" | "web_share" | "download_fallback";
+  method: "android_mediastore" | "ios_photos" | "web_share" | "download_fallback";
   message: string;
 }> {
   const ext = extensionForMime(params.mimeType);
   const fileName = `jarvis-${params.id}.${ext}`;
 
-  if (isNativeAndroid()) {
+  if (isNativeMobile()) {
+    const onIos = isNativeIos();
     try {
       const parts = extractDataUrlParts(params.dataUrl);
       const res = await MediaSaver.saveToGallery({
@@ -655,16 +660,20 @@ export async function saveImageToGalleryOrShare(params: {
       });
       return {
         ok: Boolean(res?.saved ?? true),
-        method: "android_mediastore",
-        message: `Saved ${res?.fileName || fileName} to ${
-          res?.location || "Pictures/JARVIS"
-        }.`,
+        method: onIos ? "ios_photos" : "android_mediastore",
+        message: onIos
+          ? `Saved ${res?.fileName || fileName} to your Photo Library.`
+          : `Saved ${res?.fileName || fileName} to ${
+              res?.location || "Pictures/JARVIS"
+            }.`,
       };
     } catch (err) {
       throw new Error(
         err instanceof Error
           ? err.message
-          : "Unable to save image to Android Gallery."
+          : onIos
+            ? "Unable to save image to iOS Photo Library."
+            : "Unable to save image to Android Gallery."
       );
     }
   }
@@ -723,7 +732,8 @@ export async function shareGeneratedImage(params: {
   const ext = extensionForMime(params.mimeType);
   const fileName = `jarvis-${params.id}.${ext}`;
 
-  if (isNativeAndroid()) {
+  if (isNativeMobile()) {
+    const onIos = isNativeIos();
     const parts = extractDataUrlParts(params.dataUrl);
     await MediaSaver.shareImage({
       base64Data: parts.base64Data,
@@ -733,7 +743,7 @@ export async function shareGeneratedImage(params: {
     });
     return {
       ok: true,
-      message: `Opened Android share sheet for ${fileName}.`,
+      message: `Opened ${onIos ? "iOS" : "Android"} share sheet for ${fileName}.`,
     };
   }
 

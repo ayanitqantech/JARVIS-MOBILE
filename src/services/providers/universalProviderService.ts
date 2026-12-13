@@ -394,7 +394,7 @@ async function migrateLegacySecretIntoSlot(params: {
   targetSlotId: string;
   sourceSlot: string;
   legacySecret: string;
-  storageMode: "android_keystore" | "session_memory";
+  storageMode: import("../../types/jarvis").KeyStorageMode;
   diagnostics: ProviderMigrationDiagnostics;
 }): Promise<{ changed: boolean; diagnosticsChanged: boolean }> {
   const {
@@ -1664,7 +1664,7 @@ async function resolveOrderedExecutionSlots(
 
   if (diag.corruptedSlots.length > 0 && diag.cooldownSlots.length === 0 && diag.authBlockedSlots.length === 0) {
     throw new ProviderRequestError(
-      `${instance.displayName} saved API key could not be decrypted by Android Keystore (${diag.corruptedSlots[0].status}). Re-enter your API key in Settings > AI Providers & Models.`,
+      `${instance.displayName} saved API key could not be decrypted by device secure storage (${diag.corruptedSlots[0].status}). Re-enter your API key in Settings > AI Providers & Models.`,
       { errorType: "auth", statusCode: 401 }
     );
   }

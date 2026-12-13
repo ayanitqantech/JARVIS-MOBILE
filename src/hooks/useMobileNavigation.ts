@@ -1,6 +1,10 @@
 import { App as CapacitorApp } from "@capacitor/app";
-import { Capacitor } from "@capacitor/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  isNativeAndroid,
+  isNativeIos,
+  isNativeMobile,
+} from "../services/platform/devicePlatform";
 import type { MobileScreen, SettingsSection } from "../types/jarvis";
 
 export interface RouteEntry {
@@ -102,7 +106,7 @@ export function useMobileNavigation({
 
       commitStack(nextStack);
 
-      if (!Capacitor.isNativePlatform() && typeof window !== "undefined") {
+      if (!isNativeMobile() && typeof window !== "undefined") {
         if (options?.replace) {
           window.history.replaceState({ jarvisIdx: nextStack.length - 1 }, "");
         } else {
@@ -139,7 +143,7 @@ export function useMobileNavigation({
       const nextStack = stack.slice(0, -1);
       commitStack(nextStack);
 
-      if (!Capacitor.isNativePlatform() && typeof window !== "undefined") {
+      if (!isNativeMobile() && typeof window !== "undefined") {
         pendingPopCountRef.current += 1;
         window.history.back();
       }
@@ -160,7 +164,7 @@ export function useMobileNavigation({
 
   const resetToHome = useCallback(() => {
     commitStack([HOME_ROUTE]);
-    if (!Capacitor.isNativePlatform() && typeof window !== "undefined") {
+    if (!isNativeMobile() && typeof window !== "undefined") {
       window.history.replaceState({ jarvisIdx: 0 }, "");
     }
   }, [commitStack]);
@@ -170,16 +174,17 @@ export function useMobileNavigation({
       return;
     }
 
-    // Priority 4: Home screen (or root auth screen) double-tap exit protection.
+    // Priority 4: Home screen (or root auth screen) double-tap exit protection (Android only).
+    if (!isNativeAndroid()) {
+      return;
+    }
     const now = Date.now();
     if (
       lastBackPressMsRef.current > 0 &&
       now - lastBackPressMsRef.current < 2000
     ) {
       clearExitConfirmation();
-      if (Capacitor.isNativePlatform()) {
-        void CapacitorApp.exitApp();
-      }
+      void CapacitorApp.exitApp();
       return;
     }
 
@@ -197,7 +202,7 @@ export function useMobileNavigation({
 
   // Register centralized Capacitor Android Back handler (covers both hardware Back and edge-swipe Back).
   useEffect(() => {
-    if (!Capacitor.isNativePlatform()) {
+    if (!isNativeAndroid()) {
       return;
     }
 
@@ -222,9 +227,57 @@ export function useMobileNavigation({
     };
   }, [triggerBackPress]);
 
+  // Support lightweight left-edge swipe-back gesture on iOS WKWebView.
+  useEffect(() => {
+    if (!isNativeIos() || typeof window === "undefined") {
+      return;
+    }
+    let tracking = false;
+    let startX = 0;
+    let startY = 0;
+
+    const onTouchStart = (ev: TouchEvent) => {
+      if (ev.touches.length !== 1) return;
+      const touch = ev.touches[0];
+      if (touch.clientX <= 28) {
+        tracking = true;
+        startX = touch.clientX;
+        startY = touch.clientY;
+      } else {
+        tracking = false;
+      }
+    };
+
+    const onTouchEnd = (ev: TouchEvent) => {
+      if (!tracking) return;
+      tracking = false;
+      const touch = ev.changedTouches[0];
+      if (!touch) return;
+      const dx = touch.clientX - startX;
+      const dy = Math.abs(touch.clientY - startY);
+      if (dx >= 68 && dy < 44) {
+        goBack();
+      }
+    };
+
+    const onTouchCancel = () => {
+      tracking = false;
+    };
+
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("touchcancel", onTouchCancel, { passive: true });
+
+    return () => {
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, [goBack]);
+
   // Keep Web browser history in sync on non-native platforms without conflicting with Capacitor.
   useEffect(() => {
-    if (Capacitor.isNativePlatform() || typeof window === "undefined") {
+    if (isNativeMobile() || typeof window === "undefined") {
       return;
     }
 

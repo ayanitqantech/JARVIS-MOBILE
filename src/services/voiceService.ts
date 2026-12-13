@@ -1,7 +1,44 @@
+import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import type { VoiceApiSettings, VoiceProfile } from "../types/jarvis";
 import { getCapabilityDefaults } from "./localAccountStore";
+import { isNativeIos } from "./platform/devicePlatform";
 import { transcribeWithUniversalStt } from "./providers/universalProviderService";
 import { synthesizeTtsForCapabilityOrSettings } from "./voice/voiceProviders";
+
+interface NativeSpeechPluginInterface {
+  isAvailable(options?: { locale?: string }): Promise<{
+    speechRecognitionAvailable: boolean;
+    ttsAvailable: boolean;
+  }>;
+  startListening(options: {
+    locale?: string;
+    partialResults?: boolean;
+  }): Promise<{ listening: boolean; locale?: string }>;
+  stopListening(): Promise<{ transcript?: string }>;
+  cancelListening(): Promise<{ cancelled?: boolean }>;
+  speakText(options: {
+    text: string;
+    language?: string;
+    rate?: number;
+    pitch?: number;
+    voiceHint?: string;
+  }): Promise<{ completed?: boolean; interrupted?: boolean; stopped?: boolean }>;
+  stopSpeaking(): Promise<{ stopped?: boolean }>;
+  addListener(
+    eventName: "speechResult",
+    listenerFunc: (event: { transcript?: string; isFinal?: boolean }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "speechError",
+    listenerFunc: (event: { message?: string; transcript?: string }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "speechEnd",
+    listenerFunc: (event: { transcript?: string }) => void
+  ): Promise<PluginListenerHandle>;
+}
+
+const NativeSpeech = registerPlugin<NativeSpeechPluginInterface>("NativeSpeech");
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -55,11 +92,14 @@ function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null 
 }
 
 export function isVoiceRecognitionSupported(): boolean {
-  return getSpeechRecognitionConstructor() !== null;
+  return isNativeIos() || getSpeechRecognitionConstructor() !== null;
 }
 
 export function isSpeechSynthesisSupported(): boolean {
-  return typeof window !== "undefined" && "speechSynthesis" in window;
+  return (
+    isNativeIos() ||
+    (typeof window !== "undefined" && "speechSynthesis" in window)
+  );
 }
 
 export function cleanTextForSpeech(raw: string): string {
@@ -203,7 +243,11 @@ export function stopSpeaking(): void {
     activeAudioElement = null;
   }
 
-  if (isSpeechSynthesisSupported()) {
+  if (isNativeIos()) {
+    void NativeSpeech.stopSpeaking().catch(() => {});
+  }
+
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
     try {
       window.speechSynthesis.cancel();
     } catch {
@@ -278,7 +322,51 @@ async function speakChunksWithDeviceSynthesis(params: {
     onFailure,
   } = params;
 
-  if (!isSpeechSynthesisSupported() || chunks.length === 0) {
+  if (chunks.length === 0) {
+    onComplete();
+    return;
+  }
+
+  if (isNativeIos()) {
+    let started = false;
+    const voiceHint =
+      profile.id === "alice" || profile.id === "lily" ? "female" : "male";
+    const rate = Math.min(Math.max(speechRate * profile.rate, 0.65), 1.6);
+
+    for (let i = 0; i < chunks.length; i += 1) {
+      if (sessionToken !== activeSessionToken) return;
+      try {
+        if (!started) {
+          started = true;
+          onStart?.();
+        }
+        const res = await NativeSpeech.speakText({
+          text: chunks[i],
+          language: profile.langHint || "en-US",
+          rate,
+          pitch: profile.pitch,
+          voiceHint,
+        });
+        if (sessionToken !== activeSessionToken || res?.interrupted || res?.stopped) {
+          return;
+        }
+      } catch (err) {
+        if (sessionToken === activeSessionToken) {
+          onFailure(
+            err instanceof Error ? err.message : "iOS native speech output failed."
+          );
+        }
+        return;
+      }
+    }
+
+    if (sessionToken === activeSessionToken) {
+      onComplete();
+    }
+    return;
+  }
+
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     onComplete();
     return;
   }
@@ -298,21 +386,27 @@ async function speakChunksWithDeviceSynthesis(params: {
   const preferredVoice = selectDeviceVoice(voices, profile);
   let started = false;
 
+  const isIosWebKit =
+    typeof navigator !== "undefined" &&
+    /iPad|iPhone|iPod/i.test(navigator.userAgent);
+
   // Keep speechSynthesis alive on Android Chromium so it doesn't silently stall mid-utterance
-  activeKeepAliveTimer = window.setInterval(() => {
-    if (sessionToken !== activeSessionToken) {
-      clearTimers();
-      return;
-    }
-    try {
-      if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-        window.speechSynthesis.pause();
-        window.speechSynthesis.resume();
+  if (!isIosWebKit) {
+    activeKeepAliveTimer = window.setInterval(() => {
+      if (sessionToken !== activeSessionToken) {
+        clearTimers();
+        return;
       }
-    } catch {
-      // ignore
-    }
-  }, 4000);
+      try {
+        if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+          window.speechSynthesis.pause();
+          window.speechSynthesis.resume();
+        }
+      } catch {
+        // ignore
+      }
+    }, 4000);
+  }
 
   for (let i = 0; i < chunks.length; i += 1) {
     if (sessionToken !== activeSessionToken) return;
@@ -574,16 +668,122 @@ export function speakText(
   });
 }
 
+function startIosNativeDictation(options: {
+  lang?: string;
+  onTranscript: (text: string, isFinal: boolean) => void;
+  onError: (message: string) => void;
+  onEnd: () => void;
+}): () => void {
+  let stopped = false;
+  let ended = false;
+  const handles: PluginListenerHandle[] = [];
+
+  const cleanupListeners = () => {
+    for (const h of handles) {
+      void h.remove().catch(() => {});
+    }
+    handles.length = 0;
+  };
+
+  const finishOnce = () => {
+    if (ended) return;
+    ended = true;
+    cleanupListeners();
+    options.onEnd();
+  };
+
+  void (async () => {
+    try {
+      const hResult = await NativeSpeech.addListener("speechResult", (ev) => {
+        if (stopped && !ev?.isFinal) return;
+        const text = (ev?.transcript || "").trim();
+        if (text) {
+          options.onTranscript(text, Boolean(ev?.isFinal));
+        }
+      });
+      const hErr = await NativeSpeech.addListener("speechError", (ev) => {
+        options.onError(ev?.message || "iOS speech recognition failed.");
+        finishOnce();
+      });
+      const hEnd = await NativeSpeech.addListener("speechEnd", (ev) => {
+        const finalText = (ev?.transcript || "").trim();
+        if (finalText) {
+          options.onTranscript(finalText, true);
+        }
+        finishOnce();
+      });
+
+      if (stopped) {
+        void hResult.remove();
+        void hErr.remove();
+        void hEnd.remove();
+        finishOnce();
+        return;
+      }
+      handles.push(hResult, hErr, hEnd);
+
+      await NativeSpeech.startListening({
+        locale: options.lang || "en-US",
+        partialResults: true,
+      });
+    } catch (err) {
+      options.onError(
+        err instanceof Error
+          ? err.message
+          : "Unable to start iOS Speech Recognition."
+      );
+      finishOnce();
+    }
+  })();
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    void NativeSpeech.stopListening()
+      .then((res) => {
+        const text = (res?.transcript || "").trim();
+        if (text) {
+          options.onTranscript(text, true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        finishOnce();
+      });
+  };
+}
+
+function pickSupportedRecorderMimeType(): string {
+  if (
+    typeof MediaRecorder === "undefined" ||
+    typeof MediaRecorder.isTypeSupported !== "function"
+  ) {
+    return "";
+  }
+  const onApple =
+    isNativeIos() ||
+    (typeof navigator !== "undefined" &&
+      /iPad|iPhone|iPod/i.test(navigator.userAgent));
+  const candidates = onApple
+    ? ["audio/mp4", "audio/aac", "audio/webm;codecs=opus", "audio/webm"]
+    : ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  return candidates.find((mime) => MediaRecorder.isTypeSupported(mime)) || "";
+}
+
 export function startVoiceDictation(options: {
   lang?: string;
   onTranscript: (text: string, isFinal: boolean) => void;
   onError: (message: string) => void;
   onEnd: () => void;
 }): () => void {
+  if (isNativeIos()) {
+    return startIosNativeDictation(options);
+  }
+
   const Ctor = getSpeechRecognitionConstructor();
   if (!Ctor) {
     options.onError(
-      "Voice dictation is not supported in this browser. Use Chrome or Edge on Android/Desktop, or type your command below."
+      "Voice dictation is not supported in this browser. Use Chrome, Edge, or the JARVIS mobile app, or type your command below."
     );
     options.onEnd();
     return () => {};
@@ -608,7 +808,7 @@ export function startVoiceDictation(options: {
   recognition.onerror = (event: SpeechRecognitionErrorEventLike) => {
     if (event.error === "not-allowed") {
       options.onError(
-        "Microphone permission was denied. Enable microphone access in browser settings."
+        "Microphone permission was denied. Enable microphone access in settings."
       );
     } else if (event.error !== "aborted" && event.error !== "no-speech") {
       options.onError(`Voice input error: ${event.error}`);
@@ -670,6 +870,7 @@ export function startUniversalVoiceDictation(options: {
   let recorder: MediaRecorder | null = null;
   const chunks: BlobPart[] = [];
   const uid = options.uid!;
+  const preferredMime = pickSupportedRecorderMimeType();
 
   navigator.mediaDevices
     .getUserMedia({ audio: true })
@@ -680,7 +881,9 @@ export function startUniversalVoiceDictation(options: {
         return;
       }
       mediaStream = stream;
-      recorder = new MediaRecorder(stream);
+      recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
@@ -696,8 +899,9 @@ export function startUniversalVoiceDictation(options: {
           return;
         }
         try {
+          const fallbackMime = isNativeIos() ? "audio/mp4" : "audio/webm";
           const blob = new Blob(chunks, {
-            type: recorder?.mimeType || "audio/webm",
+            type: recorder?.mimeType || preferredMime || fallbackMime,
           });
           const res = await transcribeWithUniversalStt({
             uid,

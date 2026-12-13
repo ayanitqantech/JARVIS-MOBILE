@@ -3,12 +3,28 @@ import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
+import {addSafari15ColorMixFallbacks} from './scripts/safari15ColorMix';
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'safari15-color-mix-fallback',
+        apply: 'build',
+        generateBundle(_options, bundle): void {
+          for (const asset of Object.values(bundle)) {
+            if (
+              asset.type === 'asset' &&
+              asset.fileName.endsWith('.css') &&
+              typeof asset.source === 'string'
+            ) {
+              asset.source = addSafari15ColorMixFallbacks(asset.source);
+            }
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

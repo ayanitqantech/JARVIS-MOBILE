@@ -1,0 +1,590 @@
+name: iOS Build & Signed IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: "IPA export method (ad-hoc, development, or app-store-connect)"
+        type: choice
+        options:
+          - ad-hoc
+          - development
+          - app-store-connect
+        required: true
+        default: "ad-hoc"
+      configuration:
+        description: "Xcode build configuration"
+        type: choice
+        options:
+          - Release
+          - Debug
+        required: true
+        default: "Release"
+      build_number:
+        description: "Override iOS CFBundleVersion (positive integer; leave empty for automatic monotonic number)"
+        type: string
+        required: false
+        default: ""
+      marketing_version:
+        description: "Override iOS CFBundleShortVersionString (e.g. 1.2.1; leave empty for 1.2.<run_number>)"
+        type: string
+        required: false
+        default: ""
+  push:
+    branches:
+      - main
+    tags:
+      - "v*-ios*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-ios-build:
+    name: Verify Web, Capacitor Sync & Unsigned iOS Build
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify React, Capacitor, and iOS project files
+        run: |
+          set -euo pipefail
+          test -f package.json
+          test -f capacitor.config.ts
+          test -f ios/App/App.xcodeproj/project.pbxproj
+          test -f ios/App/App/Info.plist
+          test -f ios/App/CapApp-SPM/Package.swift
+
+      - name: Select newest compatible Xcode (Xcode 16+ / 26+ if available)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SELECTED_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$SELECTED_XCODE" ]; then
+            echo "Selecting Xcode at: $SELECTED_XCODE"
+            sudo xcode-select -s "$SELECTED_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+          swift --version
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun (when repository uses bun.lock)
+        if: hashFiles('bun.lock') != '' && hashFiles('package-lock.json') == ''
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Cache JavaScript & SwiftPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.bun/install/cache
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-ios-deps-${{ hashFiles('package-lock.json', 'bun.lock', 'package.json', 'ios/App/CapApp-SPM/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-ios-deps-
+
+      - name: Install dependencies from lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f bun.lock ]; then
+            bun install --frozen-lockfile
+          elif [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            echo "::error::No supported lockfile (bun.lock or package-lock.json) found."
+            exit 1
+          fi
+
+      - name: Configure optional iOS Google Drive OAuth client & URL scheme
+        shell: bash
+        env:
+          IOS_DRIVE_CLIENT_ID_SECRET: ${{ secrets.VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID }}
+          IOS_DRIVE_CLIENT_ID_VAR: ${{ vars.VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          IOS_CLIENT_ID="${IOS_DRIVE_CLIENT_ID_SECRET:-${IOS_DRIVE_CLIENT_ID_VAR:-}}"
+          if [ -n "$IOS_CLIENT_ID" ]; then
+            echo "VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID=${IOS_CLIENT_ID}" >> .env.ios.local
+            if [[ "$IOS_CLIENT_ID" == *.apps.googleusercontent.com ]]; then
+              PREFIX="${IOS_CLIENT_ID%.apps.googleusercontent.com}"
+              REVERSED_SCHEME="com.googleusercontent.apps.${PREFIX}"
+              PLIST="ios/App/App/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1 dict" "$PLIST" || true
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLName string google-drive-oauth" "$PLIST" || true
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLSchemes array" "$PLIST" || true
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLSchemes:0 string ${REVERSED_SCHEME}" "$PLIST" || true
+            fi
+          fi
+
+      - name: Run typecheck, security rules lint, unit tests, and production iOS web build
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run lint
+          npx eslint .
+          node --import tsx --test --test-force-exit tests/*.test.ts
+          npm run build:ios
+
+      - name: Verify web build output and Safari 15 CSS fallbacks
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/index.html
+          compgen -G "dist/assets/*.js" > /dev/null
+          compgen -G "dist/assets/*.css" > /dev/null
+          ls -lh dist/index.html dist/assets/
+
+      - name: Sync Capacitor iOS assets and plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx cap sync ios
+          test -s ios/App/App/public/index.html
+          test -s ios/App/App/capacitor.config.json
+          test -s ios/App/App/config.xml
+
+      - name: Install CocoaPods (if Podfile exists) & resolve SwiftPM packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f ios/App/Podfile ]; then
+            (cd ios/App && pod install)
+            xcodebuild -workspace ios/App/App.xcworkspace -scheme App -resolvePackageDependencies
+          else
+            xcodebuild -project ios/App/App.xcodeproj -scheme App -resolvePackageDependencies
+          fi
+
+      - name: Build unsigned iOS Simulator target (Swift compile gate)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/ios-logs
+          if [ -f ios/App/App.xcworkspace ]; then
+            BUILD_TARGET=(-workspace ios/App/App.xcworkspace)
+          else
+            BUILD_TARGET=(-project ios/App/App.xcodeproj)
+          fi
+
+          set -o pipefail
+          xcodebuild \
+            "${BUILD_TARGET[@]}" \
+            -scheme App \
+            -configuration Debug \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO \
+            ONLY_ACTIVE_ARCH=NO \
+            build | tee build/ios-logs/simulator-build.log
+
+      - name: Upload iOS Simulator compile logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-iOS-Compile-Logs
+          path: build/ios-logs/
+          retention-days: 7
+
+  build-signed-ipa:
+    name: Build & Export Signed iOS IPA
+    needs: verify-ios-build
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required Apple signing secrets
+        shell: bash
+        env:
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_DEVELOPMENT_TEAM: ${{ secrets.IOS_DEVELOPMENT_TEAM }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [ -z "$IOS_CERTIFICATE_BASE64" ] && MISSING+=("IOS_CERTIFICATE_BASE64")
+          [ -z "$IOS_CERTIFICATE_PASSWORD" ] && MISSING+=("IOS_CERTIFICATE_PASSWORD")
+          [ -z "$IOS_PROVISIONING_PROFILE_BASE64" ] && MISSING+=("IOS_PROVISIONING_PROFILE_BASE64")
+          [ -z "$IOS_DEVELOPMENT_TEAM" ] && MISSING+=("IOS_DEVELOPMENT_TEAM")
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Cannot generate a signed IPA. Missing GitHub repository secret(s): ${MISSING[*]}"
+            echo "Configure these secrets under Repository Settings -> Secrets and variables -> Actions, then re-run this workflow."
+            exit 1
+          fi
+
+      - name: Select newest compatible Xcode (Xcode 16+ / 26+ if available)
+        shell: bash
+        run: |
+          set -euo pipefail
+          SELECTED_XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$SELECTED_XCODE" ]; then
+            sudo xcode-select -s "$SELECTED_XCODE/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Set up Node.js 22 & Bun
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Bun
+        if: hashFiles('bun.lock') != '' && hashFiles('package-lock.json') == ''
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - name: Restore dependency caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.bun/install/cache
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-ios-deps-${{ hashFiles('package-lock.json', 'bun.lock', 'package.json', 'ios/App/CapApp-SPM/Package.swift') }}
+          restore-keys: |
+            ${{ runner.os }}-ios-deps-
+
+      - name: Install dependencies and build production iOS web assets
+        shell: bash
+        env:
+          IOS_DRIVE_CLIENT_ID_SECRET: ${{ secrets.VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID }}
+          IOS_DRIVE_CLIENT_ID_VAR: ${{ vars.VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -f bun.lock ]; then
+            bun install --frozen-lockfile
+          else
+            npm ci --no-audit --no-fund
+          fi
+
+          IOS_CLIENT_ID="${IOS_DRIVE_CLIENT_ID_SECRET:-${IOS_DRIVE_CLIENT_ID_VAR:-}}"
+          if [ -n "$IOS_CLIENT_ID" ]; then
+            echo "VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID=${IOS_CLIENT_ID}" >> .env.ios.local
+            if [[ "$IOS_CLIENT_ID" == *.apps.googleusercontent.com ]]; then
+              PREFIX="${IOS_CLIENT_ID%.apps.googleusercontent.com}"
+              REVERSED_SCHEME="com.googleusercontent.apps.${PREFIX}"
+              PLIST="ios/App/App/Info.plist"
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1 dict" "$PLIST" || true
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLName string google-drive-oauth" "$PLIST" || true
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLSchemes array" "$PLIST" || true
+              /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:1:CFBundleURLSchemes:0 string ${REVERSED_SCHEME}" "$PLIST" || true
+            fi
+          fi
+
+          npm run build:ios
+          npx cap sync ios
+          test -s ios/App/App/public/index.html
+
+          if [ -f ios/App/Podfile ]; then
+            (cd ios/App && pod install)
+            xcodebuild -workspace ios/App/App.xcworkspace -scheme App -resolvePackageDependencies
+          else
+            xcodebuild -project ios/App/App.xcodeproj -scheme App -resolvePackageDependencies
+          fi
+
+      - name: Resolve iOS build and marketing versions
+        id: version
+        shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          INPUT_BUILD_NUMBER: ${{ github.event.inputs.build_number }}
+          INPUT_MARKETING_VERSION: ${{ github.event.inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          BASE_BUILD=100
+          if [ -n "$INPUT_BUILD_NUMBER" ]; then
+            if [[ ! "$INPUT_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid build_number '$INPUT_BUILD_NUMBER'. Must be a positive integer."
+              exit 1
+            fi
+            BUILD_NUM="$INPUT_BUILD_NUMBER"
+          else
+            BUILD_NUM=$((BASE_BUILD + RUN_NUMBER))
+          fi
+
+          if [ -n "$INPUT_MARKETING_VERSION" ]; then
+            MARKETING_VER="$INPUT_MARKETING_VERSION"
+          else
+            MARKETING_VER="1.2.${RUN_NUMBER}"
+          fi
+
+          echo "build_number=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+          echo "marketing_version=${MARKETING_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Import Apple signing certificate and provisioning profile into ephemeral keychain
+        id: signing
+        shell: bash
+        env:
+          IOS_CERTIFICATE_BASE64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_DEVELOPMENT_TEAM: ${{ secrets.IOS_DEVELOPMENT_TEAM }}
+        run: |
+          set -euo pipefail
+          SIGNING_DIR="${RUNNER_TEMP}/apple-signing"
+          mkdir -p "$SIGNING_DIR"
+          KEYCHAIN_PATH="${SIGNING_DIR}/jarvis-build.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          CERT_PATH="${SIGNING_DIR}/cert.p12"
+          PROFILE_PATH="${SIGNING_DIR}/profile.mobileprovision"
+          PROFILE_PLIST="${SIGNING_DIR}/profile.plist"
+
+          echo "$IOS_CERTIFICATE_BASE64" | tr -d '\n\r ' | base64 --decode > "$CERT_PATH"
+          echo "$IOS_PROVISIONING_PROFILE_BASE64" | tr -d '\n\r ' | base64 --decode > "$PROFILE_PATH"
+
+          security cms -D -i "$PROFILE_PATH" > "$PROFILE_PLIST"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print :UUID" "$PROFILE_PLIST")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print :Name" "$PROFILE_PLIST")
+          PROFILE_APP_ID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$PROFILE_PLIST")
+          echo "Provisioning profile: ${PROFILE_NAME} (${PROFILE_UUID}) for ${PROFILE_APP_ID}"
+
+          if [[ "$PROFILE_APP_ID" != *.com.ayanitqantech.jarvis && ! "$PROFILE_APP_ID" =~ ^[A-Z0-9]+\.\*$ ]]; then
+            echo "::error::Provisioning profile application-identifier '${PROFILE_APP_ID}' does not match 'com.ayanitqantech.jarvis'."
+            exit 1
+          fi
+
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          cp "$PROFILE_PATH" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          # Keep login.keychain-db in the search list alongside the ephemeral keychain
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -s "$KEYCHAIN_PATH"
+
+          SIGNING_IDENTITY=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(.*\)"/\1/p' | head -n 1 || true)
+          if [ -z "$SIGNING_IDENTITY" ]; then
+            echo "::error::No valid Apple code signing identity found inside IOS_CERTIFICATE_BASE64."
+            exit 1
+          fi
+          echo "Detected signing identity: ${SIGNING_IDENTITY}"
+
+          echo "keychain_path=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+          echo "profile_uuid=${PROFILE_UUID}" >> "$GITHUB_OUTPUT"
+          echo "profile_name=${PROFILE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "signing_identity=${SIGNING_IDENTITY}" >> "$GITHUB_OUTPUT"
+          echo "signing_dir=${SIGNING_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Archive iOS app and export signed IPA
+        id: export_ipa
+        shell: bash
+        env:
+          CONFIGURATION: ${{ github.event.inputs.configuration || 'Release' }}
+          EXPORT_METHOD: ${{ github.event.inputs.export_method || 'ad-hoc' }}
+          MARKETING_VERSION: ${{ steps.version.outputs.marketing_version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          TEAM_ID: ${{ secrets.IOS_DEVELOPMENT_TEAM }}
+          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
+          SIGNING_IDENTITY: ${{ steps.signing.outputs.signing_identity }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/ios-logs build/ios-archive build/ios-export
+          ARCHIVE_PATH="build/ios-archive/JARVIS.xcarchive"
+          EXPORT_DIR="build/ios-export"
+          EXPORT_PLIST="${RUNNER_TEMP}/ExportOptions.plist"
+
+          if [ -f ios/App/App.xcworkspace ]; then
+            BUILD_TARGET=(-workspace ios/App/App.xcworkspace)
+          else
+            BUILD_TARGET=(-project ios/App/App.xcodeproj)
+          fi
+
+          xcodebuild \
+            "${BUILD_TARGET[@]}" \
+            -scheme App \
+            -configuration "$CONFIGURATION" \
+            -destination "generic/platform=iOS" \
+            -archivePath "$ARCHIVE_PATH" \
+            MARKETING_VERSION="$MARKETING_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            archive | tee build/ios-logs/archive.log
+
+          cat > "$EXPORT_PLIST" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingCertificate</key>
+            <string>${SIGNING_IDENTITY}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.ayanitqantech.jarvis</key>
+              <string>${PROFILE_UUID}</string>
+            </dict>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>compileBitcode</key>
+            <false/>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$ARCHIVE_PATH" \
+            -exportPath "$EXPORT_DIR" \
+            -exportOptionsPlist "$EXPORT_PLIST" | tee build/ios-logs/export.log
+
+          IPA_FOUND=$(find "$EXPORT_DIR" -maxdepth 1 -name "*.ipa" | head -n 1 || true)
+          if [ -z "$IPA_FOUND" ] || [ ! -s "$IPA_FOUND" ]; then
+            echo "::error::xcodebuild -exportArchive did not produce an IPA file."
+            ls -la "$EXPORT_DIR"
+            exit 1
+          fi
+
+          IPA_FINAL="${EXPORT_DIR}/JARVIS.ipa"
+          if [ "$IPA_FOUND" != "$IPA_FINAL" ]; then
+            mv "$IPA_FOUND" "$IPA_FINAL"
+          fi
+          echo "ipa_path=${IPA_FINAL}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify exported IPA payload, bundle ID, min OS, icons, and web bundle
+        id: verify_ipa
+        shell: bash
+        env:
+          IPA_PATH: ${{ steps.export_ipa.outputs.ipa_path }}
+        run: |
+          set -euo pipefail
+          test -s "$IPA_PATH"
+
+          IPA_BYTES=$(stat -f%z "$IPA_PATH")
+          IPA_MB=$(awk "BEGIN {printf \"%.2f\", $IPA_BYTES / 1048576}")
+          IPA_SHA256=$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')
+
+          ENTRIES_FILE="${RUNNER_TEMP}/jarvis-ipa-entries.txt"
+          unzip -Z1 "$IPA_PATH" > "$ENTRIES_FILE"
+          test -s "$ENTRIES_FILE"
+
+          grep -Fxq "Payload/App.app/Info.plist" "$ENTRIES_FILE" || { echo "::error::Missing Payload/App.app/Info.plist inside IPA."; exit 1; }
+          grep -Fxq "Payload/App.app/public/index.html" "$ENTRIES_FILE" || { echo "::error::Missing Capacitor public/index.html inside IPA."; exit 1; }
+          grep -Eq "^Payload/App\.app/public/assets/[^/]+\.js$" "$ENTRIES_FILE" || { echo "::error::Missing compiled JS bundle inside IPA."; exit 1; }
+          grep -Eq "^Payload/App\.app/public/assets/[^/]+\.css$" "$ENTRIES_FILE" || { echo "::error::Missing compiled CSS bundle inside IPA."; exit 1; }
+          grep -Eq "^Payload/App\.app/(Assets\.car|AppIcon.*\.png)$" "$ENTRIES_FILE" || { echo "::error::Missing compiled Assets.car / AppIcon inside IPA."; exit 1; }
+          grep -Fxq "Payload/App.app/embedded.mobileprovision" "$ENTRIES_FILE" || { echo "::error::Missing embedded.mobileprovision inside IPA."; exit 1; }
+
+          TMP_UNPACK="${RUNNER_TEMP}/ipa-inspect"
+          rm -rf "$TMP_UNPACK"
+          mkdir -p "$TMP_UNPACK"
+          unzip -q "$IPA_PATH" "Payload/App.app/Info.plist" -d "$TMP_UNPACK"
+          APP_PLIST="${TMP_UNPACK}/Payload/App.app/Info.plist"
+
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PLIST")
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP_PLIST")
+          SHORT_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PLIST")
+          BUILD_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP_PLIST")
+
+          if [ "$BUNDLE_ID" != "com.ayanitqantech.jarvis" ]; then
+            echo "::error::Expected CFBundleIdentifier 'com.ayanitqantech.jarvis', got '${BUNDLE_ID}'."
+            exit 1
+          fi
+          if [ "$MIN_OS" != "15.0" ]; then
+            echo "::error::Expected MinimumOSVersion '15.0' for iPhone 7 Plus (iOS 15.8.x), got '${MIN_OS}'."
+            exit 1
+          fi
+
+          echo "ipa_mb=${IPA_MB}" >> "$GITHUB_OUTPUT"
+          echo "ipa_sha256=${IPA_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "bundle_id=${BUNDLE_ID}" >> "$GITHUB_OUTPUT"
+          echo "min_os=${MIN_OS}" >> "$GITHUB_OUTPUT"
+          echo "short_ver=${SHORT_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_ver=${BUILD_VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up ephemeral Apple signing keychain and temporary files
+        if: always()
+        shell: bash
+        env:
+          KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
+          PROFILE_UUID: ${{ steps.signing.outputs.profile_uuid }}
+          SIGNING_DIR: ${{ steps.signing.outputs.signing_dir }}
+        run: |
+          set +e
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          security list-keychains -d user -s login.keychain-db || true
+          security default-keychain -s login.keychain-db || true
+          if [ -n "${PROFILE_UUID:-}" ]; then
+            rm -f "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+          fi
+          if [ -n "${SIGNING_DIR:-}" ]; then
+            rm -rf "$SIGNING_DIR"
+          fi
+
+      - name: Upload signed JARVIS.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-Mobile-iOS-IPA
+          path: build/ios-export/JARVIS.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Xcode diagnostics logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-iOS-Build-Failure-Logs
+          path: |
+            build/ios-logs/
+            build/ios-archive/JARVIS.xcarchive/Info.plist
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Write iOS IPA build summary
+        if: success()
+        shell: bash
+        env:
+          IPA_MB: ${{ steps.verify_ipa.outputs.ipa_mb }}
+          IPA_SHA256: ${{ steps.verify_ipa.outputs.ipa_sha256 }}
+          BUNDLE_ID: ${{ steps.verify_ipa.outputs.bundle_id }}
+          MIN_OS: ${{ steps.verify_ipa.outputs.min_os }}
+          SHORT_VER: ${{ steps.verify_ipa.outputs.short_ver }}
+          BUILD_VER: ${{ steps.verify_ipa.outputs.build_ver }}
+          EXPORT_METHOD: ${{ github.event.inputs.export_method || 'ad-hoc' }}
+        run: |
+          sed 's/^          //' <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## JARVIS Mobile — Signed iOS IPA Ready
+
+          | Property | Value |
+          | --- | --- |
+          | **Artifact Name** | \`JARVIS-Mobile-iOS-IPA\` |
+          | **IPA File** | \`JARVIS.ipa\` (${IPA_MB} MB) |
+          | **Bundle ID** | \`${BUNDLE_ID}\` |
+          | **Version** | \`${SHORT_VER} (${BUILD_VER})\` |
+          | **Minimum iOS** | \`iOS ${MIN_OS}+\` (iPhone 7 Plus / iOS 15.8.x supported) |
+          | **Export Method** | \`${EXPORT_METHOD}\` |
+          | **IPA SHA-256** | \`${IPA_SHA256}\` |
+          EOF

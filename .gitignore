@@ -7,3 +7,17 @@ coverage/
 .env*
 !.env.example
 !.env.android
+!.env.ios
+!.env.ios.example
+
+# Xcode / iOS build artifacts & Apple signing secrets
+ios/App/build/
+ios/DerivedData/
+ios/App/Pods/
+*.ipa
+*.xcarchive
+*.p12
+*.mobileprovision
+*.cer
+*.p8
+

@@ -102,7 +102,7 @@ export async function listVoiceProviders(
           capabilities: meta.capabilities,
           connectionStatus: "ready",
           lastStatusMessage:
-            "Built-in Android / Browser Speech Recognition & Synthesis.",
+            "Built-in iOS / Android / Browser Speech Recognition & Synthesis.",
           availableVoices: meta.defaultVoices,
         };
       }
@@ -158,9 +158,11 @@ export async function listVoiceProviders(
         } else if (quota.lastSuccessAtMs || uInst?.connectionStatus === "connected") {
           connectionStatus = "connected";
           lastStatusMessage =
-            storageMode === "android_keystore"
-              ? "Verified · Encrypted in Android Keystore."
-              : "Verified · Held in session memory.";
+            storageMode === "ios_keychain"
+              ? "Verified · Encrypted in Apple Keychain."
+              : storageMode === "android_keystore"
+                ? "Verified · Encrypted in Android Keystore."
+                : "Verified · Held in session memory.";
         } else {
           connectionStatus = "configured";
           lastStatusMessage = "Managed via AI Providers & Models.";

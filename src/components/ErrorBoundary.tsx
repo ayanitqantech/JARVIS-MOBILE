@@ -30,7 +30,7 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="flex h-dvh w-full items-center justify-center bg-[#030914] p-6 text-center text-slate-100">
+        <div className="flex jarvis-viewport-h w-full items-center justify-center bg-[#030914] p-6 text-center text-slate-100">
           <div className="max-w-xs space-y-4 rounded-3xl border border-white/10 bg-[#081326] p-6">
             <h1 className="font-display text-xl font-semibold text-white">
               {APP_NAME}

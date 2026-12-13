@@ -648,6 +648,17 @@ export async function createOpenAICompatibleEmbeddings(params: {
   }
 }
 
+export function resolveAudioUploadFilename(mimeType: string): string {
+  const lower = (mimeType || "").toLowerCase();
+  if (lower.includes("mp4") || lower.includes("m4a") || lower.includes("aac")) {
+    return "recording.m4a";
+  }
+  if (lower.includes("ogg")) return "recording.ogg";
+  if (lower.includes("wav")) return "recording.wav";
+  if (lower.includes("mpeg") || lower.includes("mp3")) return "recording.mp3";
+  return "recording.webm";
+}
+
 export async function transcribeOpenAICompatibleAudio(params: {
   baseUrl: string;
   apiKey: string;
@@ -659,7 +670,7 @@ export async function transcribeOpenAICompatibleAudio(params: {
 }): Promise<{ text: string; modelId: string }> {
   const url = resolveOpenAIEndpointUrl(params.baseUrl, "/audio/transcriptions");
   const form = new FormData();
-  form.set("file", params.audioBlob, "recording.webm");
+  form.set("file", params.audioBlob, resolveAudioUploadFilename(params.audioBlob.type));
   form.set("model", params.modelId);
   if (params.language) form.set("language", params.language);
 

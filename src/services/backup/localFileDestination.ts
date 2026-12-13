@@ -1,11 +1,23 @@
+import { MediaSaver } from "../mediaStore";
+import { isNativeIos } from "../platform/devicePlatform";
 import type { EncryptedBackupEnvelope } from "./types";
 
-export function triggerLocalEncryptedDownload(
+export async function triggerLocalEncryptedDownload(
   fileName: string,
   envelope: EncryptedBackupEnvelope
-): number {
+): Promise<number> {
   const json = JSON.stringify(envelope, null, 2);
   const byteSize = new TextEncoder().encode(json).length;
+
+  if (isNativeIos()) {
+    await MediaSaver.shareFile({
+      fileName,
+      content: json,
+      mimeType: "application/json",
+      title: "Export JARVIS Encrypted Backup",
+    });
+    return byteSize;
+  }
 
   if (typeof document !== "undefined" && typeof URL !== "undefined") {
     const blob = new Blob([json], { type: "application/json" });

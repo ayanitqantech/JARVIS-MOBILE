@@ -1314,9 +1314,9 @@ export default function App() {
   const isNativeMobile = Capacitor.isNativePlatform();
 
   return (
-    <div className="min-h-dvh w-full bg-zinc-100 text-zinc-900 dark:bg-[#090a0d] dark:text-zinc-100 flex justify-center overflow-x-hidden">
+    <div className="jarvis-app-shell w-full bg-zinc-100 text-zinc-900 dark:bg-[#090a0d] dark:text-zinc-100 flex justify-center overflow-x-hidden">
       <div
-        className={`relative flex h-dvh w-full flex-col overflow-hidden bg-white dark:bg-[#111215] ${
+        className={`relative flex jarvis-viewport-h w-full flex-col overflow-hidden bg-white dark:bg-[#111215] ${
           isNativeMobile
             ? ""
             : "max-w-[430px] sm:border-x sm:border-zinc-200 dark:sm:border-white/10 shadow-xl"

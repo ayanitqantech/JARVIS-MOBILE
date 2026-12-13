@@ -7,6 +7,8 @@
     --font-display: 'Outfit', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --jarvis-app-height: 100vh;
+    --jarvis-keyboard-inset: 0px;
     --jarvis-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
     --jarvis-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
     --jarvis-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
@@ -17,6 +19,7 @@
     height: 100%;
     max-width: 100%;
     overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
@@ -42,6 +45,18 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+.jarvis-app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  min-height: var(--jarvis-app-height, 100vh);
+}
+
+.jarvis-viewport-h {
+  height: 100vh;
+  height: 100dvh;
+  height: var(--jarvis-app-height, 100vh);
 }
 
 @keyframes orbRotate {

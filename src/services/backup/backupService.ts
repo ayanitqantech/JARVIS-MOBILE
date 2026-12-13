@@ -184,7 +184,7 @@ export async function exportLocalEncryptedBackup(params: {
     return { skippedDuplicate: true, fileName };
   }
 
-  const sizeBytes = triggerLocalEncryptedDownload(fileName, envelope);
+  const sizeBytes = await triggerLocalEncryptedDownload(fileName, envelope);
   const record: BackupMetadataRecord = {
     backupId: envelope.backupId,
     destination: params.destination,

@@ -100,8 +100,15 @@ export type KeystoreEntryStatus =
   | "key_invalidated"
   | "decryption_failed";
 
+export type KeyStorageMode =
+  | "android_keystore"
+  | "ios_keychain"
+  | "session_memory";
+
+export type ProviderKeyStorageMode = KeyStorageMode | "server_managed";
+
 export interface KeystoreDiagnosticsReport {
-  storageMode: "android_keystore" | "session_memory";
+  storageMode: KeyStorageMode;
   keystoreReady: boolean;
   totalEntries: number;
   healthyCount: number;
@@ -184,7 +191,7 @@ export interface PublicProviderView {
   name: string;
   hasApiKey: boolean;
   keySource: "local_keystore" | "session_memory" | "server_env" | "none";
-  storageMode: "android_keystore" | "session_memory" | "server_managed";
+  storageMode: ProviderKeyStorageMode;
   maskedKey: string;
   customEndpoint: string;
   supportsCustomEndpoint: boolean;
@@ -221,7 +228,7 @@ export interface PublicVoiceProviderView {
   requiresApiKey: boolean;
   hasApiKey: boolean;
   maskedKey: string;
-  storageMode: "android_keystore" | "session_memory" | "server_managed";
+  storageMode: ProviderKeyStorageMode;
   capabilities: VoiceProviderCapabilities;
   connectionStatus: "connected" | "configured" | "missing_key" | "error" | "ready";
   lastStatusMessage: string;
@@ -245,7 +252,7 @@ export interface ImageGenSlotConfig {
   projectHint: string;
   hasApiKey: boolean;
   maskedKey: string;
-  storageMode: "android_keystore" | "session_memory" | "server_managed";
+  storageMode: ProviderKeyStorageMode;
   connectionStatus: "connected" | "configured" | "missing_key" | "error" | "disabled";
   validationStatus: ImageSlotValidationStatus;
   discoveredImageModels: string[];
@@ -568,7 +575,7 @@ export interface ProviderApiKeySlot {
   priority: number;
   hasKey: boolean;
   maskedKey: string;
-  storageMode: "android_keystore" | "session_memory" | "server_managed";
+  storageMode: ProviderKeyStorageMode;
   lastStatus?: "untested" | "connected" | "auth_error" | "quota_exhausted" | "error";
   lastErrorMessage?: string;
   lastTestedAtMs?: number | null;

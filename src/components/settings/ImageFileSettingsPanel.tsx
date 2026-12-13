@@ -547,7 +547,7 @@ export function ImageFileSettingsPanel({
             className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
           >
             <option value="server_proxy">Server-Managed Proxy (Recommended)</option>
-            <option value="byok_keystore">BYOK Account ID &amp; Token (Android Keystore)</option>
+            <option value="byok_keystore">BYOK Account ID &amp; Token (Device Secure Storage)</option>
             <option value="custom_worker">Custom HTTPS Cloudflare Worker Endpoint</option>
           </select>
         </div>

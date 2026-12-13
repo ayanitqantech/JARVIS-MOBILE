@@ -274,13 +274,13 @@ export function SettingsView({
     {
       id: "updates",
       label: "App Updates",
-      subtitle: "GitHub Releases APK check & SHA-256 verification",
+      subtitle: "Releases check, build info & update delivery",
       icon: RefreshCw,
     },
     {
       id: "privacy",
       label: "Privacy & Storage",
-      subtitle: "UID isolation, Keystore & sign-out policy",
+      subtitle: "UID isolation, secure key storage & sign-out policy",
       icon: Shield,
     },
     {
@@ -683,7 +683,7 @@ export function SettingsView({
                 Your profile, memories, custom instructions, quota metrics, and backups are strictly namespaced to your Firebase Authentication UID and cannot be read by another signed-in account on the same device.
               </p>
               <p>
-                API keys are stored exclusively on-device using Android Keystore (or browser tab session memory in web preview). They are never written to Firestore or included in any backup file.
+                API keys are stored exclusively on-device using hardware-backed secure storage (Apple Keychain on iOS, Android Keystore on Android, or browser tab session memory in web preview). They are never written to Firestore or included in any backup file.
               </p>
             </div>
 
@@ -725,11 +725,15 @@ export function SettingsView({
                         : "text-amber-300"
                     }`}
                   >
-                    {keystoreDiagnostics.storageMode === "android_keystore"
+                    {keystoreDiagnostics.storageMode === "ios_keychain"
                       ? keystoreDiagnostics.keystoreReady
-                        ? "Android Keystore Active"
-                        : "Keystore Warning"
-                      : "Session Memory (Web)"}
+                        ? "Apple Keychain Active"
+                        : "Keychain Warning"
+                      : keystoreDiagnostics.storageMode === "android_keystore"
+                        ? keystoreDiagnostics.keystoreReady
+                          ? "Android Keystore Active"
+                          : "Keystore Warning"
+                        : "Session Memory (Web)"}
                   </span>
                 </div>
                 <div className="space-y-1 text-slate-400">
@@ -821,7 +825,7 @@ export function SettingsView({
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
         >
-          <div className="w-full max-w-[400px] max-h-[85dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4">
+          <div className="w-full max-w-[400px] max-h-[85vh] max-h-[85dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4">
             <h2 className="font-display text-lg font-semibold text-white">
               Clear All Chat History?
             </h2>

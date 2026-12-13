@@ -139,9 +139,11 @@ async function buildPublicProviders(
       } else {
         connectionStatus = "configured";
         lastStatusMessage =
-          storageMode === "android_keystore"
-            ? "Encrypted locally with Android Keystore."
-            : "Stored in browser session memory.";
+          storageMode === "ios_keychain"
+            ? "Encrypted locally with Apple Keychain."
+            : storageMode === "android_keystore"
+              ? "Encrypted locally with Android Keystore."
+              : "Stored in browser session memory.";
       }
 
       return {
@@ -149,7 +151,7 @@ async function buildPublicProviders(
         name: meta.name,
         hasApiKey,
         keySource: hasApiKey
-          ? storageMode === "android_keystore"
+          ? storageMode === "android_keystore" || storageMode === "ios_keychain"
             ? "local_keystore"
             : "session_memory"
           : "none",

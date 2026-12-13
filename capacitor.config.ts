@@ -14,11 +14,20 @@ const config: CapacitorConfig = {
     webContentsDebuggingEnabled: false,
     backgroundColor: "#030914",
   },
+  ios: {
+    scheme: "App",
+    backgroundColor: "#030914",
+    contentInset: "never",
+    limitsNavigationsToAppBoundDomains: false,
+    preferredContentMode: "mobile",
+    webContentsDebuggingEnabled: false,
+  },
   plugins: {
     SystemBars: {
       insetsHandling: "css",
       style: "DARK",
       initialViewportFitValueHint: "cover",
+      animation: "FADE",
     },
   },
 };

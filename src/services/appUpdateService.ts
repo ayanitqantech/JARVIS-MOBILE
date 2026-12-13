@@ -1,10 +1,15 @@
-import { Capacitor, registerPlugin, type PluginListenerHandle } from "@capacitor/core";
+import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 import {
   ANDROID_PACKAGE_ID,
   GITHUB_RELEASES_API_URL,
 } from "../constants/jarvisDefaults";
 import type { AppUpdateManifest } from "../types/jarvis";
 import { getAppUpdateSettings, saveAppUpdateSettings } from "./localAccountStore";
+import {
+  getNativePlatform,
+  isNativeAndroid,
+  isNativeIos,
+} from "./platform/devicePlatform";
 
 export interface InstalledAppInfo {
   packageName: string;
@@ -13,6 +18,10 @@ export interface InstalledAppInfo {
   signingCertSha256: string;
   androidSdkInt: number;
   isNativeAndroid: boolean;
+  isNativeIos?: boolean;
+  platform?: "android" | "ios" | "web";
+  installChannel?: string;
+  systemVersion?: string;
 }
 
 export interface UpdateDownloadProgressEvent {
@@ -32,9 +41,13 @@ interface NativeAppUpdatePlugin {
     packageName: string;
     versionCode: number;
     versionName: string;
-    signingCertSha256: string;
-    androidSdkInt: number;
+    signingCertSha256?: string;
+    androidSdkInt?: number;
+    platform?: "android" | "ios";
+    installChannel?: string;
+    systemVersion?: string;
   }>;
+  openExternalUpdatePage(options: { url: string }): Promise<{ opened: boolean }>;
   canRequestPackageInstalls(): Promise<{ granted: boolean }>;
   openInstallPermissionSettings(): Promise<{ opened: boolean }>;
   cancelDownload(): Promise<void>;
@@ -75,14 +88,6 @@ const NativeAppUpdate = registerPlugin<NativeAppUpdatePlugin>("AppUpdate");
 const PINNED_MANIFEST_PUBLIC_KEY_B64 =
   (import.meta as { env?: Record<string, string | undefined> }).env
     ?.VITE_UPDATE_MANIFEST_PUBLIC_KEY?.trim() || "";
-
-function isNativeAndroid(): boolean {
-  try {
-    return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
-  } catch {
-    return false;
-  }
-}
 
 export function assertValidHttpsUpdateUrl(rawUrl: string): URL {
   const trimmed = rawUrl.trim();
@@ -419,20 +424,54 @@ export async function getInstalledAppInfo(): Promise<InstalledAppInfo> {
     return {
       packageName: info.packageName || ANDROID_PACKAGE_ID,
       versionCode: Number(info.versionCode) || 1,
-      versionName: info.versionName || "1.1.0",
+      versionName: info.versionName || "1.2.0",
       signingCertSha256: info.signingCertSha256 || "",
       androidSdkInt: Number(info.androidSdkInt) || 34,
       isNativeAndroid: true,
+      isNativeIos: false,
+      platform: "android",
+    };
+  }
+  if (isNativeIos()) {
+    const info = await NativeAppUpdate.getInstalledAppInfo();
+    return {
+      packageName: info.packageName || ANDROID_PACKAGE_ID,
+      versionCode: Number(info.versionCode) || 1,
+      versionName: info.versionName || "1.2.0",
+      signingCertSha256: "",
+      androidSdkInt: 0,
+      isNativeAndroid: false,
+      isNativeIos: true,
+      platform: "ios",
+      installChannel: info.installChannel || "adhoc_or_dev",
+      systemVersion: info.systemVersion || "",
     };
   }
   return {
     packageName: ANDROID_PACKAGE_ID,
     versionCode: 2,
-    versionName: "1.1.0",
+    versionName: "1.2.0",
     signingCertSha256: "",
     androidSdkInt: 0,
     isNativeAndroid: false,
+    isNativeIos: false,
+    platform: getNativePlatform(),
   };
+}
+
+export async function openExternalUpdatePage(
+  url = "https://github.com/ayanitqantech/JARVIS-MOBILE/releases"
+): Promise<boolean> {
+  assertValidHttpsUpdateUrl(url);
+  if (isNativeIos()) {
+    const res = await NativeAppUpdate.openExternalUpdatePage({ url });
+    return Boolean(res?.opened);
+  }
+  if (typeof window !== "undefined") {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return true;
+  }
+  return false;
 }
 
 export async function checkForAppUpdate(
@@ -466,7 +505,9 @@ export async function checkForAppUpdate(
       installed,
       latest: null,
       updateAvailable: false,
-      message: "No published APK releases exist yet on GitHub Releases.",
+      message: isNativeIos()
+        ? "No published releases exist yet on GitHub Releases."
+        : "No published APK releases exist yet on GitHub Releases.",
     };
   }
   if (!resp.ok) {

@@ -1,10 +1,12 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import { registerPlugin } from "@capacitor/core";
 import type {
+  KeyStorageMode,
   KeystoreDiagnosticsReport,
   KeystoreEntryStatus,
   ProviderId,
   QuotaSlotId,
 } from "../types/jarvis";
+import { isNativeIos, isNativeMobile } from "./platform/devicePlatform";
 
 interface SecureKeyStoreGetResult {
   value: string | null;
@@ -126,12 +128,8 @@ function makeActiveProviderStorageKey(uid: string): string {
   return `jarvis_active_provider_${sanitizeSegment(uid)}`;
 }
 
-function isNativeAndroid(): boolean {
-  try {
-    return Capacitor.isNativePlatform();
-  } catch {
-    return false;
-  }
+function isNativeKeyStore(): boolean {
+  return isNativeMobile();
 }
 
 export async function mirrorPersistentValue(
@@ -139,17 +137,17 @@ export async function mirrorPersistentValue(
   value: string
 ): Promise<void> {
   webNativePersistentMirror.set(key, value);
-  if (!isNativeAndroid()) return;
+  if (!isNativeKeyStore()) return;
   try {
     await SecureKeyStore.setPersistentValue({ key, value });
   } catch {
-    // Best-effort mirror to private filesDir
+    // Best-effort mirror to native Application Support / filesDir
   }
 }
 
 export async function removePersistentValueNative(key: string): Promise<void> {
   webNativePersistentMirror.delete(key);
-  if (!isNativeAndroid()) return;
+  if (!isNativeKeyStore()) return;
   try {
     await SecureKeyStore.removePersistentValue({ key });
   } catch {
@@ -160,7 +158,7 @@ export async function removePersistentValueNative(key: string): Promise<void> {
 export async function hydratePersistentEntriesFromNative(
   prefix = ""
 ): Promise<Record<string, string>> {
-  if (!isNativeAndroid()) {
+  if (!isNativeKeyStore()) {
     const out: Record<string, string> = {};
     for (const [k, v] of webNativePersistentMirror.entries()) {
       if (!prefix || k.startsWith(prefix)) {
@@ -217,8 +215,10 @@ export function setLocalActiveProvider(
   void mirrorPersistentValue(storageKey, providerId);
 }
 
-export function getStorageMode(): "android_keystore" | "session_memory" {
-  return isNativeAndroid() ? "android_keystore" : "session_memory";
+export function getStorageMode(): KeyStorageMode {
+  if (isNativeIos()) return "ios_keychain";
+  if (isNativeKeyStore()) return "android_keystore";
+  return "session_memory";
 }
 
 export function maskApiKey(key: string): string {
@@ -250,7 +250,7 @@ async function readSecretDetailed(
   storageKey: string,
   slotId: string
 ): Promise<SecretReadResult> {
-  if (isNativeAndroid()) {
+  if (isNativeKeyStore()) {
     const res = await SecureKeyStore.getItem({ key: storageKey });
     const status = (res?.status || (res?.value ? "ok" : "missing")) as KeystoreEntryStatus;
     if (status === "ok" && typeof res?.value === "string") {
@@ -298,7 +298,7 @@ async function writeSecretByStorageKey(
     return;
   }
   corruptedSlotStatusMap.delete(storageKey);
-  if (isNativeAndroid()) {
+  if (isNativeKeyStore()) {
     await SecureKeyStore.setItem({
       key: storageKey,
       value: trimmed,
@@ -311,7 +311,7 @@ async function writeSecretByStorageKey(
 
 async function removeSecretByStorageKey(storageKey: string): Promise<void> {
   corruptedSlotStatusMap.delete(storageKey);
-  if (isNativeAndroid()) {
+  if (isNativeKeyStore()) {
     await SecureKeyStore.removeItem({ key: storageKey });
   } else {
     webSessionKeys.delete(storageKey);
@@ -529,7 +529,7 @@ export async function getKeystoreDiagnostics(
 
   const recordedCorrupted = getRecordedCorruptedSlotsForUid(uid);
 
-  if (isNativeAndroid()) {
+  if (isNativeKeyStore()) {
     try {
       const native = await SecureKeyStore.getDiagnostics();
       const filterUid = (list?: string[]) =>
@@ -547,7 +547,9 @@ export async function getKeystoreDiagnostics(
         corruptedKeys: filterUid(native?.corruptedKeys),
         keyInvalidatedKeys: filterUid(native?.keyInvalidatedKeys),
         persistentStateBytes: Number(native?.persistentStateBytes || 0),
-        storageLocation: native?.storageLocation || "filesDir",
+        storageLocation:
+          native?.storageLocation ||
+          (isNativeIos() ? "ios_keychain_and_app_support" : "filesDir"),
         corruptedSlotsDetected: recordedCorrupted,
       };
     } catch {
@@ -568,13 +570,17 @@ export async function getKeystoreDiagnostics(
 
   return {
     storageMode,
-    keystoreReady: !isNativeAndroid(),
+    keystoreReady: !isNativeKeyStore(),
     totalEntries: sessionHealthy,
     healthyCount: sessionHealthy,
     corruptedKeys: [],
     keyInvalidatedKeys: [],
     persistentStateBytes: 0,
-    storageLocation: isNativeAndroid() ? "filesDir" : "session_memory",
+    storageLocation: isNativeKeyStore()
+      ? isNativeIos()
+        ? "ios_keychain_and_app_support"
+        : "filesDir"
+      : "session_memory",
     corruptedSlotsDetected: recordedCorrupted,
   };
 }

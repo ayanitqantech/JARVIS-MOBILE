@@ -27,6 +27,7 @@ import {
 import { parseEncryptedEnvelopeFile } from "../../services/backup/localFileDestination";
 import type { DriveBackupEntry } from "../../services/backup/types";
 import { getBackupHistory } from "../../services/localAccountStore";
+import { isNativeIos } from "../../services/platform/devicePlatform";
 import { formatBytesCompact } from "../../services/storageBudgetService";
 import type { BackupMetadataRecord } from "../../types/jarvis";
 
@@ -356,6 +357,12 @@ export function BackupRestorePanel({
           )}
         </div>
 
+        {isNativeIos() && !driveState.connected && !driveState.hasClientId && (
+          <p className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+            Google Drive on iOS requires <code className="font-mono">VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID</code> in the build environment. You can always back up on iPhone using <span className="font-semibold">Encrypted File</span> below via the iOS Share Sheet / Files app.
+          </p>
+        )}
+
         {driveState.connected && (
           <>
             <div className="flex gap-2">
@@ -435,10 +442,14 @@ export function BackupRestorePanel({
           <HardDrive className="h-5 w-5 text-sky-400 shrink-0 mt-0.5" />
           <div>
             <h3 className="text-sm font-semibold text-white">
-              Personal PC &amp; Encrypted File
+              {isNativeIos()
+                ? "iOS Files & Encrypted Backup"
+                : "Personal PC & Encrypted File"}
             </h3>
             <p className="text-xs text-slate-400">
-              Export or restore encrypted `.jarvis-backup.json` snapshots to transfer via USB/LAN/Personal PC without cloud sign-in.
+              {isNativeIos()
+                ? "Export or restore encrypted .jarvis-backup.json snapshots using the iOS Share Sheet, Files app, or AirDrop without cloud sign-in."
+                : "Export or restore encrypted `.jarvis-backup.json` snapshots to transfer via USB/LAN/Personal PC without cloud sign-in."}
             </p>
           </div>
         </div>

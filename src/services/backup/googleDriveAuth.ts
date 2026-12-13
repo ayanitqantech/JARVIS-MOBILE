@@ -1,7 +1,26 @@
+import { registerPlugin } from "@capacitor/core";
 import {
+  getActiveGoogleDriveOAuthClientId,
+  GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID,
   GOOGLE_DRIVE_OAUTH_CLIENT_ID,
   GOOGLE_DRIVE_OAUTH_SCOPE,
 } from "../../config/googleDriveOAuth";
+import { isNativeIos } from "../platform/devicePlatform";
+
+interface NativeGoogleDriveOAuthPlugin {
+  authorizeGoogleDrive(options: {
+    clientId: string;
+    scope?: string;
+  }): Promise<{
+    accessToken: string;
+    expiresIn?: number;
+    tokenType?: string;
+    scope?: string;
+  }>;
+}
+
+const NativeGoogleDriveOAuth =
+  registerPlugin<NativeGoogleDriveOAuthPlugin>("GoogleDriveOAuth");
 
 const DRIVE_FILE_SCOPE = GOOGLE_DRIVE_OAUTH_SCOPE;
 const GSI_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
@@ -117,7 +136,7 @@ export function getGoogleDriveConnectionState(uid: string): {
   }
   return {
     connected: valid,
-    hasClientId: Boolean(GOOGLE_DRIVE_OAUTH_CLIENT_ID),
+    hasClientId: Boolean(getActiveGoogleDriveOAuthClientId()),
     expiresAtMs: valid ? inMemoryExpiresAtMs : null,
   };
 }
@@ -135,15 +154,36 @@ export function getValidGoogleDriveToken(uid: string): string | null {
  * Never alters Firebase Authentication user identity.
  */
 export async function connectGoogleDriveExplicit(uid: string): Promise<string> {
+  bindGoogleDriveSessionToUid(uid);
+
+  const existing = getValidGoogleDriveToken(uid);
+  if (existing) return existing;
+
+  if (isNativeIos()) {
+    if (!GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID) {
+      throw new Error(
+        "iOS Google Drive OAuth Client ID is not configured. Set VITE_GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID to an iOS OAuth client ID (and add its reversed scheme) or use Encrypted Local Backup (Save to Files / Personal PC)."
+      );
+    }
+    const nativeRes = await NativeGoogleDriveOAuth.authorizeGoogleDrive({
+      clientId: GOOGLE_DRIVE_IOS_OAUTH_CLIENT_ID,
+      scope: DRIVE_FILE_SCOPE,
+    });
+    if (!nativeRes?.accessToken) {
+      throw new Error("Google Drive iOS authorization did not return a token.");
+    }
+    const expiresSec = Math.max(Number(nativeRes.expiresIn) || 3500, 60);
+    inMemoryToken = nativeRes.accessToken;
+    inMemoryExpiresAtMs = Date.now() + expiresSec * 1000;
+    boundFirebaseUid = uid;
+    return nativeRes.accessToken;
+  }
+
   if (!GOOGLE_DRIVE_OAUTH_CLIENT_ID) {
     throw new Error(
       "Google Drive OAuth Client ID is not configured in src/config/googleDriveOAuth.ts or VITE_GOOGLE_DRIVE_OAUTH_CLIENT_ID."
     );
   }
-  bindGoogleDriveSessionToUid(uid);
-
-  const existing = getValidGoogleDriveToken(uid);
-  if (existing) return existing;
 
   const oauth2 = await ensureGsiLoaded();
 

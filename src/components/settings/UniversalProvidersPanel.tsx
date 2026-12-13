@@ -1443,7 +1443,7 @@ export function UniversalProvidersPanel({
         >
           <form
             onSubmit={handleSaveInstanceModal}
-            className="w-full max-w-[410px] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
+            className="w-full max-w-[410px] max-h-[88vh] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -1681,9 +1681,11 @@ export function UniversalProvidersPanel({
                             <p className="font-mono text-slate-400 truncate">
                               {slot.hasKey
                                 ? `${slot.maskedKey} (${
-                                    slot.storageMode === "android_keystore"
-                                      ? "Keystore"
-                                      : "Session"
+                                    slot.storageMode === "ios_keychain"
+                                      ? "Keychain"
+                                      : slot.storageMode === "android_keystore"
+                                        ? "Keystore"
+                                        : "Session"
                                   })`
                                 : "Empty slot"}
                             </p>
@@ -1755,7 +1757,7 @@ export function UniversalProvidersPanel({
                     <p className="flex items-center gap-1.5 text-[10px] text-slate-400">
                       <ShieldCheck className="h-3.5 w-3.5 text-sky-300 shrink-0" />
                       <span>
-                        Keys are encrypted in Android Keystore and automatically fail over on 429/401 across enabled slots.
+                        Keys are encrypted in device Keychain / Keystore and automatically fail over on 429/401 across enabled slots.
                       </span>
                     </p>
                   </div>
@@ -1784,7 +1786,7 @@ export function UniversalProvidersPanel({
         >
           <form
             onSubmit={handleCreateInstance}
-            className="w-full max-w-[410px] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
+            className="w-full max-w-[410px] max-h-[88vh] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
