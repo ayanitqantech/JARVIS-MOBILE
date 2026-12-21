@@ -111,7 +111,21 @@ export async function ensureUserProfile(params: {
             ? data.saveChatHistory
             : true,
         appearanceTheme:
-          data.appearanceTheme === "obsidian" ? "obsidian" : "midnight",
+          data.appearanceTheme === "light" ||
+          data.appearanceTheme === "dark" ||
+          data.appearanceTheme === "system"
+            ? data.appearanceTheme
+            : data.appearanceTheme === "obsidian" ||
+                data.appearanceTheme === "midnight"
+              ? "dark"
+              : "light",
+        accentColor:
+          typeof data.accentColor === "string" &&
+          ["indigo", "blue", "teal", "emerald", "violet"].includes(
+            data.accentColor
+          )
+            ? (data.accentColor as AssistantSettings["accentColor"])
+            : "indigo",
         useRingEmblem: Boolean(data.useRingEmblem),
       };
     }
@@ -135,6 +149,7 @@ export async function ensureUserProfile(params: {
       autoSpeakInChat: DEFAULT_SETTINGS.autoSpeakInChat,
       saveChatHistory: DEFAULT_SETTINGS.saveChatHistory,
       appearanceTheme: DEFAULT_SETTINGS.appearanceTheme,
+      accentColor: DEFAULT_SETTINGS.accentColor || "indigo",
       useRingEmblem: DEFAULT_SETTINGS.useRingEmblem,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -183,6 +198,9 @@ export async function updateUserProfileSettings(
   }
   if (patch.appearanceTheme) {
     payload.appearanceTheme = patch.appearanceTheme;
+  }
+  if (patch.accentColor) {
+    payload.accentColor = patch.accentColor;
   }
   if (typeof patch.useRingEmblem === "boolean") {
     payload.useRingEmblem = patch.useRingEmblem;

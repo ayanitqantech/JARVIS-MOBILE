@@ -210,15 +210,36 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
     assert.equal(await getUniversalSlotKey(UID, "openrouter", "primary"), "sk-or-v1-routing-secret-001");
     assert.equal(await getUniversalSlotKey(UID, "groq", "primary"), "gsk_routing_secret_002");
 
-    // 4. Switching back to Default routes to Gemini
-    const gemRes = await executeUniversalTextCapability({
-      uid: UID,
-      capability: "chat",
-      messages: [{ role: "user", content: "Back to Gemini default" }],
-      systemInstruction: "Be concise.",
+    // 4. Switching back to Default routes to Gemini (Direct BYOK)
+    await saveProviderKeySlot(UID, "gemini", {
+      slotId: "primary",
+      label: "Gemini Test Key",
+      apiKey: "AIzaSyRoutingTestKey003",
     });
-    assert.equal(gemRes.instanceId, "gemini");
-    assert.equal(geminiCalled, true);
+    const prevGlobalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes("generativelanguage.googleapis.com")) {
+        geminiCalled = true;
+        return new Response(
+          'data: {"candidates":[{"content":{"parts":[{"text":"Hello from direct Gemini."}]}}]}\n\n',
+          { status: 200, headers: { "Content-Type": "text/event-stream" } }
+        );
+      }
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const gemRes = await executeUniversalTextCapability({
+        uid: UID,
+        capability: "chat",
+        messages: [{ role: "user", content: "Back to Gemini default" }],
+        systemInstruction: "Be concise.",
+      });
+      assert.equal(gemRes.instanceId, "gemini");
+      assert.equal(geminiCalled, true);
+    } finally {
+      globalThis.fetch = prevGlobalFetch;
+    }
   });
 
   it("never falls back silently to Gemini when Groq or OpenRouter fails (401/429/500) and reports exact provider errors", async () => {

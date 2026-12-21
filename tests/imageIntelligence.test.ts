@@ -736,20 +736,35 @@ describe("JARVIS AI Image Intelligence & Server Gemini Integration", () => {
     assert.equal(paidTest.modelId, "gemini-3.1-flash-lite-image");
   });
 
-  it("11. GeminiProvider.generateResponse consumes server SSE stream with Bearer auth and zero local Gemini key", async () => {
-    let capturedAuthHeader = "";
+  it("11. GeminiProvider.generateResponse consumes direct Google AI Studio SSE stream with x-goog-api-key header", async () => {
+    let capturedKeyHeader = "";
     let capturedUrl = "";
-    setApiClientTokenProviderForTests(async () => "fb-stream-token-abc");
-    setApiClientFetchForTests(async (input, init) => {
-      capturedUrl = String(input);
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/models?pageSize=")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: "models/gemini-dynamic-test-flash",
+                displayName: "Gemini Dynamic Test Flash",
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 8192,
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      capturedUrl = url;
       const headers = new Headers(init?.headers);
-      capturedAuthHeader = headers.get("Authorization") || "";
+      capturedKeyHeader = headers.get("x-goog-api-key") || "";
 
       const sseBody = [
-        `data: ${JSON.stringify({ type: "meta", modelId: "gemini-3-flash-preview" })}\n\n`,
-        `data: ${JSON.stringify({ type: "chunk", text: "Hello " })}\n\n`,
-        `data: ${JSON.stringify({ type: "chunk", text: "world!" })}\n\n`,
-        `data: ${JSON.stringify({ type: "done", modelId: "gemini-3-flash-preview", reply: "Hello world!" })}\n\n`,
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "Hello " }] } }] })}\n\n`,
+        `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: "world!" }] } }] })}\n\n`,
       ].join("");
 
       const encoder = new TextEncoder();
@@ -763,30 +778,34 @@ describe("JARVIS AI Image Intelligence & Server Gemini Integration", () => {
         status: 200,
         headers: { "Content-Type": "text/event-stream; charset=utf-8" },
       });
-    });
+    }) as typeof fetch;
 
-    const provider = new GeminiProvider();
-    const streamDeltas: string[] = [];
-    const res = await provider.generateResponse(
-      [{ role: "user", content: "Say hello" }],
-      "You are JARVIS",
-      {
-        providerId: "gemini",
-        apiKey: "",
-        thinkingLevel: "MEDIUM",
-        cacheScope: UID_A,
-      },
-      undefined,
-      {
-        onStreamText: (_accumulated, delta) => streamDeltas.push(delta),
-      }
-    );
+    try {
+      const provider = new GeminiProvider();
+      const streamDeltas: string[] = [];
+      const res = await provider.generateResponse(
+        [{ role: "user", content: "Say hello" }],
+        "You are JARVIS",
+        {
+          providerId: "gemini",
+          apiKey: "AIzaSyDirectStreamKey11",
+          thinkingLevel: "MEDIUM",
+          cacheScope: UID_A,
+        },
+        undefined,
+        {
+          onStreamText: (_accumulated, delta) => streamDeltas.push(delta),
+        }
+      );
 
-    assert.equal(capturedUrl, "/api/gemini/chat/stream");
-    assert.equal(capturedAuthHeader, "Bearer fb-stream-token-abc");
-    assert.deepEqual(streamDeltas, ["Hello ", "world!"]);
-    assert.equal(res.reply, "Hello world!");
-    assert.equal(res.modelId, "gemini-3-flash-preview");
+      assert.equal(capturedUrl.startsWith("https://generativelanguage.googleapis.com/v1beta/models/"), true);
+      assert.equal(capturedUrl.includes("/api/gemini"), false);
+      assert.equal(capturedKeyHeader, "AIzaSyDirectStreamKey11");
+      assert.deepEqual(streamDeltas, ["Hello ", "world!"]);
+      assert.equal(res.reply, "Hello world!");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("12. Billing-required and safety-rejection errors classify distinctly and propagate clean status codes", async () => {
@@ -1037,31 +1056,66 @@ describe("JARVIS AI Image Intelligence & Server Gemini Integration", () => {
       });
     });
 
-    // 1) Chat execution on Gemini with zero local key
-    const streamedChunks: string[] = [];
-    const chatOut = await executeNeuralRequest({
-      uid: UID_A,
-      threadId: "thr_chat_e2e",
-      messages: [
-        {
-          id: "u_chat",
-          role: "user",
-          content: "Explain Docker image layers briefly",
-          timestamp: "10:59",
-        },
-      ],
-      settings: { ...DEFAULT_SETTINGS, activeProvider: "gemini" },
-      onStreamText: (_acc, delta) => streamedChunks.push(delta),
-    });
-    assert.equal(chatOut.providerId, "gemini");
-    assert.equal(chatOut.modelId, "gemini-3-flash-preview");
-    assert.equal(
-      chatOut.reply,
-      "Docker uses layered copy-on-write filesystems."
+    // 1) Chat execution on Gemini using direct BYOK key
+    const { ensureUniversalProvidersInitialized, saveProviderKeySlot } = await import(
+      "../src/services/providers/universalProviderService"
     );
-    assert.deepEqual(streamedChunks, [
-      "Docker uses layered copy-on-write filesystems.",
-    ]);
+    await ensureUniversalProvidersInitialized(UID_A);
+    await saveProviderKeySlot(UID_A, "gemini", {
+      slotId: "primary",
+      label: "Gemini E2E Key",
+      apiKey: "AIzaSyDirectE2EKey16",
+    });
+    const origGlobalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("generativelanguage.googleapis.com")) {
+        const sseBody = `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: "Docker uses layered copy-on-write filesystems." }],
+              },
+            },
+          ],
+        })}\n\n`;
+        return new Response(sseBody, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      return new Response(JSON.stringify({ error: "Unknown route" }), {
+        status: 404,
+      });
+    }) as typeof fetch;
+
+    const streamedChunks: string[] = [];
+    try {
+      const chatOut = await executeNeuralRequest({
+        uid: UID_A,
+        threadId: "thr_chat_e2e",
+        messages: [
+          {
+            id: "u_chat",
+            role: "user",
+            content: "Explain Docker image layers briefly",
+            timestamp: "10:59",
+          },
+        ],
+        settings: { ...DEFAULT_SETTINGS, activeProvider: "gemini" },
+        onStreamText: (_acc, delta) => streamedChunks.push(delta),
+      });
+      assert.equal(chatOut.providerId, "gemini");
+      assert.equal(
+        chatOut.reply,
+        "Docker uses layered copy-on-write filesystems."
+      );
+      assert.deepEqual(streamedChunks, [
+        "Docker uses layered copy-on-write filesystems.",
+      ]);
+    } finally {
+      globalThis.fetch = origGlobalFetch;
+    }
 
     // 2) Image editing execution with Edit Again attachment and zero local key
     const out = await executeNeuralRequest({

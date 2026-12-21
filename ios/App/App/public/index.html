@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="light" data-accent="indigo">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
@@ -9,13 +9,33 @@
     <meta property="og:description" content="JARVIS — Your Personal AI Assistant. Developed by AYANITQAN TECH." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem("jarvis_ui_color_mode") || "light";
+          var accent = localStorage.getItem("jarvis_ui_accent_color") || "indigo";
+          var isDark =
+            mode === "dark" ||
+            (mode === "system" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          var root = document.documentElement;
+          root.classList.remove("dark", "light");
+          root.classList.add(isDark ? "dark" : "light");
+          root.style.colorScheme = isDark ? "dark" : "light";
+          root.dataset.accent = accent;
+        } catch (e) {
+          // ignore
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Outfit:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <script type="module" crossorigin src="/assets/index-28f2_vS4.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DF5tFNlQ.css">
+    <script type="module" crossorigin src="/assets/index-wRtAtyNR.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BfFGq0Bg.css">
   </head>
-  <body class="bg-white text-zinc-900 dark:bg-[#111215] dark:text-zinc-100 antialiased selection:bg-zinc-900/15 selection:text-zinc-900 dark:selection:bg-zinc-100/20 dark:selection:text-white">
+  <body class="bg-[#F6F8FC] text-[#111827] dark:bg-[#0B1120] dark:text-[#F1F5F9] antialiased selection:bg-indigo-500/15 selection:text-indigo-900 dark:selection:bg-indigo-400/25 dark:selection:text-white">
     <div id="root"></div>
   </body>
 </html>

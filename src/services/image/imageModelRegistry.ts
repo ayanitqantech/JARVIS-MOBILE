@@ -91,8 +91,8 @@ export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
     },
     supportedAspectRatios: STANDARD_RATIOS,
     supportedQualities: ["fast", "balanced"],
-    pricingNote: "Google Gemini Image (server-managed / Google Cloud billing)",
-    authRequirement: "Server GEMINI_API_KEY",
+    pricingNote: "Google Gemini Image (Direct BYOK / Google AI Studio billing)",
+    authRequirement: "Google Gemini API key (BYOK)",
   },
   {
     id: "gemini-3.1-flash-image",
@@ -108,7 +108,7 @@ export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
     supportedAspectRatios: STANDARD_RATIOS,
     supportedQualities: ["fast", "balanced", "high"],
     pricingNote: "Google Gemini Image workhorse (multi-reference consistency)",
-    authRequirement: "Server GEMINI_API_KEY",
+    authRequirement: "Google Gemini API key (BYOK)",
   },
   {
     id: "gemini-nano-banana-2.1",
@@ -124,7 +124,7 @@ export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
     supportedAspectRatios: STANDARD_RATIOS,
     supportedQualities: ["balanced", "high"],
     pricingNote: "High-fidelity multi-turn Nano Banana generation & editing",
-    authRequirement: "Server GEMINI_API_KEY",
+    authRequirement: "Google Gemini API key (BYOK)",
   },
   {
     id: "gemini-3-pro-image",
@@ -140,7 +140,7 @@ export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
     supportedAspectRatios: STANDARD_RATIOS,
     supportedQualities: ["balanced", "high"],
     pricingNote: "Pro reasoning + crisp rendered typography (higher cost)",
-    authRequirement: "Server GEMINI_API_KEY",
+    authRequirement: "Google Gemini API key (BYOK)",
   },
   {
     id: "gemini-2.5-flash-image",
@@ -156,7 +156,7 @@ export const GEMINI_IMAGE_MODELS: ImageModelSpec[] = [
     supportedAspectRatios: STANDARD_RATIOS,
     supportedQualities: ["fast", "balanced"],
     pricingNote: "Legacy Gemini 2.5 Flash Image compatibility model",
-    authRequirement: "Server GEMINI_API_KEY",
+    authRequirement: "Google Gemini API key (BYOK)",
   },
 ];
 

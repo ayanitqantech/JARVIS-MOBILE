@@ -7,10 +7,17 @@ import type {
 import { apiFetch } from "../apiClient";
 import {
   getStoredModelCatalogs,
+  recordModelCatalogRefreshError,
   saveStoredModelCatalogForInstance,
 } from "../localAccountStore";
+import {
+  computeCredentialFingerprint,
+  diffModelCatalogs,
+  MODEL_CATALOG_TTL_MS,
+} from "../routing/dynamicModelRouter";
 import { discoverAnthropicModels } from "./adapters/anthropicAdapter";
 import { discoverElevenLabsVoices } from "./adapters/elevenLabsAdapter";
+import { discoverDirectGeminiModels } from "./adapters/geminiDirectAdapter";
 import { discoverOpenAICompatibleModels } from "./adapters/openaiCompatibleAdapter";
 import { discoverOpenRouterModels } from "./adapters/openRouterAdapter";
 import { discoverPollinationsImageModels } from "./adapters/pollinationsHfCustomAdapter";
@@ -21,7 +28,7 @@ import {
   withTimeoutSignal,
 } from "./universalHttp";
 
-const CATALOG_TTL_MS = 10 * 60 * 1000;
+const CATALOG_TTL_MS = MODEL_CATALOG_TTL_MS;
 
 export function isFreeOpenRouterTextOnlyModel(modelId: string): boolean {
   const lower = modelId.trim().toLowerCase();
@@ -55,6 +62,47 @@ function mergeModelRecord(
   };
 }
 
+export function getModelCatalogCacheStatus(
+  uid: string,
+  instanceId: string
+): {
+  fetchedAtMs: number | null;
+  expiresAtMs: number | null;
+  addedCount: number;
+  removedCount: number;
+  addedModelIds: string[];
+  removedModelIds: string[];
+  lastError: string | null;
+  isStale: boolean;
+} {
+  const entry = getStoredModelCatalogs(uid)[instanceId];
+  if (!entry) {
+    return {
+      fetchedAtMs: null,
+      expiresAtMs: null,
+      addedCount: 0,
+      removedCount: 0,
+      addedModelIds: [],
+      removedModelIds: [],
+      lastError: null,
+      isStale: true,
+    };
+  }
+  const expiresAtMs = entry.expiresAtMs ?? entry.fetchedAtMs + CATALOG_TTL_MS;
+  const addedModelIds = Array.isArray(entry.addedModelIds) ? entry.addedModelIds : [];
+  const removedModelIds = Array.isArray(entry.removedModelIds) ? entry.removedModelIds : [];
+  return {
+    fetchedAtMs: entry.fetchedAtMs,
+    expiresAtMs,
+    addedCount: addedModelIds.length,
+    removedCount: removedModelIds.length,
+    addedModelIds,
+    removedModelIds,
+    lastError: entry.lastError || null,
+    isStale: Date.now() >= expiresAtMs,
+  };
+}
+
 export function getMergedModelsForInstance(
   uid: string,
   instance: UniversalProviderInstance
@@ -65,19 +113,41 @@ export function getMergedModelsForInstance(
   const cachedModels = Array.isArray(cachedEntry?.models)
     ? cachedEntry.models
     : [];
+  const removedSet = new Set(
+    Array.isArray(cachedEntry?.removedModelIds) ? cachedEntry.removedModelIds : []
+  );
   const instanceDiscovered = Array.isArray(instance.discoveredModels)
     ? instance.discoveredModels
     : [];
 
+  const hasLiveDiscovery =
+    cachedModels.length > 0 ||
+    instanceDiscovered.some((m) => m.discovered === true);
+
   const byId = new Map<string, UniversalModelRecord>();
   for (const m of curated) {
-    byId.set(m.id, mergeModelRecord(undefined, m, instance.instanceId));
+    const merged = mergeModelRecord(undefined, m, instance.instanceId);
+    merged.source = "template";
+    if (hasLiveDiscovery && removedSet.has(m.id)) {
+      merged.isAvailable = false;
+    }
+    byId.set(m.id, merged);
   }
   for (const m of cachedModels) {
-    byId.set(m.id, mergeModelRecord(byId.get(m.id), m, instance.instanceId));
+    const merged = mergeModelRecord(byId.get(m.id), m, instance.instanceId);
+    merged.source = m.source || "cached";
+    merged.isAvailable = m.isAvailable !== false;
+    byId.set(m.id, merged);
   }
   for (const m of instanceDiscovered) {
-    byId.set(m.id, mergeModelRecord(byId.get(m.id), m, instance.instanceId));
+    const merged = mergeModelRecord(byId.get(m.id), m, instance.instanceId);
+    merged.source = m.discovered ? "discovered" : merged.source || "cached";
+    if (removedSet.has(m.id) && !m.discovered) {
+      merged.isAvailable = false;
+    } else if (m.isAvailable !== undefined) {
+      merged.isAvailable = m.isAvailable;
+    }
+    byId.set(m.id, merged);
   }
   return Array.from(byId.values());
 }
@@ -115,33 +185,37 @@ export function selectDefaultModelForCapability(
 ): UniversalModelRecord | null {
   const exact = filterModelsByCapability(models, capability, {
     freeOnly: options?.strictFreeOnly,
-  });
+  }).filter((m) => m.isAvailable !== false);
+
   if (exact.length > 0) {
-    if (capability === "image_generation") {
-      const schnell = exact.find((m) =>
-        m.id.toLowerCase().includes("flux-1-schnell")
-      );
-      if (schnell) return schnell;
-    }
-    if (capability === "reasoning") {
-      const preferred = exact.find(
-        (m) =>
-          m.id.toLowerCase().includes("reason") ||
-          m.id.toLowerCase().includes("r1") ||
-          m.id.toLowerCase().includes("o4") ||
-          m.id.toLowerCase().includes("pro") ||
-          m.id.toLowerCase().includes("sonnet")
-      );
-      if (preferred) return preferred;
-    }
-    return exact[0];
+    const ranked = [...exact].sort((a, b) => {
+      // 1. Live discovered models take precedence over template fallbacks
+      const aDisc = a.discovered ? 1 : 0;
+      const bDisc = b.discovered ? 1 : 0;
+      if (aDisc !== bDisc) return bDisc - aDisc;
+
+      // 2. For image_generation strict free mode, prefer verified free tier
+      if (capability === "image_generation") {
+        const aFree = a.pricingTier === "free" ? 1 : 0;
+        const bFree = b.pricingTier === "free" ? 1 : 0;
+        if (aFree !== bFree) return bFree - aFree;
+      }
+
+      // 3. Larger verified context window first for text/reasoning/vision
+      const aCtx = typeof a.contextWindow === "number" ? a.contextWindow : 0;
+      const bCtx = typeof b.contextWindow === "number" ? b.contextWindow : 0;
+      if (aCtx !== bCtx) return bCtx - aCtx;
+
+      return a.id.localeCompare(b.id);
+    });
+    return ranked[0];
   }
 
   // Only allow general chat fallback for reasoning if strictFreeOnly wasn't blocking and provider lacks dedicated reasoning flag
   if (capability === "reasoning") {
     const chatModels = filterModelsByCapability(models, "chat", {
       freeOnly: options?.strictFreeOnly,
-    });
+    }).filter((m) => m.isAvailable !== false);
     return chatModels[0] || null;
   }
 
@@ -205,7 +279,7 @@ function mapGeminiDiscoveredModel(
     maxOutputTokens: raw.outputTokenLimit,
     capabilities: {
       chat: Boolean(raw.compatible) && !isImage,
-      reasoning: Boolean(raw.compatible && (raw.supportsThinking || lower.includes("pro") || lower.includes("gemini-3") || lower.includes("gemini-2.5"))),
+      reasoning: Boolean(raw.compatible && (raw.supportsThinking || lower.includes("thinking"))),
       image_generation: isImage,
       vision: Boolean(raw.supportsVision),
       stt: false,
@@ -357,25 +431,49 @@ export async function discoverInstanceModels(params: {
 }): Promise<UniversalModelRecord[]> {
   const { uid, instance, apiKey, forceRefresh = false, signal } = params;
 
+  const normalizedEndpoint = (instance.baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
+  const credentialFingerprint = computeCredentialFingerprint(apiKey, normalizedEndpoint);
+
   const catalogs = getStoredModelCatalogs(uid);
   const existing = catalogs[instance.instanceId];
+  const existingExpiresAt = existing
+    ? existing.expiresAtMs ?? existing.fetchedAtMs + CATALOG_TTL_MS
+    : 0;
+  const cacheScopeMatches =
+    Boolean(existing) &&
+    (!existing?.endpoint || existing.endpoint === normalizedEndpoint) &&
+    (!existing?.credentialFingerprint ||
+      existing.credentialFingerprint === credentialFingerprint);
+
   if (
     !forceRefresh &&
     existing &&
+    cacheScopeMatches &&
     Array.isArray(existing.models) &&
     existing.models.length > 0 &&
-    Date.now() - existing.fetchedAtMs < CATALOG_TTL_MS
+    Date.now() < existingExpiresAt
   ) {
     return getMergedModelsForInstance(uid, instance);
   }
 
   let live: UniversalModelRecord[] = [];
-  if (instance.protocol === "gemini_server") {
-    live = await discoverGeminiServerModels(
-      instance.instanceId,
-      forceRefresh,
-      signal
-    );
+  let discoveryError: unknown = null;
+  try {
+  if (instance.protocol === "gemini_direct" || instance.protocol === "gemini_server") {
+    if (apiKey?.trim()) {
+      live = await discoverDirectGeminiModels({
+        baseUrl: instance.baseUrl,
+        apiKey: apiKey.trim(),
+        providerInstanceId: instance.instanceId,
+        signal,
+      });
+    } else if (instance.protocol === "gemini_server") {
+      live = await discoverGeminiServerModels(
+        instance.instanceId,
+        forceRefresh,
+        signal
+      );
+    }
   } else if (instance.protocol === "openrouter") {
     live = await discoverOpenRouterModels({
       baseUrl: instance.baseUrl,
@@ -499,12 +597,44 @@ export async function discoverInstanceModels(params: {
     }
   }
 
-  if (live.length > 0) {
-    saveStoredModelCatalogForInstance(uid, instance.instanceId, live);
+  } catch (err) {
+    discoveryError = err;
+    const message =
+      err instanceof Error ? err.message : "Model catalog refresh failed.";
+    recordModelCatalogRefreshError(uid, instance.instanceId, message);
+    // Preserve previous valid catalog without breaking ongoing conversations
+    if (existing && Array.isArray(existing.models) && existing.models.length > 0) {
+      return getMergedModelsForInstance(uid, instance);
+    }
+    throw err;
   }
 
-  return getMergedModelsForInstance(uid, {
-    ...instance,
-    discoveredModels: live.length > 0 ? live : instance.discoveredModels,
-  });
+  if (live.length > 0) {
+    const previousModels =
+      existing && Array.isArray(existing.models) ? existing.models : [];
+    const diff = diffModelCatalogs(previousModels, live);
+    const markedLive = live.map((m) => ({
+      ...m,
+      discovered: true,
+      source: "discovered" as const,
+      isAvailable: true,
+    }));
+    saveStoredModelCatalogForInstance(uid, instance.instanceId, markedLive, {
+      endpoint: normalizedEndpoint,
+      credentialFingerprint,
+      ttlMs: CATALOG_TTL_MS,
+      addedModelIds: diff.addedModelIds,
+      removedModelIds: diff.removedModelIds,
+    });
+    return getMergedModelsForInstance(uid, {
+      ...instance,
+      discoveredModels: markedLive,
+    });
+  }
+
+  if (discoveryError && !existing) {
+    throw discoveryError;
+  }
+
+  return getMergedModelsForInstance(uid, instance);
 }

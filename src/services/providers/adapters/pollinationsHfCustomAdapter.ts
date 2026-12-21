@@ -237,7 +237,13 @@ export async function executeCloudflareWorkersChat(params: {
   signal?: AbortSignal;
   options?: GenerateResponseOptions;
 }): Promise<{ reply: string; modelId: string }> {
-  const model = params.modelId.trim() || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+  const model = params.modelId.trim();
+  if (!model) {
+    throw new ProviderRequestError(
+      "No compatible Cloudflare Workers AI chat model was selected or discovered yet.",
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   const hasByok = Boolean(params.accountId?.trim() && params.apiKey?.trim());
 
   if (hasByok) {

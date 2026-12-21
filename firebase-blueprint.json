@@ -45,7 +45,11 @@
         },
         "appearanceTheme": {
           "type": "string",
-          "enum": ["midnight", "obsidian"]
+          "enum": ["light", "dark", "system", "midnight", "obsidian"]
+        },
+        "accentColor": {
+          "type": "string",
+          "enum": ["indigo", "blue", "teal", "emerald", "violet"]
         },
         "useRingEmblem": {
           "type": "boolean"

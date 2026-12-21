@@ -8,6 +8,7 @@ import {
   VERIFIED_FREE_IMAGE_DEFAULT,
 } from "../constants/jarvisDefaults";
 import type {
+  AccentColorPreset,
   AppUpdateSettings,
   BackupMetadataRecord,
   CapabilityDefaultsMap,
@@ -18,11 +19,16 @@ import type {
   NeuralSettings,
   ProviderMigrationDiagnostics,
   SignOutRetentionPolicy,
+  ThemeMode,
   UniversalCapabilityKey,
   UniversalModelRecord,
   UniversalProviderInstance,
   VoiceApiSettings,
 } from "../types/jarvis";
+import {
+  DEFAULT_ROUTING_PREFERENCES,
+  type RoutingPreferences,
+} from "./routing/routingEngine";
 import {
   hydratePersistentEntriesFromNative,
   mirrorPersistentValue,
@@ -45,10 +51,13 @@ export type AccountBucket =
   | "capability_defaults"
   | "universal_model_catalogs"
   | "migration_diagnostics"
-  | "ui_color_mode";
+  | "ui_color_mode"
+  | "accent_color"
+  | "routing_preferences";
 
-export type UiColorMode = "dark" | "light";
+export type UiColorMode = ThemeMode;
 const GLOBAL_COLOR_MODE_KEY = "jarvis_ui_color_mode";
+const GLOBAL_ACCENT_COLOR_KEY = "jarvis_ui_accent_color";
 
 const NAMESPACE_PREFIX = "jarvis_v2_";
 const inMemoryFallbackStore = new Map<string, string>();
@@ -563,9 +572,9 @@ export function saveStoredUniversalProviders(
 
 export function getStoredModelCatalogs(
   uid: string
-): Record<string, { fetchedAtMs: number; models: UniversalModelRecord[] }> {
+): Record<string, import("../types/jarvis").ModelCatalogCacheEntry> {
   const raw = readAccountJson<
-    Record<string, { fetchedAtMs: number; models: UniversalModelRecord[] }>
+    Record<string, import("../types/jarvis").ModelCatalogCacheEntry>
   >(uid, "universal_model_catalogs", {});
   return raw && typeof raw === "object" ? raw : {};
 }
@@ -573,12 +582,42 @@ export function getStoredModelCatalogs(
 export function saveStoredModelCatalogForInstance(
   uid: string,
   instanceId: string,
-  models: UniversalModelRecord[]
+  models: UniversalModelRecord[],
+  meta?: {
+    endpoint?: string;
+    credentialFingerprint?: string;
+    ttlMs?: number;
+    addedModelIds?: string[];
+    removedModelIds?: string[];
+  }
 ): void {
   const current = getStoredModelCatalogs(uid);
+  const now = Date.now();
+  const ttlMs = meta?.ttlMs ?? 10 * 60 * 1000;
   current[instanceId] = {
-    fetchedAtMs: Date.now(),
+    fetchedAtMs: now,
+    expiresAtMs: now + ttlMs,
+    endpoint: meta?.endpoint,
+    credentialFingerprint: meta?.credentialFingerprint,
+    addedModelIds: meta?.addedModelIds?.slice(0, 100) || [],
+    removedModelIds: meta?.removedModelIds?.slice(0, 100) || [],
+    lastError: null,
     models: models.slice(0, 500),
+  };
+  writeAccountJson(uid, "universal_model_catalogs", current);
+}
+
+export function recordModelCatalogRefreshError(
+  uid: string,
+  instanceId: string,
+  errorMessage: string
+): void {
+  const current = getStoredModelCatalogs(uid);
+  const existing = current[instanceId];
+  if (!existing) return;
+  current[instanceId] = {
+    ...existing,
+    lastError: errorMessage.slice(0, 240),
   };
   writeAccountJson(uid, "universal_model_catalogs", current);
 }
@@ -759,6 +798,8 @@ export function wipeUidAccountData(uid: string): void {
     "universal_model_catalogs",
     "migration_diagnostics",
     "ui_color_mode",
+    "accent_color",
+    "routing_preferences",
   ];
   for (const bucket of buckets) {
     removeAccountBucket(uid, bucket);
@@ -791,11 +832,25 @@ export function wipeUidAccountData(uid: string): void {
   }
 }
 
-export function applyDocumentColorMode(mode: UiColorMode): void {
+export function resolveEffectiveTheme(mode: UiColorMode): "light" | "dark" {
+  if (mode === "light" || mode === "dark") return mode;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+  return "light";
+}
+
+export function applyDocumentColorMode(
+  mode: UiColorMode,
+  accent?: AccentColorPreset
+): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   if (!root?.classList) return;
-  if (mode === "light") {
+  const effective = resolveEffectiveTheme(mode);
+  if (effective === "light") {
     root.classList.remove("dark");
     root.classList.add("light");
     root.style.colorScheme = "light";
@@ -804,33 +859,41 @@ export function applyDocumentColorMode(mode: UiColorMode): void {
     root.classList.add("dark");
     root.style.colorScheme = "dark";
   }
+  if (accent) {
+    root.dataset.accent = accent;
+  }
 }
 
 export function getUiColorMode(uid?: string | null): UiColorMode {
   if (uid && uid.trim()) {
     const stored = readAccountJson<string>(uid, "ui_color_mode", "");
-    if (stored === "light" || stored === "dark") {
+    if (stored === "light" || stored === "dark" || stored === "system") {
       return stored;
     }
   }
   try {
     if (typeof window !== "undefined" && window.localStorage) {
       const globalStored = window.localStorage.getItem(GLOBAL_COLOR_MODE_KEY);
-      if (globalStored === "light" || globalStored === "dark") {
+      if (
+        globalStored === "light" ||
+        globalStored === "dark" ||
+        globalStored === "system"
+      ) {
         return globalStored;
       }
     }
   } catch {
     // ignore
   }
-  return "dark";
+  return "light";
 }
 
 export function saveUiColorMode(
   uid: string | null | undefined,
   mode: UiColorMode
 ): UiColorMode {
-  const normalized: UiColorMode = mode === "light" ? "light" : "dark";
+  const normalized: UiColorMode =
+    mode === "dark" || mode === "system" ? mode : "light";
   if (uid && uid.trim()) {
     writeAccountJson(uid, "ui_color_mode", normalized);
   }
@@ -843,4 +906,107 @@ export function saveUiColorMode(
   }
   applyDocumentColorMode(normalized);
   return normalized;
+}
+
+const VALID_ACCENTS: ReadonlySet<string> = new Set([
+  "indigo",
+  "blue",
+  "teal",
+  "emerald",
+  "violet",
+]);
+
+export function getAccentColor(uid?: string | null): AccentColorPreset {
+  if (uid && uid.trim()) {
+    const stored = readAccountJson<string>(uid, "accent_color", "");
+    if (VALID_ACCENTS.has(stored)) {
+      return stored as AccentColorPreset;
+    }
+  }
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const globalStored = window.localStorage.getItem(GLOBAL_ACCENT_COLOR_KEY);
+      if (globalStored && VALID_ACCENTS.has(globalStored)) {
+        return globalStored as AccentColorPreset;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return "indigo";
+}
+
+export function saveAccentColor(
+  uid: string | null | undefined,
+  accent: AccentColorPreset
+): AccentColorPreset {
+  const normalized: AccentColorPreset = VALID_ACCENTS.has(accent)
+    ? accent
+    : "indigo";
+  if (uid && uid.trim()) {
+    writeAccountJson(uid, "accent_color", normalized);
+  }
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(GLOBAL_ACCENT_COLOR_KEY, normalized);
+    }
+  } catch {
+    // ignore
+  }
+  if (typeof document !== "undefined" && document.documentElement) {
+    document.documentElement.dataset.accent = normalized;
+  }
+  return normalized;
+}
+
+export function getRoutingPreferences(uid: string): RoutingPreferences {
+  const stored = readAccountJson<Partial<RoutingPreferences>>(
+    uid,
+    "routing_preferences",
+    {}
+  );
+  return {
+    defaultGatewayId:
+      stored.defaultGatewayId === null
+        ? null
+        : typeof stored.defaultGatewayId === "string"
+          ? stored.defaultGatewayId
+          : DEFAULT_ROUTING_PREFERENCES.defaultGatewayId,
+    gatewayPriorityOrder: Array.isArray(stored.gatewayPriorityOrder)
+      ? stored.gatewayPriorityOrder.filter((x): x is string => typeof x === "string")
+      : [...DEFAULT_ROUTING_PREFERENCES.gatewayPriorityOrder],
+    directProviderFallbackOrder: Array.isArray(stored.directProviderFallbackOrder)
+      ? stored.directProviderFallbackOrder.filter(
+          (x): x is string => typeof x === "string"
+        )
+      : [...DEFAULT_ROUTING_PREFERENCES.directProviderFallbackOrder],
+    autoFailoverEnabled:
+      typeof stored.autoFailoverEnabled === "boolean"
+        ? stored.autoFailoverEnabled
+        : DEFAULT_ROUTING_PREFERENCES.autoFailoverEnabled,
+    groqAutoFallbackEnabled:
+      typeof stored.groqAutoFallbackEnabled === "boolean"
+        ? stored.groqAutoFallbackEnabled
+        : DEFAULT_ROUTING_PREFERENCES.groqAutoFallbackEnabled,
+    connectTimeoutMs: Math.min(
+      Math.max(
+        Number(stored.connectTimeoutMs) ||
+          DEFAULT_ROUTING_PREFERENCES.connectTimeoutMs,
+        5_000
+      ),
+      60_000
+    ),
+  };
+}
+
+export function saveRoutingPreferences(
+  uid: string,
+  patch: Partial<RoutingPreferences>
+): RoutingPreferences {
+  const next: RoutingPreferences = {
+    ...getRoutingPreferences(uid),
+    ...patch,
+  };
+  writeAccountJson(uid, "routing_preferences", next);
+  return next;
 }

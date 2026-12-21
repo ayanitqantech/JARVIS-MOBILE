@@ -121,39 +121,55 @@ describe("ChatGPT-Inspired Redesign & Image Generation UI Removal", () => {
     assert.equal(visionIntent.type, "vision_analysis");
     assert.equal(visionIntent.requiredCapability, "vision");
 
-    // End-to-end neural execution with allowImplicitImageGen: false hits chat API, never image gen API
+    // End-to-end neural execution with allowImplicitImageGen: false hits direct Gemini chat API, never image gen API
+    const { saveProviderKeySlot } = await import("../src/services/providers/universalProviderService");
+    await ensureUniversalProvidersInitialized(UID);
+    await saveProviderKeySlot(UID, "gemini", {
+      slotId: "primary",
+      label: "Gemini Test Key",
+      apiKey: "AIzaSyTestDirectKey0001",
+    });
+
     let hitImageEndpoint = false;
     let hitChatEndpoint = false;
-    setApiClientTokenProviderForTests(async () => "firebase-test-token");
-    setApiClientFetchForTests(async (input) => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/api/gemini/image")) hitImageEndpoint = true;
-      if (url.includes("/api/gemini/chat")) hitChatEndpoint = true;
+      if (url.includes("/api/gemini/image") || url.includes("predict") || url.includes("image")) {
+        hitImageEndpoint = true;
+      }
+      if (url.toLowerCase().includes("generativelanguage.googleapis.com") && url.toLowerCase().includes("generatecontent")) {
+        hitChatEndpoint = true;
+      }
       return new Response(
-        JSON.stringify({ reply: "Sure, let's discuss mountain sunrises.", modelUsed: "gemini-2.5-flash" }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
+        'data: {"candidates":[{"content":{"parts":[{"text":"Sure, let us discuss mountain sunrises."}]}}]}\n\n',
+        { status: 200, headers: { "Content-Type": "text/event-stream" } }
       );
-    });
+    }) as typeof fetch;
 
-    const result = await executeNeuralRequest({
-      uid: UID,
-      threadId: "thr_no_img_gen",
-      messages: [
-        {
-          id: "u1",
-          role: "user",
-          content: "Draw a picture of a futuristic city",
-          timestamp: "10:00",
-        },
-      ],
-      settings: { ...DEFAULT_SETTINGS, saveChatHistory: false },
-      allowImplicitImageGen: false,
-    });
+    try {
+      const result = await executeNeuralRequest({
+        uid: UID,
+        threadId: "thr_no_img_gen",
+        messages: [
+          {
+            id: "u1",
+            role: "user",
+            content: "Draw a picture of a futuristic city",
+            timestamp: "10:00",
+          },
+        ],
+        settings: { ...DEFAULT_SETTINGS, saveChatHistory: false },
+        allowImplicitImageGen: false,
+      });
 
-    assert.equal(hitImageEndpoint, false);
-    assert.equal(hitChatEndpoint, true);
-    assert.equal(result.generatedMedia, undefined);
-    assert.equal(result.classification, "chat");
+      assert.equal(hitImageEndpoint, false);
+      assert.equal(hitChatEndpoint, true);
+      assert.equal(result.generatedMedia, undefined);
+      assert.equal(result.classification, "chat");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it("stabilizes unclosed code blocks during streaming and blocks unsafe markdown URLs", () => {
@@ -176,7 +192,7 @@ describe("ChatGPT-Inspired Redesign & Image Generation UI Removal", () => {
 
   it("persists Dark and Light UI color modes per UID and updates document classes without mutating Firestore appearanceTheme", () => {
     const { classes } = setupBrowserGlobals();
-    assert.equal(getUiColorMode(UID), "dark");
+    assert.equal(getUiColorMode(UID), "light");
 
     saveUiColorMode(UID, "light");
     assert.equal(getUiColorMode(UID), "light");

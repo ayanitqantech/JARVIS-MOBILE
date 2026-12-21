@@ -223,12 +223,12 @@ export async function discoverOpenRouterModels(params: {
     }
 
     const list = Array.from(byId.values());
-    // Put openrouter/free & free models first, then image models, then sorted by name
     list.sort((a, b) => {
-      if (a.id === "openrouter/free") return -1;
-      if (b.id === "openrouter/free") return 1;
       if (a.pricingTier === "free" && b.pricingTier !== "free") return -1;
       if (b.pricingTier === "free" && a.pricingTier !== "free") return 1;
+      const aCtx = typeof a.contextWindow === "number" ? a.contextWindow : 0;
+      const bCtx = typeof b.contextWindow === "number" ? b.contextWindow : 0;
+      if (aCtx !== bCtx) return bCtx - aCtx;
       return a.displayName.localeCompare(b.displayName);
     });
     return list;
@@ -333,6 +333,13 @@ export async function executeOpenRouterChat(params: {
   });
   const streamRequested = Boolean(params.options?.onStreamText);
 
+  const resolvedRequestModel = (params.modelId || "").trim();
+  if (!resolvedRequestModel) {
+    throw new ProviderRequestError(
+      "No compatible OpenRouter model was selected or discovered yet. Refresh models in Settings.",
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   const { signal, cleanup } = withTimeoutSignal(params.signal, 60_000);
   try {
     const res = await smartProviderFetch({
@@ -340,7 +347,7 @@ export async function executeOpenRouterChat(params: {
       method: "POST",
       headers,
       body: {
-        model: params.modelId || "openrouter/free",
+        model: resolvedRequestModel,
         messages: [
           { role: "system", content: params.systemInstruction },
           ...params.messages.map((m) => ({
@@ -434,7 +441,13 @@ export async function generateOpenRouterImage(params: {
   const headers = buildOpenRouterHeaders(params.apiKey, {
     "Content-Type": "application/json",
   });
-  const model = params.modelId.trim() || "google/gemini-3.1-flash-lite-image";
+  const model = params.modelId.trim();
+  if (!model) {
+    throw new ProviderRequestError(
+      "No compatible OpenRouter image generation model was selected or discovered yet.",
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   if (model.toLowerCase().endsWith(":free") || model === "openrouter/free") {
     throw new ProviderRequestError(
       `"${model}" is a text-only free model on OpenRouter and does not generate images. Choose Cloudflare Workers AI (FLUX.1 Schnell Free Tier) or select a paid OpenRouter image model.`,

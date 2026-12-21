@@ -179,6 +179,13 @@ export async function executeAnthropicMessages(params: {
 }> {
   const base = (params.baseUrl || ANTHROPIC_BASE_DEFAULT).replace(/\/+$/, "");
   const streamRequested = Boolean(params.options?.onStreamText);
+  const modelId = (params.modelId || "").trim();
+  if (!modelId) {
+    throw new ProviderRequestError(
+      "No compatible Anthropic model was selected or discovered yet. Refresh models in Settings.",
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   const { signal, cleanup } = withTimeoutSignal(params.signal, 60_000);
 
   try {
@@ -187,7 +194,7 @@ export async function executeAnthropicMessages(params: {
       method: "POST",
       headers: buildAnthropicHeaders(params.apiKey),
       body: {
-        model: params.modelId || "claude-sonnet-4-5",
+        model: modelId,
         max_tokens: 4096,
         system: params.systemInstruction,
         messages: formatAnthropicMessages(params.messages),

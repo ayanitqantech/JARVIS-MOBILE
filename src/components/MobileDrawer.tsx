@@ -2,6 +2,7 @@ import {
   Info,
   LogOut,
   MessageSquarePlus,
+  Monitor,
   Moon,
   Search,
   Settings,
@@ -28,6 +29,7 @@ interface MobileDrawerProps {
   threads: ConversationThread[];
   activeThreadId: string;
   colorMode: UiColorMode;
+  onSelectColorMode?: (mode: UiColorMode) => void;
   onToggleColorMode: () => void;
   onSelectThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
@@ -47,6 +49,7 @@ export function MobileDrawer({
   threads,
   activeThreadId,
   colorMode,
+  onSelectColorMode,
   onToggleColorMode,
   onSelectThread,
   onDeleteThread,
@@ -206,23 +209,34 @@ export function MobileDrawer({
             </div>
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleColorMode}
-            className="flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/5 transition-colors"
-          >
-            <span className="flex items-center gap-3">
-              {colorMode === "dark" ? (
-                <Sun className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
-              ) : (
-                <Moon className="h-4 w-4 text-zinc-500 dark:text-zinc-400" />
-              )}
-              <span>{colorMode === "dark" ? "Light Theme" : "Dark Theme"}</span>
-            </span>
-            <span className="text-[11px] text-zinc-400 dark:text-zinc-500">
-              {colorMode === "dark" ? "Dark" : "Light"}
-            </span>
-          </button>
+          <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-1 grid grid-cols-3 gap-1 dark:border-white/10 dark:bg-[#0F172A]">
+            {(
+              [
+                { mode: "light", label: "Light", icon: Sun },
+                { mode: "dark", label: "Dark", icon: Moon },
+                { mode: "system", label: "System", icon: Monitor },
+              ] as const
+            ).map(({ mode, label, icon: Icon }) => {
+              const active = colorMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() =>
+                    onSelectColorMode ? onSelectColorMode(mode) : onToggleColorMode()
+                  }
+                  className={`flex min-h-[34px] items-center justify-center gap-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                    active
+                      ? "bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#1E293B] dark:text-[var(--jarvis-accent-text)]"
+                      : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
 
           <button
             type="button"

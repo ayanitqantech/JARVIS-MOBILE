@@ -8,16 +8,20 @@ export type BuiltInProviderId =
   | "anthropic"
   | "cloudflare"
   | "deepseek"
+  | "xai"
   | "mistral"
   | "together"
   | "fireworks"
   | "huggingface"
   | "pollinations"
   | "elevenlabs"
+  | "omniroute"
+  | "kilo_gateway"
   | "openai_compatible"
   | "custom_http";
 
 export type ApiProtocolId =
+  | "gemini_direct"
   | "gemini_server"
   | "openai_chat"
   | "openai_responses"
@@ -436,6 +440,9 @@ export interface GeneratedMediaItem {
   aspectRatio?: ImageAspectRatio;
 }
 
+export type ThemeMode = "light" | "dark" | "system";
+export type AccentColorPreset = "indigo" | "blue" | "teal" | "emerald" | "violet";
+
 export interface AssistantSettings {
   userName: string;
   activeProvider: ProviderId;
@@ -445,7 +452,8 @@ export interface AssistantSettings {
   voiceId: string;
   autoSpeakInChat: boolean;
   saveChatHistory: boolean;
-  appearanceTheme: "midnight" | "obsidian";
+  appearanceTheme: ThemeMode | "midnight" | "obsidian";
+  accentColor?: AccentColorPreset;
   useRingEmblem: boolean;
 }
 
@@ -539,9 +547,12 @@ export interface CapabilitySupportFlags {
   chat: boolean;
   reasoning: boolean;
   image_generation: boolean;
+  image_understanding?: boolean;
+  image_editing?: boolean;
   vision: boolean;
   stt: boolean;
   tts: boolean;
+  realtime_voice?: boolean;
   video: boolean;
   embeddings: boolean;
   document_analysis?: boolean;
@@ -566,6 +577,19 @@ export interface UniversalModelRecord {
   outputModalities?: string[];
   supportedProtocols?: ApiProtocolId[];
   discovered?: boolean;
+  source?: "discovered" | "cached" | "template";
+  isAvailable?: boolean;
+}
+
+export interface ModelCatalogCacheEntry {
+  fetchedAtMs: number;
+  expiresAtMs?: number;
+  endpoint?: string;
+  credentialFingerprint?: string;
+  addedModelIds?: string[];
+  removedModelIds?: string[];
+  lastError?: string | null;
+  models: UniversalModelRecord[];
 }
 
 export interface ProviderApiKeySlot {
@@ -629,6 +653,9 @@ export interface UniversalProviderInstance {
     | "server_ready";
   lastStatusMessage: string;
   customHttp?: CustomHttpProtocolConfig;
+  customKeyUrl?: string;
+  allowLocalHttp?: boolean;
+  priority?: number;
   builtIn?: boolean;
   createdAtMs: number;
   updatedAtMs: number;

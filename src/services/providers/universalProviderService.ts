@@ -25,6 +25,7 @@ import {
   getCapabilityDefaults,
   getImageFileSettings,
   getProviderMigrationDiagnostics,
+  getRoutingPreferences,
   getStoredUniversalProviders,
   getVoiceApiSettings,
   hasStoredBucket,
@@ -40,6 +41,23 @@ import {
   recordSlotSuccess,
   resetSlotAttention,
 } from "../quotaManager";
+import {
+  buildOrderedRoutingCandidates,
+  classifyRoutingFailure,
+  createSafeStreamGuard,
+  recordDiagnosticEvent,
+  recordTargetFailure,
+  recordTargetSuccess,
+} from "../routing/routingEngine";
+import {
+  computeCredentialFingerprint,
+  estimateRequiredContextTokens,
+  isAutoModelSelection,
+  rankAndSelectModelsForRequest,
+  recordLastRuntimeSelection,
+  recordModelFailure,
+  recordModelSuccess,
+} from "../routing/dynamicModelRouter";
 import {
   getLocalActiveProvider,
   getLocalApiKey,
@@ -64,6 +82,11 @@ import {
   synthesizeElevenLabsTts,
 } from "./adapters/elevenLabsAdapter";
 import {
+  discoverDirectGeminiModels,
+  executeDirectGeminiChat,
+  executeDirectGeminiImageGeneration,
+} from "./adapters/geminiDirectAdapter";
+import {
   createOpenAICompatibleEmbeddings,
   executeOpenAICompatibleChat,
   executeOpenAICompatibleImageGen,
@@ -81,7 +104,7 @@ import {
   generateHuggingFaceImage,
   generatePollinationsImage,
 } from "./adapters/pollinationsHfCustomAdapter";
-import { GeminiProvider } from "./geminiProvider";
+import { isGatewayProviderType } from "./officialKeyLinks";
 import {
   ProviderRequestError,
   type GenerateResponseOptions,
@@ -92,6 +115,7 @@ import {
   discoverInstanceModels,
   filterModelsByCapability,
   getMergedModelsForInstance,
+  getModelCatalogCacheStatus,
   isFreeOpenRouterTextOnlyModel,
   selectDefaultModelForCapability,
 } from "./universalModelRegistry";
@@ -99,11 +123,14 @@ import {
 const BUILTIN_DEFAULT_ORDER: BuiltInProviderId[] = [
   "cloudflare",
   "gemini",
-  "openrouter",
-  "openai",
   "groq",
+  "openai",
   "anthropic",
   "deepseek",
+  "xai",
+  "openrouter",
+  "kilo_gateway",
+  "omniroute",
   "mistral",
   "together",
   "fireworks",
@@ -144,7 +171,8 @@ const PRIVATE_HOST_PATTERNS: RegExp[] = [
 
 export function assertSafeUniversalBaseUrl(
   rawUrl: string,
-  allowServerRelative = false
+  allowServerRelative = false,
+  allowLocalHttp = false
 ): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) return "";
@@ -155,16 +183,25 @@ export function assertSafeUniversalBaseUrl(
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("Enter a valid HTTPS URL (e.g. https://api.example.com/v1).");
-  }
-  if (parsed.protocol !== "https:") {
-    throw new Error("Provider endpoints must use HTTPS.");
+    throw new Error(
+      allowLocalHttp
+        ? "Enter a valid URL (e.g. http://127.0.0.1:8080/v1 or https://api.example.com/v1)."
+        : "Enter a valid HTTPS URL (e.g. https://api.example.com/v1)."
+    );
   }
   if (parsed.username || parsed.password) {
     throw new Error("Credentials must not be embedded inside URLs.");
   }
   const host = parsed.hostname.toLowerCase();
-  if (PRIVATE_HOST_PATTERNS.some((re) => re.test(host))) {
+  const isPrivateHost = PRIVATE_HOST_PATTERNS.some((re) => re.test(host));
+  if (parsed.protocol === "http:") {
+    if (!allowLocalHttp) {
+      throw new Error("Provider endpoints must use HTTPS.");
+    }
+  } else if (parsed.protocol !== "https:") {
+    throw new Error("Provider endpoints must use HTTPS.");
+  }
+  if (isPrivateHost && !allowLocalHttp) {
     throw new Error("Localhost and private network URLs are blocked for security.");
   }
   return parsed.toString().replace(/\/+$/, "");
@@ -707,6 +744,34 @@ export async function ensureUniversalProvidersInitialized(
       byId.set(providerType, makeDefaultInstanceFromTemplate(providerType));
       changed = true;
     } else {
+      // Migrate legacy Server-Managed Gemini instances to Direct BYOK Gemini
+      if (
+        providerType === "gemini" &&
+        (current.serverManaged || current.protocol === "gemini_server" || current.baseUrl === "/api/gemini")
+      ) {
+        current.serverManaged = false;
+        current.requiresApiKey = true;
+        current.protocol = "gemini_direct";
+        current.baseUrl = tpl.defaultBaseUrl;
+        current.keySlots = (current.keySlots || []).map((slot) =>
+          slot.storageMode === "server_managed" || slot.maskedKey === "Server-Managed"
+            ? {
+                ...slot,
+                hasKey: false,
+                maskedKey: "",
+                storageMode: getStorageMode(),
+                lastStatus: "untested",
+              }
+            : slot
+        );
+        const anyRealKey = current.keySlots.some((s) => s.hasKey);
+        if (!anyRealKey) {
+          current.connectionStatus = "missing_key";
+          current.lastStatusMessage =
+            "Add your Google AI Studio API key to connect directly.";
+        }
+        changed = true;
+      }
       // Keep built-in capability flags aligned with canonical template
       const capsDiff = (Object.keys(tpl.capabilities) as Array<keyof typeof tpl.capabilities>).some(
         (k) => Boolean(current.capabilities?.[k]) !== Boolean(tpl.capabilities[k])
@@ -1015,7 +1080,10 @@ export async function ensureUniversalProvidersInitialized(
           providerInstanceId: voicePrefs.providerId,
           modelId:
             voicePrefs.providerId === "openai"
-              ? "gpt-4o-mini-tts"
+              ? selectDefaultModelForCapability(
+                  ttsInst ? getMergedModelsForInstance(uid, ttsInst) : [],
+                  "tts"
+                )?.id || ""
               : voicePrefs.voiceOptionId ||
                 selectDefaultModelForCapability(
                   ttsInst ? getMergedModelsForInstance(uid, ttsInst) : [],
@@ -1272,7 +1340,16 @@ export async function updateUniversalProviderInstance(
   patch: Partial<
     Pick<
       UniversalProviderInstance,
-      "displayName" | "enabled" | "protocol" | "baseUrl" | "accountId" | "customHttp" | "capabilities"
+      | "displayName"
+      | "enabled"
+      | "protocol"
+      | "baseUrl"
+      | "accountId"
+      | "customHttp"
+      | "capabilities"
+      | "customKeyUrl"
+      | "allowLocalHttp"
+      | "priority"
     >
   >
 ): Promise<UniversalProviderInstance> {
@@ -1282,15 +1359,25 @@ export async function updateUniversalProviderInstance(
     throw new Error(`Provider instance "${instanceId}" not found.`);
   }
   const current = list[idx];
+  const effectiveAllowLocalHttp =
+    patch.allowLocalHttp !== undefined
+      ? Boolean(patch.allowLocalHttp)
+      : Boolean(current.allowLocalHttp);
   const nextBaseUrl =
     patch.baseUrl !== undefined
-      ? assertSafeUniversalBaseUrl(patch.baseUrl, current.providerType === "gemini")
+      ? assertSafeUniversalBaseUrl(
+          patch.baseUrl,
+          false,
+          effectiveAllowLocalHttp && current.providerType === "omniroute"
+        )
       : current.baseUrl;
 
   let nextCustomHttp = current.customHttp;
   if (patch.customHttp) {
     const endpoint = assertSafeUniversalBaseUrl(
-      patch.customHttp.endpointUrl || nextBaseUrl || ""
+      patch.customHttp.endpointUrl || nextBaseUrl || "",
+      false,
+      effectiveAllowLocalHttp && current.providerType === "omniroute"
     );
     nextCustomHttp = {
       ...DEFAULT_CUSTOM_HTTP_CONFIG,
@@ -1298,9 +1385,21 @@ export async function updateUniversalProviderInstance(
       ...patch.customHttp,
       endpointUrl: endpoint,
       modelsEndpointUrl: patch.customHttp.modelsEndpointUrl
-        ? assertSafeUniversalBaseUrl(patch.customHttp.modelsEndpointUrl)
+        ? assertSafeUniversalBaseUrl(
+            patch.customHttp.modelsEndpointUrl,
+            false,
+            effectiveAllowLocalHttp && current.providerType === "omniroute"
+          )
         : "",
     };
+  }
+
+  let nextCustomKeyUrl = current.customKeyUrl;
+  if (patch.customKeyUrl !== undefined) {
+    const trimmedKeyUrl = patch.customKeyUrl.trim();
+    nextCustomKeyUrl = trimmedKeyUrl
+      ? assertSafeUniversalBaseUrl(trimmedKeyUrl, false, false)
+      : undefined;
   }
 
   const updated: UniversalProviderInstance = {
@@ -1313,6 +1412,8 @@ export async function updateUniversalProviderInstance(
         ? patch.accountId.trim() || undefined
         : current.accountId,
     customHttp: nextCustomHttp,
+    customKeyUrl: nextCustomKeyUrl,
+    allowLocalHttp: effectiveAllowLocalHttp,
     updatedAtMs: Date.now(),
   };
 
@@ -1835,43 +1936,49 @@ export async function testUniversalProviderInstance(
   }
 
   try {
-    if (inst.protocol === "gemini_server") {
-      const gp = new GeminiProvider();
-      const testRes = await gp.testConnection(
-        { providerId: "gemini", apiKey: "", cacheScope: uid },
-        options?.signal
-      );
-      const models = testRes.ok
-        ? await discoverInstanceModels({
-            uid,
-            instance: inst,
-            forceRefresh: true,
-            signal: options?.signal,
-          }).catch(() => getMergedModelsForInstance(uid, inst))
-        : [];
-      if (testRes.ok) {
+    if (inst.protocol === "gemini_direct" || inst.protocol === "gemini_server") {
+      const models = await discoverDirectGeminiModels({
+        baseUrl: inst.baseUrl,
+        apiKey: key,
+        providerInstanceId: inst.instanceId,
+        signal: options?.signal,
+      });
+      const latencyMs = Date.now() - start;
+      const chatModels = models.filter((m) => m.capabilities.chat);
+      const ok = models.length > 0;
+      const msg = ok
+        ? `Connected to Google Gemini directly (${chatModels.length} chat / ${models.length} total models).`
+        : "Connected to Google Gemini, but no models were returned.";
+      if (ok) {
         resetSlotAttention(uid, quotaId);
         recordSlotSuccess(uid, quotaId);
+        recordTargetSuccess({
+          uid,
+          targetId: inst.instanceId,
+          label: inst.displayName,
+          category: "direct_provider",
+          latencyMs,
+        });
         updateSlotOutcomeOnInstance(uid, instanceId, slotId, {
           lastStatus: "connected",
           lastTestedAtMs: Date.now(),
           connectionStatus: "connected",
-          lastStatusMessage: testRes.message,
+          lastStatusMessage: msg,
           discoveredModels: models,
         });
       } else {
         updateSlotOutcomeOnInstance(uid, instanceId, slotId, {
           lastStatus: "error",
-          lastErrorMessage: testRes.message,
+          lastErrorMessage: msg,
           lastTestedAtMs: Date.now(),
           connectionStatus: "error",
-          lastStatusMessage: testRes.message,
+          lastStatusMessage: msg,
         });
       }
       return {
-        ok: testRes.ok,
-        latencyMs: Date.now() - start,
-        message: testRes.message,
+        ok,
+        latencyMs,
+        message: msg,
         modelsCount: models.length,
       };
     }
@@ -2163,12 +2270,15 @@ function validateAndResolveTextModel(params: {
     );
   }
 
-  let candidate = requestedModelId?.trim() || "";
+  let candidate = isAutoModelSelection(requestedModelId)
+    ? ""
+    : requestedModelId!.trim();
   if (candidate) {
     const matchedRecord = models.find((m) => m.id === candidate);
     const isNonChatModel =
       NON_CHAT_MODEL_PATTERNS.some((re) => re.test(candidate)) ||
       (matchedRecord !== undefined &&
+        matchedRecord.isAvailable !== false &&
         !matchedRecord.capabilities.chat &&
         !matchedRecord.capabilities[capKey] &&
         !(capability === "document_analysis" && matchedRecord.capabilities.document_analysis));
@@ -2222,7 +2332,7 @@ function validateAndResolveTextModel(params: {
     const freePick = selectDefaultModelForCapability(models, capKey, {
       strictFreeOnly: true,
     });
-    candidate = freePick?.id || "openrouter/free";
+    candidate = freePick?.id || "";
   }
 
   return candidate;
@@ -2275,11 +2385,126 @@ export async function executeUniversalTextCapability(params: {
   const primaryInstanceId = overrideInstanceId || binding.providerInstanceId;
   const strictFreeOnly = Boolean(binding.strictFreeOnly) && !overrideInstanceId;
 
+  const requiredContextTokens = estimateRequiredContextTokens(
+    messages,
+    systemInstruction
+  );
+
+  const executeSingleModelAttempt = async (paramsAttempt: {
+    inst: UniversalProviderInstance;
+    apiKey: string;
+    modelToUse: string;
+    execOpts: GenerateResponseOptions;
+  }): Promise<{
+    reply: string;
+    modelId: string;
+    rateLimitHeaders?: Record<string, string> | null;
+  }> => {
+    const { inst, apiKey, modelToUse, execOpts } = paramsAttempt;
+
+    if (inst.protocol === "gemini_direct" || inst.protocol === "gemini_server") {
+      const res = await executeDirectGeminiChat({
+        baseUrl: inst.baseUrl,
+        apiKey,
+        modelId: modelToUse,
+        messages,
+        systemInstruction,
+        thinkingLevel:
+          thinkingLevel || (capability === "reasoning" ? "HIGH" : "MEDIUM"),
+        signal,
+        options: execOpts,
+      });
+      return {
+        reply: res.reply,
+        modelId: res.modelId || modelToUse,
+        rateLimitHeaders: res.rateLimitHeaders,
+      };
+    }
+
+    if (inst.protocol === "openrouter") {
+      return executeOpenRouterChat({
+        baseUrl: inst.baseUrl,
+        apiKey,
+        modelId: modelToUse,
+        messages,
+        systemInstruction,
+        signal,
+        options: execOpts,
+      });
+    }
+
+    if (inst.protocol === "anthropic_messages") {
+      return executeAnthropicMessages({
+        baseUrl: inst.baseUrl,
+        apiKey,
+        modelId: modelToUse,
+        messages,
+        systemInstruction,
+        signal,
+        options: execOpts,
+      });
+    }
+
+    if (inst.protocol === "cloudflare_workers_ai") {
+      const res = await executeCloudflareWorkersChat({
+        accountId: inst.accountId,
+        apiKey,
+        modelId: modelToUse,
+        messages,
+        systemInstruction,
+        signal,
+        options: execOpts,
+      });
+      return { reply: res.reply, modelId: res.modelId };
+    }
+
+    if (inst.protocol === "custom_http") {
+      if (!inst.customHttp?.endpointUrl) {
+        throw new ProviderRequestError(
+          `${inst.displayName} Custom HTTP endpoint URL is missing.`,
+          { errorType: "unsupported", statusCode: 400 }
+        );
+      }
+      const lastUser = [...messages].reverse().find((m) => m.role === "user");
+      const res = await executeCustomHttpRequest({
+        config: inst.customHttp,
+        apiKey,
+        providerName: inst.displayName,
+        modelId: modelToUse || "custom",
+        prompt: lastUser?.content || "",
+        systemInstruction,
+        messages,
+        signal,
+      });
+      const text = (res.text || "").trim();
+      if (!text) {
+        throw new ProviderRequestError(
+          `${inst.displayName} returned an empty response.`,
+          { errorType: "other" }
+        );
+      }
+      execOpts.onStreamText?.(text, text);
+      return { reply: text, modelId: modelToUse || "custom_http" };
+    }
+
+    return executeOpenAICompatibleChat({
+      baseUrl: inst.baseUrl,
+      apiKey,
+      providerName: inst.displayName,
+      modelId: modelToUse,
+      protocol: inst.protocol,
+      messages,
+      systemInstruction,
+      signal,
+      options: execOpts,
+    });
+  };
+
   const executeOnInstance = async (
     inst: UniversalProviderInstance,
     requestedModelId?: string,
     explicitModelOverride = false
-  ): Promise<{ reply: string; modelId: string; slotUsed: string }> => {
+  ): Promise<{ reply: string; modelId: string; slotUsed: string; isAuto: boolean }> => {
     if (!inst.enabled) {
       throw new ProviderRequestError(
         `${inst.displayName} is disabled in Settings.`,
@@ -2287,185 +2512,304 @@ export async function executeUniversalTextCapability(params: {
       );
     }
 
-    const models = getMergedModelsForInstance(uid, inst);
-    let modelToUse = validateAndResolveTextModel({
-      inst,
-      models,
-      capKey,
-      capability,
-      requestedModelId,
-      explicitModelOverride,
-      strictFreeOnly,
-    });
+    if (!isTextCapabilitySupportedByInstance(inst, capKey, capability)) {
+      throw new ProviderRequestError(
+        `${inst.displayName} does not support ${capability.replace("_", " ")}. Select a chat-capable provider such as OpenRouter, Groq, OpenAI, or Gemini.`,
+        { errorType: "unsupported", statusCode: 400 }
+      );
+    }
 
+    const isAutoMode =
+      !explicitModelOverride && isAutoModelSelection(requestedModelId);
+    const baseModels = getMergedModelsForInstance(uid, inst);
     const slots = await resolveOrderedExecutionSlots(uid, inst);
-
-    const execOpts: GenerateResponseOptions = {
-      requiredCapability: capability === "chat" ? "text_chat" : capability,
-      preferredModelId: modelToUse || undefined,
-      onStreamText,
-    };
+    const targetCategory = isGatewayProviderType(inst.providerType)
+      ? "gateway"
+      : "direct_provider";
 
     let lastSlotError: Error | null = null;
+
     for (const { slot, apiKey, quotaId } of slots) {
-      try {
-        if (inst.protocol === "gemini_server") {
-          const gp = new GeminiProvider();
-          const res = await gp.generateResponse(
-            messages,
-            systemInstruction,
-            {
-              providerId: "gemini",
-              apiKey: "",
-              thinkingLevel:
-                thinkingLevel || (capability === "reasoning" ? "HIGH" : "MEDIUM"),
-              cacheScope: uid,
-            },
-            signal,
-            execOpts
-          );
-          recordSlotSuccess(uid, quotaId, res.rateLimitHeaders);
+      const credFp = computeCredentialFingerprint(apiKey, inst.baseUrl);
+      const streamGuard = createSafeStreamGuard(onStreamText);
+
+      // Build ordered candidate models for this credential & endpoint
+      let candidateModelIds: string[] = [];
+      if (inst.protocol === "custom_http") {
+        candidateModelIds = [requestedModelId?.trim() || "custom"];
+      } else if (!isAutoMode) {
+        const validated = validateAndResolveTextModel({
+          inst,
+          models: baseModels,
+          capKey,
+          capability,
+          requestedModelId,
+          explicitModelOverride,
+          strictFreeOnly,
+        });
+        if (validated) {
+          candidateModelIds = [validated];
+        }
+      } else {
+        let catalog = baseModels;
+        let ranked = rankAndSelectModelsForRequest({
+          uid,
+          instance: inst,
+          credentialFingerprint: credFp,
+          models: catalog,
+          capability: capability === "document_analysis" ? "document_analysis" : capKey,
+          requiredContextTokens,
+          strictFreeOnly,
+          allowReasoningChatFallback: capability === "reasoning",
+          allowDocumentChatFallback: capability === "document_analysis",
+        });
+
+        const cacheStatus = getModelCatalogCacheStatus(uid, inst.instanceId);
+        const shouldRefreshCatalog =
+          ranked.length === 0 ||
+          (cacheStatus.fetchedAtMs !== null && cacheStatus.isStale);
+
+        if (shouldRefreshCatalog) {
+          try {
+            catalog = await discoverInstanceModels({
+              uid,
+              instance: inst,
+              apiKey,
+              signal,
+            });
+            ranked = rankAndSelectModelsForRequest({
+              uid,
+              instance: inst,
+              credentialFingerprint: credFp,
+              models: catalog,
+              capability: capability === "document_analysis" ? "document_analysis" : capKey,
+              requiredContextTokens,
+              strictFreeOnly,
+              allowReasoningChatFallback: capability === "reasoning",
+              allowDocumentChatFallback: capability === "document_analysis",
+            });
+          } catch {
+            // Keep existing ranked catalog on discovery failure
+          }
+        }
+        candidateModelIds = ranked.map((m) => m.id).slice(0, 6);
+      }
+
+      if (candidateModelIds.length === 0) {
+        const noModelErr = new ProviderRequestError(
+          `No compatible ${capability.replace("_", " ")} model was discovered for ${inst.displayName}. Refresh models in Settings → API Keys.`,
+          { errorType: "model", statusCode: 404 }
+        );
+        lastSlotError = noModelErr;
+        continue;
+      }
+
+      // Intra-provider model failover with one-time forced catalog refresh on HTTP 404
+      let hasRefreshedOn404 = false;
+      const attemptedModels = new Set<string>();
+      for (let mIdx = 0; mIdx < candidateModelIds.length; mIdx += 1) {
+        const modelToUse = candidateModelIds[mIdx];
+        if (attemptedModels.has(modelToUse)) continue;
+        attemptedModels.add(modelToUse);
+        const attemptStart = Date.now();
+        const execOpts: GenerateResponseOptions = {
+          requiredCapability: capability === "chat" ? "text_chat" : capability,
+          preferredModelId: modelToUse || undefined,
+          onStreamText: streamGuard.wrappedCallback,
+        };
+
+        try {
+          const res = await executeSingleModelAttempt({
+            inst,
+            apiKey,
+            modelToUse,
+            execOpts,
+          });
+          const latencyMs = Date.now() - attemptStart;
+          const actualModelId = res.modelId || modelToUse;
+
+          recordSlotSuccess(uid, quotaId, res.rateLimitHeaders || undefined);
+          recordModelSuccess({
+            uid,
+            instanceId: inst.instanceId,
+            credentialFingerprint: credFp,
+            modelId: actualModelId,
+            latencyMs,
+          });
+          recordTargetSuccess({
+            uid,
+            targetId: inst.instanceId,
+            label: inst.displayName,
+            category: targetCategory,
+            latencyMs,
+          });
+          recordDiagnosticEvent(uid, {
+            targetId: inst.instanceId,
+            targetLabel: inst.displayName,
+            modelId: actualModelId,
+            capability,
+            outcome: mIdx > 0 ? "fallback" : "success",
+            latencyMs,
+            message:
+              mIdx > 0
+                ? `Switched within ${inst.displayName} to ${actualModelId}.`
+                : `Completed via ${inst.displayName} (${actualModelId}).`,
+          });
           return {
             reply: res.reply,
-            modelId: res.modelId || modelToUse || "gemini",
+            modelId: actualModelId,
             slotUsed: slot.slotId,
+            isAuto: isAutoMode,
           };
-        }
+        } catch (err) {
+          if ((err instanceof DOMException || err instanceof Error) && err.name === "AbortError") {
+            throw err;
+          }
+          const classified = classifyRoutingFailure(err);
+          const latencyMs = Date.now() - attemptStart;
+          const typedErr =
+            err instanceof ProviderRequestError
+              ? err
+              : new ProviderRequestError(classified.message, {
+                  errorType:
+                    classified.category === "invalid_credentials"
+                      ? "auth"
+                      : classified.category === "rate_limited"
+                        ? "quota"
+                        : classified.category === "bad_request"
+                          ? "unsupported"
+                          : classified.category === "model_unavailable"
+                            ? "model"
+                            : classified.category === "network" ||
+                                classified.category === "timeout"
+                              ? "network"
+                              : "other",
+                  statusCode: classified.statusCode,
+                });
 
-        if (!modelToUse && inst.protocol !== "custom_http") {
-          const discovered = await discoverInstanceModels({
+          // Mark the specific model's health/cooldown without poisoning healthy sibling models
+          if (
+            classified.category === "model_unavailable" ||
+            classified.category === "rate_limited" ||
+            classified.category === "server_error" ||
+            classified.category === "timeout"
+          ) {
+            recordModelFailure({
+              uid,
+              instanceId: inst.instanceId,
+              credentialFingerprint: credFp,
+              modelId: modelToUse,
+              category: classified.category,
+              message: classified.message,
+              retryAfterMs: classified.retryAfterMs,
+            });
+          }
+
+          recordDiagnosticEvent(uid, {
+            targetId: inst.instanceId,
+            targetLabel: inst.displayName,
+            modelId: modelToUse || "auto",
+            capability,
+            outcome: streamGuard.hasEmittedAnyChunk()
+              ? "partial_stream_stop"
+              : "error",
+            latencyMs,
+            statusCode: classified.statusCode,
+            errorCategory: classified.category,
+            message: streamGuard.hasEmittedAnyChunk()
+              ? `Stream interrupted after partial output (${classified.category}). Stopped to prevent duplicate text.`
+              : classified.message,
+          });
+
+          // Non-duplication guard: NEVER retry or rotate after partial chunks already streamed to UI
+          if (streamGuard.hasEmittedAnyChunk()) {
+            throw new ProviderRequestError(
+              `${classified.message} (Partial reply preserved; retry skipped to prevent duplicate text.)`,
+              { errorType: typedErr.errorType, statusCode: typedErr.statusCode }
+            );
+          }
+
+          lastSlotError = typedErr;
+
+          // HTTP 404 model_unavailable recovery: refresh discovery ONCE and pick another compatible model
+          if (
+            isAutoMode &&
+            classified.category === "model_unavailable" &&
+            !hasRefreshedOn404 &&
+            inst.protocol !== "custom_http"
+          ) {
+            hasRefreshedOn404 = true;
+            try {
+              const refreshed = await discoverInstanceModels({
+                uid,
+                instance: inst,
+                apiKey,
+                forceRefresh: true,
+                signal,
+              });
+              const reranked = rankAndSelectModelsForRequest({
+                uid,
+                instance: inst,
+                credentialFingerprint: credFp,
+                models: refreshed,
+                capability:
+                  capability === "document_analysis" ? "document_analysis" : capKey,
+                requiredContextTokens,
+                strictFreeOnly,
+                excludedModelIds: attemptedModels,
+                allowReasoningChatFallback: capability === "reasoning",
+                allowDocumentChatFallback: capability === "document_analysis",
+              });
+              const freshIds = reranked.map((m) => m.id).slice(0, 6);
+              if (freshIds.length > 0) {
+                candidateModelIds.splice(
+                  mIdx + 1,
+                  candidateModelIds.length - (mIdx + 1),
+                  ...freshIds
+                );
+              }
+            } catch {
+              // Refresh failure preserves prior cache and proceeds with remaining candidates
+            }
+          }
+
+          // On model-specific failure within Auto mode, try next compatible model on SAME provider first!
+          const hasUnattemptedCandidate = candidateModelIds
+            .slice(mIdx + 1)
+            .some((id) => !attemptedModels.has(id));
+          const canTryNextModelOnSameProvider =
+            isAutoMode &&
+            hasUnattemptedCandidate &&
+            (classified.category === "model_unavailable" ||
+              classified.category === "rate_limited" ||
+              classified.category === "server_error" ||
+              classified.category === "timeout");
+
+          if (canTryNextModelOnSameProvider) {
+            continue;
+          }
+
+          // Otherwise record slot/target failure and decide whether to rotate API key slot
+          if (typedErr.errorType !== "unsupported") {
+            recordSlotFailure(uid, quotaId, {
+              errorType: typedErr.errorType,
+              message: typedErr.message,
+              retryAfterHeader: typedErr.retryAfterHeader,
+              rateLimitHeaders: typedErr.rateLimitHeaders,
+            });
+          }
+          recordTargetFailure({
             uid,
-            instance: inst,
-            apiKey,
-            signal,
-          }).catch(() => models);
-          const picked = selectDefaultModelForCapability(discovered, capKey, {
-            strictFreeOnly,
+            targetId: inst.instanceId,
+            label: inst.displayName,
+            category: targetCategory,
+            failure: classified,
+            latencyMs,
           });
-          if (picked) {
-            modelToUse = picked.id;
+
+          if (classified.shouldRotateKey) {
+            break; // advance outer slot loop to next API key
           }
-        }
-
-        if (!modelToUse && inst.protocol !== "custom_http") {
-          throw new ProviderRequestError(
-            `No compatible ${capability} model was discovered for ${inst.displayName}. Select or sync models in Settings.`,
-            { errorType: "model", statusCode: 404 }
-          );
-        }
-
-        if (inst.protocol === "openrouter") {
-          const res = await executeOpenRouterChat({
-            baseUrl: inst.baseUrl,
-            apiKey,
-            modelId: modelToUse,
-            messages,
-            systemInstruction,
-            signal,
-            options: execOpts,
-          });
-          recordSlotSuccess(uid, quotaId, res.rateLimitHeaders);
-          return { reply: res.reply, modelId: res.modelId, slotUsed: slot.slotId };
-        }
-
-        if (inst.protocol === "anthropic_messages") {
-          const res = await executeAnthropicMessages({
-            baseUrl: inst.baseUrl,
-            apiKey,
-            modelId: modelToUse,
-            messages,
-            systemInstruction,
-            signal,
-            options: execOpts,
-          });
-          recordSlotSuccess(uid, quotaId, res.rateLimitHeaders);
-          return { reply: res.reply, modelId: res.modelId, slotUsed: slot.slotId };
-        }
-
-        if (inst.protocol === "cloudflare_workers_ai") {
-          const res = await executeCloudflareWorkersChat({
-            accountId: inst.accountId,
-            apiKey,
-            modelId: modelToUse,
-            messages,
-            systemInstruction,
-            signal,
-            options: execOpts,
-          });
-          recordSlotSuccess(uid, quotaId);
-          return { reply: res.reply, modelId: res.modelId, slotUsed: slot.slotId };
-        }
-
-        if (inst.protocol === "custom_http") {
-          if (!inst.customHttp?.endpointUrl) {
-            throw new ProviderRequestError(
-              `${inst.displayName} Custom HTTP endpoint URL is missing.`,
-              { errorType: "unsupported", statusCode: 400 }
-            );
-          }
-          const lastUser = [...messages].reverse().find((m) => m.role === "user");
-          const res = await executeCustomHttpRequest({
-            config: inst.customHttp,
-            apiKey,
-            providerName: inst.displayName,
-            modelId: modelToUse || "custom",
-            prompt: lastUser?.content || "",
-            systemInstruction,
-            messages,
-            signal,
-          });
-          const text = (res.text || "").trim();
-          if (!text) {
-            throw new ProviderRequestError(
-              `${inst.displayName} returned an empty response.`,
-              { errorType: "other" }
-            );
-          }
-          onStreamText?.(text, text);
-          recordSlotSuccess(uid, quotaId);
-          return {
-            reply: text,
-            modelId: modelToUse || "custom_http",
-            slotUsed: slot.slotId,
-          };
-        }
-
-        // OpenAI Chat / Responses / HF Router / Groq / DeepSeek / Mistral / Together / Fireworks / OpenAI-Compatible
-        const res = await executeOpenAICompatibleChat({
-          baseUrl: inst.baseUrl,
-          apiKey,
-          providerName: inst.displayName,
-          modelId: modelToUse,
-          protocol: inst.protocol,
-          messages,
-          systemInstruction,
-          signal,
-          options: execOpts,
-        });
-        recordSlotSuccess(uid, quotaId, res.rateLimitHeaders);
-        return { reply: res.reply, modelId: res.modelId, slotUsed: slot.slotId };
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          throw err;
-        }
-        const typedErr =
-          err instanceof ProviderRequestError
-            ? err
-            : new ProviderRequestError(
-                err instanceof Error ? sanitizeSecretString(err.message) : "Request failed.",
-                { errorType: "other" }
-              );
-        if (typedErr.errorType !== "unsupported") {
-          recordSlotFailure(uid, quotaId, {
-            errorType: typedErr.errorType,
-            message: typedErr.message,
-            retryAfterHeader: typedErr.retryAfterHeader,
-            rateLimitHeaders: typedErr.rateLimitHeaders,
-          });
-        }
-        lastSlotError = typedErr;
-        // Rotate to next API key slot only on auth or rate-limit/quota errors
-        if (typedErr.errorType !== "auth" && typedErr.errorType !== "quota") {
           throw typedErr;
         }
       }
@@ -2479,6 +2823,7 @@ export async function executeUniversalTextCapability(params: {
     throw new Error(`Configured provider "${primaryInstanceId}" was not found.`);
   }
 
+  const routingPrefs = getRoutingPreferences(uid);
   const trimmedOverrideModel = overrideModelId?.trim() || "";
   const effectiveRequestedModel =
     trimmedOverrideModel ||
@@ -2486,84 +2831,101 @@ export async function executeUniversalTextCapability(params: {
       ? binding.modelId
       : "");
 
+  const shouldBuildFailoverChain =
+    !overrideInstanceId && routingPrefs.autoFailoverEnabled && binding.allowFallback;
+
+  const orderedCandidates = shouldBuildFailoverChain
+    ? buildOrderedRoutingCandidates({
+        uid,
+        instances,
+        primaryInstanceId: primaryInst.instanceId,
+        prefs: routingPrefs,
+        filterEligible: (inst) => {
+          if (!inst.capabilities[capKey]) return false;
+          if (inst.requiresApiKey && !inst.keySlots.some((s) => s.enabled && s.hasKey)) {
+            return false;
+          }
+          if (strictFreeOnly) {
+            const freeModels = filterModelsByCapability(
+              getMergedModelsForInstance(uid, inst),
+              capKey,
+              { freeOnly: true }
+            );
+            return freeModels.length > 0;
+          }
+          return true;
+        },
+      })
+    : [primaryInst];
+
+  const targetChain =
+    orderedCandidates.length > 0 ? orderedCandidates : [primaryInst];
   let primaryError: Error | null = null;
-  try {
-    const primaryRes = await executeOnInstance(
-      primaryInst,
-      effectiveRequestedModel,
-      Boolean(trimmedOverrideModel)
-    );
-    return {
-      reply: primaryRes.reply,
-      instanceId: primaryInst.instanceId,
-      providerType: primaryInst.providerType,
-      providerLabel: primaryInst.displayName,
-      modelId: primaryRes.modelId,
-      slotUsed: primaryRes.slotUsed,
-      fallbackUsed: false,
-    };
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      throw err;
-    }
-    primaryError = err instanceof Error ? err : new Error(String(err));
-  }
+  let lastChainError: Error | null = null;
 
-  const typedPrimary = primaryError as ProviderRequestError;
-  const isQuotaOrAuth =
-    typedPrimary?.errorType === "quota" ||
-    typedPrimary?.errorType === "auth" ||
-    typedPrimary?.statusCode === 429 ||
-    typedPrimary?.statusCode === 402 ||
-    typedPrimary?.statusCode === 401 ||
-    typedPrimary?.statusCode === 403;
-
-  // Strict Free Protection: never fall back from a free-tier failure to a paid model
-  if (strictFreeOnly && isQuotaOrAuth) {
-    throw primaryError;
-  }
-
-  const allowFallback =
-    Boolean(binding.allowFallback) &&
-    !overrideInstanceId &&
-    (typedPrimary?.errorType === "quota" ||
-      typedPrimary?.errorType === "unsupported" ||
-      typedPrimary?.errorType === "network");
-
-  if (allowFallback) {
-    for (const candidate of instances) {
-      if (candidate.instanceId === primaryInst.instanceId || !candidate.enabled) {
-        continue;
+  for (let idx = 0; idx < targetChain.length; idx += 1) {
+    const candidate = targetChain[idx];
+    const isPrimary = idx === 0 && candidate.instanceId === primaryInst.instanceId;
+    try {
+      const res = await executeOnInstance(
+        candidate,
+        isPrimary ? effectiveRequestedModel : undefined,
+        isPrimary && Boolean(trimmedOverrideModel)
+      );
+      if (idx > 0) {
+        recordDiagnosticEvent(uid, {
+          targetId: candidate.instanceId,
+          targetLabel: candidate.displayName,
+          modelId: res.modelId,
+          capability,
+          outcome: "fallback",
+          latencyMs: 0,
+          message: `Automatically routed from ${primaryInst.displayName} to ${candidate.displayName} (${res.modelId}).`,
+        });
       }
-      if (!candidate.capabilities[capKey]) continue;
-      if (strictFreeOnly) {
-        const freeModels = filterModelsByCapability(
-          getMergedModelsForInstance(uid, candidate),
-          capKey,
-          { freeOnly: true }
-        );
-        if (freeModels.length === 0) continue;
+      recordLastRuntimeSelection(uid, capability, {
+        instanceId: candidate.instanceId,
+        providerLabel: candidate.displayName,
+        modelId: res.modelId,
+        isAuto: res.isAuto,
+        fallbackUsed: idx > 0,
+      });
+      return {
+        reply: res.reply,
+        instanceId: candidate.instanceId,
+        providerType: candidate.providerType,
+        providerLabel: candidate.displayName,
+        modelId: res.modelId,
+        slotUsed: res.slotUsed,
+        fallbackUsed: idx > 0,
+      };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw err;
       }
-      try {
-        const fbRes = await executeOnInstance(candidate);
-        return {
-          reply: fbRes.reply,
-          instanceId: candidate.instanceId,
-          providerType: candidate.providerType,
-          providerLabel: candidate.displayName,
-          modelId: fbRes.modelId,
-          slotUsed: fbRes.slotUsed,
-          fallbackUsed: true,
-        };
-      } catch (fbErr) {
-        if (fbErr instanceof DOMException && fbErr.name === "AbortError") {
-          throw fbErr;
-        }
+      const errObj = err instanceof Error ? err : new Error(String(err));
+      if (!primaryError) primaryError = errObj;
+      lastChainError = errObj;
+
+      // Do not fail over after partial output or when failover is explicitly disallowed
+      const msg = errObj.message || "";
+      if (msg.includes("Partial reply preserved")) {
+        throw errObj;
+      }
+      const classified = classifyRoutingFailure(errObj);
+      if (overrideInstanceId || !routingPrefs.autoFailoverEnabled || !binding.allowFallback) {
+        throw errObj;
+      }
+      if (!classified.shouldFailoverTarget) {
+        throw errObj;
+      }
+      if (strictFreeOnly && (classified.category === "rate_limited" || classified.category === "invalid_credentials" || classified.category === "forbidden")) {
+        throw errObj;
       }
     }
   }
 
-  throw primaryError;
+  throw primaryError || lastChainError || new Error("No AI provider could complete this request.");
 }
 
 export async function executeUniversalEmbeddings(params: {
@@ -2585,15 +2947,6 @@ export async function executeUniversalEmbeddings(params: {
   if (!inst || !inst.enabled) {
     throw new Error(`Embeddings provider "${targetId}" is not available or disabled.`);
   }
-  const modelId =
-    params.overrideModelId ||
-    capDefaults.embeddings.modelId ||
-    selectDefaultModelForCapability(
-      getMergedModelsForInstance(params.uid, inst),
-      "embeddings"
-    )?.id ||
-    "text-embedding-3-small";
-
   const slots = await resolveOrderedExecutionSlots(params.uid, inst);
   if (slots.length === 0) {
     throw new Error(
@@ -2601,6 +2954,28 @@ export async function executeUniversalEmbeddings(params: {
     );
   }
   const { slot, apiKey, quotaId } = slots[0];
+  const explicitModel = !isAutoModelSelection(params.overrideModelId)
+    ? params.overrideModelId!.trim()
+    : !isAutoModelSelection(capDefaults.embeddings.modelId)
+      ? capDefaults.embeddings.modelId.trim()
+      : "";
+  let modelId = explicitModel;
+  if (!modelId) {
+    const discovered = await discoverInstanceModels({
+      uid: params.uid,
+      instance: inst,
+      apiKey,
+      signal: params.signal,
+    }).catch(() => getMergedModelsForInstance(params.uid, inst));
+    modelId =
+      selectDefaultModelForCapability(discovered, "embeddings")?.id || "";
+  }
+  if (!modelId) {
+    throw new ProviderRequestError(
+      `No compatible embeddings model was discovered for ${inst.displayName}. Refresh models in Settings.`,
+      { errorType: "model", statusCode: 404 }
+    );
+  }
   try {
     const out = await createOpenAICompatibleEmbeddings({
       baseUrl: inst.baseUrl,
@@ -2685,7 +3060,31 @@ export async function executeUniversalDirectImageGeneration(params: {
       let rawImages: Array<{ dataUrl: string; mimeType: string }> = [];
       let usedModelId = modelId;
 
-      if (inst.providerType === "openrouter" || inst.protocol === "openrouter") {
+      if (inst.providerType === "gemini" || inst.protocol === "gemini_direct") {
+        let geminiImageModel = modelId;
+        if (!geminiImageModel) {
+          const discovered = await discoverInstanceModels({
+            uid: params.uid,
+            instance: inst,
+            apiKey,
+            signal: params.signal,
+          }).catch(() => models);
+          geminiImageModel =
+            selectDefaultModelForCapability(discovered, "image_generation")?.id || "";
+        }
+        const res = await executeDirectGeminiImageGeneration({
+          baseUrl: inst.baseUrl,
+          apiKey,
+          modelId: geminiImageModel,
+          prompt: params.prompt,
+          aspectRatio: params.aspectRatio,
+          referenceImageBase64: params.referenceImage?.base64Data,
+          referenceMimeType: params.referenceImage?.mimeType,
+          signal: params.signal,
+        });
+        rawImages = [{ dataUrl: res.dataUrl, mimeType: res.mimeType }];
+        usedModelId = res.modelId;
+      } else if (inst.providerType === "openrouter" || inst.protocol === "openrouter") {
         const res = await generateOpenRouterImage({
           baseUrl: inst.baseUrl,
           apiKey,
@@ -2843,16 +3242,31 @@ export async function transcribeWithUniversalStt(params: {
       `${inst.displayName} API key is required for speech transcription.`
     );
   }
-  const modelId =
+  const { slot, apiKey, quotaId } = slots[0];
+  let modelId = (
     params.overrideModelId ||
     capDefaults.stt.modelId ||
     selectDefaultModelForCapability(
       getMergedModelsForInstance(params.uid, inst),
       "stt"
     )?.id ||
-    (inst.providerType === "groq" ? "whisper-large-v3-turbo" : "whisper-1");
-
-  const { slot, apiKey, quotaId } = slots[0];
+    ""
+  ).trim();
+  if (!modelId) {
+    const discovered = await discoverInstanceModels({
+      uid: params.uid,
+      instance: inst,
+      apiKey,
+      signal: params.signal,
+    }).catch(() => getMergedModelsForInstance(params.uid, inst));
+    modelId = selectDefaultModelForCapability(discovered, "stt")?.id || "";
+  }
+  if (!modelId) {
+    throw new ProviderRequestError(
+      `No compatible STT model was discovered for ${inst.displayName}. Refresh models in Settings.`,
+      { errorType: "model", statusCode: 404 }
+    );
+  }
   try {
     const out = await transcribeOpenAICompatibleAudio({
       baseUrl: inst.baseUrl,
@@ -2900,12 +3314,49 @@ export async function synthesizeWithUniversalTts(params: {
   let lastErr: Error | null = null;
   for (const { apiKey, quotaId } of slots) {
     try {
+      let ttsModelId = (params.modelId || "").trim();
+      if (
+        !ttsModelId &&
+        inst.protocol !== "elevenlabs_tts" &&
+        inst.providerType !== "elevenlabs"
+      ) {
+        const merged = getMergedModelsForInstance(params.uid, inst);
+        ttsModelId = selectDefaultModelForCapability(merged, "tts")?.id || "";
+        if (!ttsModelId) {
+          const discovered = await discoverInstanceModels({
+            uid: params.uid,
+            instance: inst,
+            apiKey,
+            signal: params.signal,
+          }).catch(() => merged);
+          ttsModelId =
+            selectDefaultModelForCapability(discovered, "tts")?.id || "";
+        }
+      }
+      let ttsVoiceId = (params.voice || params.modelId || "").trim();
+      if (
+        !ttsVoiceId &&
+        (inst.protocol === "elevenlabs_tts" || inst.providerType === "elevenlabs")
+      ) {
+        const merged = getMergedModelsForInstance(params.uid, inst);
+        ttsVoiceId = selectDefaultModelForCapability(merged, "tts")?.id || "";
+        if (!ttsVoiceId) {
+          const discovered = await discoverInstanceModels({
+            uid: params.uid,
+            instance: inst,
+            apiKey,
+            signal: params.signal,
+          }).catch(() => merged);
+          ttsVoiceId =
+            selectDefaultModelForCapability(discovered, "tts")?.id || "";
+        }
+      }
       const out =
         inst.protocol === "elevenlabs_tts" || inst.providerType === "elevenlabs"
           ? await synthesizeElevenLabsTts({
               baseUrl: inst.baseUrl,
               apiKey,
-              voiceId: params.voice || params.modelId || "EXAVITQu4vr4xnSDxMaL",
+              voiceId: ttsVoiceId,
               text: params.text,
               speed: params.speed,
               signal: params.signal,
@@ -2914,7 +3365,7 @@ export async function synthesizeWithUniversalTts(params: {
               baseUrl: inst.baseUrl,
               apiKey,
               providerName: inst.displayName,
-              modelId: params.modelId,
+              modelId: ttsModelId,
               voice: params.voice,
               text: params.text,
               speed: params.speed,

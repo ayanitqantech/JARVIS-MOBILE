@@ -38,7 +38,18 @@ import {
   formatBytesCompact,
   getStorageUsageReport,
 } from "../services/storageBudgetService";
+import {
+  getDurableStorageStats,
+  type DurableStorageStats,
+} from "../services/storage/sqliteStore";
+import {
+  getLastCloudSyncMs,
+  isCloudSyncEnabled,
+  runIncrementalCloudSync,
+  setCloudSyncEnabled,
+} from "../services/sync/cloudSyncService";
 import type {
+  AccentColorPreset,
   AssistantSettings,
   AuthenticatedUser,
   CapabilityDefaultsMap,
@@ -51,20 +62,22 @@ import type {
   VoiceApiSettings,
   VoiceProfile,
 } from "../types/jarvis";
+import { ApiManagementHub } from "./settings/ApiManagementHub";
 import { AppUpdatePanel } from "./settings/AppUpdatePanel";
 import { BackupRestorePanel } from "./settings/BackupRestorePanel";
 import { CustomInstructionsPanel } from "./settings/CustomInstructionsPanel";
 import { ImageFileSettingsPanel } from "./settings/ImageFileSettingsPanel";
 import { MemorySettingsPanel } from "./settings/MemorySettingsPanel";
 import { NeuralManagementPanel } from "./settings/NeuralManagementPanel";
-import { UniversalProvidersPanel } from "./settings/UniversalProvidersPanel";
 import { VoiceApiSettingsPanel } from "./settings/VoiceApiSettingsPanel";
 
 interface SettingsViewProps {
   user: AuthenticatedUser;
   settings: AssistantSettings;
   colorMode?: UiColorMode;
+  accentColor?: AccentColorPreset;
   onChangeColorMode?: (mode: UiColorMode) => void;
+  onChangeAccentColor?: (accent: AccentColorPreset) => void;
   providers: PublicProviderView[];
   providersLoading: boolean;
   providersError: string | null;
@@ -109,8 +122,10 @@ interface SettingsViewProps {
 export function SettingsView({
   user,
   settings,
-  colorMode = "dark",
+  colorMode = "light",
+  accentColor = "indigo",
   onChangeColorMode,
+  onChangeAccentColor,
   providers,
   capabilityDefaults,
   section,
@@ -145,6 +160,12 @@ export function SettingsView({
   const [keystoreDiagnostics, setKeystoreDiagnostics] =
     useState<KeystoreDiagnosticsReport | null>(null);
   const [clearingSlotKey, setClearingSlotKey] = useState<string | null>(null);
+  const [durableStats, setDurableStats] = useState<DurableStorageStats | null>(null);
+  const [cloudSyncOn, setCloudSyncOn] = useState<boolean>(() =>
+    isCloudSyncEnabled(user.uid)
+  );
+  const [syncingNow, setSyncingNow] = useState(false);
+  const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
   const universalModalCloseRef = useRef<(() => boolean) | null>(null);
 
   const refreshKeystoreDiagnostics = useCallback(() => {
@@ -155,8 +176,14 @@ export function SettingsView({
 
   useEffect(() => {
     setRetentionPolicy(getNeuralSettings(user.uid).signOutRetentionPolicy);
+    setCloudSyncOn(isCloudSyncEnabled(user.uid));
     if (section === "ai_provider" || section === "privacy") {
       refreshKeystoreDiagnostics();
+    }
+    if (section === "privacy" || section === "history") {
+      void getDurableStorageStats(user.uid)
+        .then(setDurableStats)
+        .catch(() => {});
     }
   }, [section, user.uid, refreshKeystoreDiagnostics]);
 
@@ -286,11 +313,13 @@ export function SettingsView({
     {
       id: "appearance",
       label: "Appearance",
-      subtitle: `${colorMode === "light" ? "Light" : "Dark"} mode · ${
-        settings.appearanceTheme === "obsidian"
-          ? "Deep Obsidian"
-          : "Midnight Sapphire"
-      }`,
+      subtitle: `${
+        colorMode === "system"
+          ? "System"
+          : colorMode === "dark"
+            ? "Dark"
+            : "Light"
+      } mode · ${accentColor.charAt(0).toUpperCase() + accentColor.slice(1)} accent`,
       icon: Palette,
     },
     {
@@ -307,14 +336,19 @@ export function SettingsView({
     },
   ];
 
-  const isLightShellSection = section === "main" || section === "appearance";
+  const isLightShellSection =
+    section === "main" ||
+    section === "appearance" ||
+    section === "ai_provider" ||
+    section === "history" ||
+    section === "privacy";
 
   return (
     <div
       className={`flex h-full w-full flex-col overflow-hidden ${
         isLightShellSection
-          ? "bg-white text-zinc-900 dark:bg-[#111215] dark:text-zinc-100"
-          : "bg-[#030914] text-slate-100"
+          ? "bg-[#F6F8FC] text-[#111827] dark:bg-[#0B1120] dark:text-[#F1F5F9]"
+          : "bg-[#0F172A] text-slate-100"
       }`}
     >
       {/* Mobile Settings Top Bar */}
@@ -475,7 +509,7 @@ export function SettingsView({
                 </div>
               )}
 
-            <UniversalProvidersPanel
+            <ApiManagementHub
               uid={user.uid}
               closeModalRef={universalModalCloseRef}
               onStateChanged={() => {
@@ -533,67 +567,71 @@ export function SettingsView({
 
         {section === "appearance" && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 dark:border-white/10 dark:bg-[#17191e]">
-              <p className="text-sm font-medium text-zinc-950 dark:text-white">
-                Color Theme
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#1E293B]">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Theme Mode
               </p>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => onChangeColorMode?.("light")}
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                    colorMode === "light"
-                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
-                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
-                  }`}
-                >
-                  Light
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeColorMode?.("dark")}
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                    colorMode === "dark"
-                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
-                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
-                  }`}
-                >
-                  Dark
-                </button>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { mode: "light", label: "Light" },
+                    { mode: "dark", label: "Dark" },
+                    { mode: "system", label: "System" },
+                  ] as const
+                ).map(({ mode, label }) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      onChangeColorMode?.(mode);
+                      onUpdateSettings({ appearanceTheme: mode });
+                    }}
+                    className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
+                      colorMode === mode
+                        ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)] text-white"
+                        : "border-[#E5E7EB] bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0F172A] dark:text-slate-300"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-3 dark:border-white/10 dark:bg-[#17191e]">
-              <p className="text-sm font-medium text-zinc-950 dark:text-white">
-                Dark Accent Profile
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#1E293B]">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Accent Color
               </p>
-              <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ appearanceTheme: "midnight" })
-                  }
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                    settings.appearanceTheme === "midnight"
-                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
-                      : "border-zinc-200 bg-white text-zinc-700 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
-                  }`}
-                >
-                  Midnight Sapphire
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateSettings({ appearanceTheme: "obsidian" })
-                  }
-                  className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                    settings.appearanceTheme === "obsidian"
-                      ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950"
-                      : "border-zinc-200 bg-white text-zinc-700 dark:border-white/10 dark:bg-[#111215] dark:text-zinc-300"
-                  }`}
-                >
-                  Deep Obsidian
-                </button>
+              <div className="grid grid-cols-5 gap-2">
+                {(
+                  [
+                    { id: "indigo", label: "Indigo", hex: "#4F46E5" },
+                    { id: "blue", label: "Blue", hex: "#2563EB" },
+                    { id: "teal", label: "Teal", hex: "#0D9488" },
+                    { id: "emerald", label: "Green", hex: "#059669" },
+                    { id: "violet", label: "Violet", hex: "#7C3AED" },
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      onChangeAccentColor?.(preset.id);
+                      onUpdateSettings({ accentColor: preset.id });
+                    }}
+                    className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-[11px] font-medium transition-colors ${
+                      accentColor === preset.id
+                        ? "border-[var(--jarvis-accent)] bg-indigo-50/70 text-slate-900 dark:bg-indigo-500/15 dark:text-white"
+                        : "border-[#E5E7EB] bg-[#F8FAFC] text-slate-600 dark:border-white/10 dark:bg-[#0F172A] dark:text-slate-400"
+                    }`}
+                  >
+                    <span
+                      className="h-5 w-5 rounded-full shadow-xs"
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -619,13 +657,13 @@ export function SettingsView({
 
         {section === "history" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#081326] p-4">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-white p-4 dark:border-white/10 dark:bg-[#1E293B]">
               <div>
-                <p className="text-sm font-medium text-white">
+                <p className="text-sm font-medium text-slate-900 dark:text-white">
                   Save Chat History
                 </p>
-                <p className="text-xs text-slate-400">
-                  Sync conversations privately to your verified account
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Store conversations locally (and sync if Cloud Sync is enabled)
                 </p>
               </div>
               <SwitchButton
@@ -639,12 +677,12 @@ export function SettingsView({
               />
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#1E293B]">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-300">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
                   Context Window Length
                 </span>
-                <span className="font-mono text-sky-300">
+                <span className="font-mono font-semibold text-[var(--jarvis-accent)]">
                   {settings.maxMemoryFragments} messages
                 </span>
               </div>
@@ -658,14 +696,14 @@ export function SettingsView({
                     maxMemoryFragments: Number(e.target.value),
                   })
                 }
-                className="w-full accent-sky-400"
+                className="w-full accent-[var(--jarvis-accent)]"
               />
             </div>
 
             <button
               type="button"
               onClick={() => setConfirmClearOpen(true)}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-200 hover:bg-rose-500/20 transition-colors"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200 dark:hover:bg-rose-500/20 transition-colors"
             >
               <Trash2 className="h-4 w-4" />
               <span>Clear All Chat History</span>
@@ -675,23 +713,110 @@ export function SettingsView({
 
         {section === "privacy" && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3 text-xs text-slate-300 leading-relaxed">
-              <p className="text-sm font-medium text-white">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 text-xs text-slate-600 leading-relaxed dark:border-white/10 dark:bg-[#1E293B] dark:text-slate-300">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Optional Cloud Sync (Firestore)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Off by default. Chats always save locally in{" "}
+                    {durableStats?.backend === "capacitor_sqlite"
+                      ? "SQLite"
+                      : "local browser storage"}
+                    .
+                  </p>
+                </div>
+                <SwitchButton
+                  checked={cloudSyncOn}
+                  label="Toggle optional cloud sync"
+                  onClick={() => {
+                    const next = !cloudSyncOn;
+                    setCloudSyncEnabled(user.uid, next);
+                    setCloudSyncOn(next);
+                    setSyncStatusMsg(
+                      next ? "Cloud sync enabled." : "Local-only storage active."
+                    );
+                  }}
+                />
+              </div>
+              {cloudSyncOn && (
+                <div className="flex items-center justify-between gap-2 border-t border-[#E5E7EB] pt-2.5 dark:border-white/10">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {getLastCloudSyncMs(user.uid)
+                      ? `Last synced ${new Date(getLastCloudSyncMs(user.uid)!).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}`
+                      : "Not synced yet"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={syncingNow}
+                    onClick={() => {
+                      setSyncingNow(true);
+                      void runIncrementalCloudSync(user.uid)
+                        .then((r) => {
+                          setSyncStatusMsg(
+                            r.error
+                              ? `Sync error: ${r.error}`
+                              : `Synced (${r.pushed} pushed, ${r.pulled} pulled).`
+                          );
+                        })
+                        .finally(() => setSyncingNow(false));
+                    }}
+                    className="rounded-xl bg-[var(--jarvis-accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                  >
+                    {syncingNow ? "Syncing…" : "Sync Now"}
+                  </button>
+                </div>
+              )}
+              {syncStatusMsg && (
+                <p className="text-[11px] font-medium text-[var(--jarvis-accent)]">
+                  {syncStatusMsg}
+                </p>
+              )}
+            </div>
+
+            {durableStats && (
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-1.5 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+                <div className="flex items-center justify-between">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Local Database ({durableStats.backend === "capacitor_sqlite" ? "SQLite" : "IndexedDB"})
+                  </p>
+                  <span className="font-mono text-[11px] text-[var(--jarvis-accent)]">
+                    {formatBytesCompact(durableStats.estimatedBytes)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                  <span>Saved Conversations</span>
+                  <span className="font-mono tabular-nums">{durableStats.threadsCount}</span>
+                </div>
+                <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                  <span>Saved Messages</span>
+                  <span className="font-mono tabular-nums">{durableStats.messagesCount}</span>
+                </div>
+                <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                  <span>Pending Sync Queue</span>
+                  <span className="font-mono tabular-nums">{durableStats.pendingSyncCount}</span>
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-2 text-xs text-slate-600 leading-relaxed dark:border-white/10 dark:bg-[#1E293B] dark:text-slate-300">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
                 Account Isolation &amp; Credential Protection
               </p>
               <p>
-                Your profile, memories, custom instructions, quota metrics, and backups are strictly namespaced to your Firebase Authentication UID and cannot be read by another signed-in account on the same device.
-              </p>
-              <p>
-                API keys are stored exclusively on-device using hardware-backed secure storage (Apple Keychain on iOS, Android Keystore on Android, or browser tab session memory in web preview). They are never written to Firestore or included in any backup file.
+                API keys are stored exclusively on-device using hardware-backed secure storage (Apple Keychain on iOS, Android Keystore on Android, or session memory in web preview). They are never written to SQLite, Firestore, or backups.
               </p>
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3 text-xs">
-              <p className="text-sm font-medium text-white">
+            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
                 Sign-Out Data Retention Policy
               </p>
-              <p className="text-slate-400">
+              <p className="text-slate-500 dark:text-slate-400">
                 Choose how local UID-scoped data (memories, custom instructions, and stored keys) is handled when signing out.
               </p>
               <select
@@ -701,7 +826,7 @@ export function SettingsView({
                   setRetentionPolicy(val);
                   saveNeuralSettings(user.uid, { signOutRetentionPolicy: val });
                 }}
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                className="min-h-[44px] w-full rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-3 text-xs text-slate-900 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/15 dark:bg-[#0F172A] dark:text-white"
               >
                 <option value="preserve_uid_vault">
                   Preserve isolated vault for returning sign-in
@@ -713,16 +838,16 @@ export function SettingsView({
             </div>
 
             {keystoreDiagnostics && (
-              <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm font-medium text-white">
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
                     Keystore &amp; Native Persistence Health
                   </p>
                   <span
-                    className={`font-mono text-[11px] ${
+                    className={`font-mono text-[11px] font-medium ${
                       keystoreDiagnostics.keystoreReady
-                        ? "text-emerald-300"
-                        : "text-amber-300"
+                        ? "text-emerald-600 dark:text-emerald-300"
+                        : "text-amber-600 dark:text-amber-300"
                     }`}
                   >
                     {keystoreDiagnostics.storageMode === "ios_keychain"
@@ -736,24 +861,24 @@ export function SettingsView({
                         : "Session Memory (Web)"}
                   </span>
                 </div>
-                <div className="space-y-1 text-slate-400">
+                <div className="space-y-1 text-slate-500 dark:text-slate-400">
                   <div className="flex justify-between">
                     <span>Encrypted Key Entries</span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {keystoreDiagnostics.healthyCount} /{" "}
                       {keystoreDiagnostics.totalEntries}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>App Persistent Vault ({keystoreDiagnostics.storageLocation})</span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {formatBytesCompact(keystoreDiagnostics.persistentStateBytes)}
                     </span>
                   </div>
                   {(keystoreDiagnostics.corruptedKeys.length > 0 ||
                     keystoreDiagnostics.keyInvalidatedKeys.length > 0 ||
                     keystoreDiagnostics.corruptedSlotsDetected.length > 0) && (
-                    <p className="pt-1 text-amber-300">
+                    <p className="pt-1 text-amber-700 dark:text-amber-300">
                       Unreadable Keystore entries preserved without silent deletion:{" "}
                       {Array.from(
                         new Set([
@@ -769,37 +894,37 @@ export function SettingsView({
             )}
 
             {storageUsage && (
-              <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2 text-xs">
+              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#1E293B]">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm font-medium text-white">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
                     Local Device Storage Usage
                   </p>
-                  <span className="font-mono text-sky-300">
+                  <span className="font-mono font-medium text-[var(--jarvis-accent)]">
                     {formatBytesCompact(storageUsage.totalBytes)}
                   </span>
                 </div>
-                <div className="space-y-1 text-slate-400">
+                <div className="space-y-1 text-slate-500 dark:text-slate-400">
                   <div className="flex justify-between">
                     <span>Memories ({storageUsage.memoriesCount})</span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {formatBytesCompact(storageUsage.memoriesBytes)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Custom Instructions</span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {formatBytesCompact(storageUsage.instructionsBytes)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Preferences &amp; Quota Stats</span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {formatBytesCompact(storageUsage.preferencesAndQuotaBytes)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Discovered Model Cache</span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {formatBytesCompact(storageUsage.modelCacheBytes)}
                     </span>
                   </div>
@@ -807,7 +932,7 @@ export function SettingsView({
                     <span>
                       Temporary Generated Media ({storageUsage.tempMediaCount})
                     </span>
-                    <span className="font-mono">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
                       {formatBytesCompact(storageUsage.tempMediaBytes)}
                     </span>
                   </div>
@@ -823,21 +948,21 @@ export function SettingsView({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 dark:bg-black/70 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
         >
-          <div className="w-full max-w-[400px] max-h-[85vh] max-h-[85dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4">
-            <h2 className="font-display text-lg font-semibold text-white">
+          <div className="w-full max-w-[400px] max-h-[85vh] max-h-[85dvh] overflow-y-auto rounded-3xl border border-[#E5E7EB] bg-white p-5 space-y-4 shadow-xl dark:border-white/15 dark:bg-[#1E293B]">
+            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
               Clear All Chat History?
             </h2>
-            <p className="text-sm text-slate-300">
-              This permanently removes all saved conversations from your account. This cannot be undone.
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              This permanently removes all saved conversations from this device{cloudSyncOn ? " and synced cloud storage" : ""}. This cannot be undone.
             </p>
             <div className="flex gap-3">
               <button
                 type="button"
                 disabled={clearingHistory}
                 onClick={() => setConfirmClearOpen(false)}
-                className="min-h-[44px] flex-1 rounded-xl border border-white/15 bg-white/5 text-sm font-medium text-slate-200"
+                className="min-h-[44px] flex-1 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200"
               >
                 Cancel
               </button>
@@ -853,7 +978,7 @@ export function SettingsView({
                     setClearingHistory(false);
                   }
                 }}
-                className="min-h-[44px] flex-1 rounded-xl bg-rose-500 text-sm font-semibold text-white disabled:opacity-60"
+                className="min-h-[44px] flex-1 rounded-xl bg-rose-600 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-60"
               >
                 {clearingHistory ? "Clearing..." : "Clear"}
               </button>
@@ -883,8 +1008,8 @@ function SwitchButton({
       onClick={onClick}
       className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
         checked
-          ? "border-zinc-900 bg-zinc-900 dark:border-sky-400/40 dark:bg-sky-500"
-          : "border-zinc-300 bg-zinc-300 dark:border-white/15 dark:bg-zinc-700"
+          ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)]"
+          : "border-slate-300 bg-slate-200 dark:border-white/15 dark:bg-zinc-700"
       }`}
     >
       <span

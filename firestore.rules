@@ -57,7 +57,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'uid', 'email', 'displayName', 'activeProvider', 'language',
         'personalization', 'voiceId', 'autoSpeakInChat', 'saveChatHistory',
-        'appearanceTheme', 'useRingEmblem', 'createdAt', 'updatedAt'
+        'appearanceTheme', 'accentColor', 'useRingEmblem', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
       data.uid == userId &&
@@ -69,7 +69,8 @@ service cloud.firestore {
       data.voiceId in ['george', 'alice', 'liam', 'lily'] &&
       data.autoSpeakInChat is bool &&
       data.saveChatHistory is bool &&
-      data.appearanceTheme in ['midnight', 'obsidian'] &&
+      data.appearanceTheme in ['light', 'dark', 'system', 'midnight', 'obsidian'] &&
+      (!('accentColor' in data) || data.accentColor in ['indigo', 'blue', 'teal', 'emerald', 'violet']) &&
       data.useRingEmblem is bool &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
@@ -128,7 +129,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'activeProvider', 'language', 'personalization',
               'voiceId', 'autoSpeakInChat', 'saveChatHistory', 'appearanceTheme',
-              'useRingEmblem', 'updatedAt'
+              'accentColor', 'useRingEmblem', 'updatedAt'
             ])
           ) ||
           (
@@ -138,7 +139,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'email', 'displayName', 'activeProvider', 'language', 'personalization',
               'voiceId', 'autoSpeakInChat', 'saveChatHistory', 'appearanceTheme',
-              'useRingEmblem', 'updatedAt'
+              'accentColor', 'useRingEmblem', 'updatedAt'
             ])
           )
         );

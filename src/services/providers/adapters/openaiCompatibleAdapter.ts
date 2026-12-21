@@ -150,6 +150,27 @@ export async function discoverOpenAICompatibleModels(params: {
         context_window?: number;
         context_length?: number;
         active?: boolean;
+        architecture?: {
+          input_modalities?: string[];
+          output_modalities?: string[];
+        };
+        input_modalities?: string[];
+        output_modalities?: string[];
+        supported_parameters?: string[];
+        capabilities?: Partial<{
+          chat: boolean;
+          reasoning: boolean;
+          vision: boolean;
+          image_generation: boolean;
+          image_editing: boolean;
+          document_analysis: boolean;
+          stt: boolean;
+          tts: boolean;
+          realtime_voice: boolean;
+          video: boolean;
+          embeddings: boolean;
+          streaming: boolean;
+        }>;
       }>;
     };
 
@@ -169,29 +190,77 @@ export async function discoverOpenAICompatibleModels(params: {
       .map((m) => {
         const id = m.id!.trim();
         const lower = id.toLowerCase();
+        const inputModsRaw = m.architecture?.input_modalities || m.input_modalities;
+        const outputModsRaw = m.architecture?.output_modalities || m.output_modalities;
+        const inputMods = Array.isArray(inputModsRaw)
+          ? inputModsRaw.map((x) => String(x).toLowerCase())
+          : undefined;
+        const outputMods = Array.isArray(outputModsRaw)
+          ? outputModsRaw.map((x) => String(x).toLowerCase())
+          : undefined;
+        const explicitCaps = m.capabilities;
+        const supportedParams = Array.isArray(m.supported_parameters)
+          ? m.supported_parameters.map((x) => String(x).toLowerCase())
+          : undefined;
+
         const isImageGen =
-          lower.includes("dall-e") ||
-          lower.includes("gpt-image") ||
-          lower.includes("flux") ||
-          lower.includes("stable-diffusion") ||
-          lower.includes("sdxl");
-        const isStt = lower.includes("whisper") || lower.includes("transcribe");
-        const isTts = lower.includes("tts") || lower.includes("orpheus") || lower.includes("playai");
-        const isEmbed = lower.includes("embed") || lower.includes("bge-");
-        const isChat = !isImageGen && !isStt && !isTts && !isEmbed && !isOpenAIIncompatibleChatToken(lower);
+          explicitCaps?.image_generation ??
+          (outputMods
+            ? outputMods.includes("image")
+            : lower.includes("dall-e") ||
+              lower.includes("gpt-image") ||
+              lower.includes("flux") ||
+              lower.includes("stable-diffusion") ||
+              lower.includes("sdxl"));
+        const isStt =
+          explicitCaps?.stt ??
+          (lower.includes("whisper") || lower.includes("transcribe"));
+        const isTts =
+          explicitCaps?.tts ??
+          (lower.includes("tts") || lower.includes("orpheus") || lower.includes("playai"));
+        const isRealtime =
+          explicitCaps?.realtime_voice ?? lower.includes("realtime");
+        const isEmbed =
+          explicitCaps?.embeddings ??
+          (outputMods
+            ? outputMods.includes("embeddings")
+            : lower.includes("embed") || lower.includes("bge-"));
+        const isChat =
+          explicitCaps?.chat ??
+          (outputMods
+            ? outputMods.includes("text") && !isEmbed
+            : !isImageGen &&
+              !isStt &&
+              !isTts &&
+              !isEmbed &&
+              !isRealtime &&
+              !isOpenAIIncompatibleChatToken(lower));
+        // Unknown vision/document/reasoning modalities default to false unless metadata or verified provider tokens indicate support
         const isVision =
-          isChat &&
-          (lower.includes("vision") ||
-            lower.includes("4o") ||
-            lower.includes("4.1") ||
-            lower.includes("4.5") ||
-            lower.includes("gpt-5") ||
-            lower.includes("pixtral") ||
-            lower.includes("llama-4") ||
-            lower.includes("maverick") ||
-            lower.includes("scout") ||
-            lower.includes("vl"));
-        const isReasoning = isChat && isOpenAIReasoningModel(lower);
+          explicitCaps?.vision ??
+          (inputMods
+            ? inputMods.includes("image")
+            : isChat &&
+              (lower.includes("vision") ||
+                lower.includes("4o") ||
+                lower.includes("4.1") ||
+                lower.includes("4.5") ||
+                lower.includes("pixtral") ||
+                lower.includes("llama-4") ||
+                lower.includes("-vl")));
+        const isReasoning =
+          explicitCaps?.reasoning ??
+          (supportedParams
+            ? supportedParams.includes("reasoning") ||
+              supportedParams.includes("include_reasoning")
+            : isChat && isOpenAIReasoningModel(lower));
+        const isDocAnalysis =
+          explicitCaps?.document_analysis ??
+          (inputMods ? inputMods.includes("file") || inputMods.includes("pdf") : false);
+        const isStreaming = explicitCaps?.streaming ?? isChat;
+        const isVideo =
+          explicitCaps?.video ??
+          (inputMods ? inputMods.includes("video") : false);
 
         return {
           id,
@@ -200,24 +269,30 @@ export async function discoverOpenAICompatibleModels(params: {
           providerInstanceId: params.providerInstanceId,
           contextWindow: m.context_window || m.context_length,
           capabilities: {
-            chat: isChat,
-            reasoning: isReasoning,
-            image_generation: isImageGen,
-            vision: isVision,
-            stt: isStt,
-            tts: isTts,
-            video: false,
-            embeddings: isEmbed,
-            document_analysis: isChat,
-            streaming: isChat,
+            chat: Boolean(isChat),
+            reasoning: Boolean(isReasoning),
+            image_generation: Boolean(isImageGen),
+            image_understanding: Boolean(isVision),
+            image_editing: Boolean(explicitCaps?.image_editing ?? false),
+            vision: Boolean(isVision),
+            stt: Boolean(isStt),
+            tts: Boolean(isTts),
+            realtime_voice: Boolean(isRealtime),
+            video: Boolean(isVideo),
+            embeddings: Boolean(isEmbed),
+            document_analysis: Boolean(isDocAnalysis),
+            streaming: Boolean(isStreaming),
           },
-          pricingTier:
-            params.providerType === "groq" || lower.includes(":free")
-              ? "free"
-              : "paid",
-          inputModalities: isVision ? ["text", "image"] : isStt ? ["audio"] : ["text"],
-          outputModalities: isImageGen ? ["image"] : isEmbed ? ["embeddings"] : ["text"],
+          pricingTier: lower.includes(":free") ? "free" : "unknown",
+          inputModalities:
+            inputMods ||
+            (isVision ? ["text", "image"] : isStt ? ["audio"] : ["text"]),
+          outputModalities:
+            outputMods ||
+            (isImageGen ? ["image"] : isEmbed ? ["embeddings"] : ["text"]),
           discovered: true,
+          source: "discovered",
+          isAvailable: true,
         } satisfies UniversalModelRecord;
       });
   } finally {
@@ -712,6 +787,13 @@ export async function synthesizeOpenAICompatibleTts(params: {
   speed?: number;
   signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; mimeType: string }> {
+  const modelId = (params.modelId || "").trim();
+  if (!modelId) {
+    throw new ProviderRequestError(
+      `No compatible TTS model was selected or discovered for ${params.providerName}.`,
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   const url = resolveOpenAIEndpointUrl(params.baseUrl, "/audio/speech");
   const { signal, cleanup } = withTimeoutSignal(params.signal, 35_000);
   try {
@@ -723,7 +805,7 @@ export async function synthesizeOpenAICompatibleTts(params: {
         "Content-Type": "application/json",
       },
       body: {
-        model: params.modelId || "gpt-4o-mini-tts",
+        model: modelId,
         voice: params.voice || "alloy",
         input: params.text.slice(0, 1500),
         speed: Math.min(Math.max(params.speed || 1.0, 0.7), 1.5),

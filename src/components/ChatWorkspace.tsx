@@ -38,6 +38,12 @@ import {
   getMergedModelsForInstance,
 } from "../services/providers/universalModelRegistry";
 import {
+  getLastRuntimeSelection,
+  isAutoModelSelection,
+  subscribeRuntimeModelSelection,
+  type RuntimeModelSelection,
+} from "../services/routing/dynamicModelRouter";
+import {
   startUniversalVoiceDictation,
   unlockAudioPlayback,
 } from "../services/voiceService";
@@ -132,7 +138,7 @@ const MessageRow = memo(function MessageRow({
   if (msg.role === "user") {
     return (
       <div className="flex flex-col items-end">
-        <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-zinc-100 px-4 py-2.5 text-[15px] leading-[1.6] text-zinc-900 dark:bg-[#23252c] dark:text-zinc-100 break-words whitespace-pre-wrap">
+        <div className="max-w-[85%] space-y-2 rounded-2xl rounded-br-md bg-[var(--jarvis-accent)] px-4 py-2.5 text-[15px] leading-[1.6] text-white shadow-xs break-words whitespace-pre-wrap">
           {msg.attachments && msg.attachments.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {msg.attachments.map((att) =>
@@ -361,6 +367,23 @@ export function ChatWorkspace({
     null
   );
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [runtimeSelection, setRuntimeSelection] =
+    useState<RuntimeModelSelection | null>(() =>
+      uid ? getLastRuntimeSelection(uid) : null
+    );
+
+  useEffect(() => {
+    if (!uid) {
+      setRuntimeSelection(null);
+      return;
+    }
+    setRuntimeSelection(getLastRuntimeSelection(uid));
+    return subscribeRuntimeModelSelection((selUid, selection) => {
+      if (selUid === uid) {
+        setRuntimeSelection(selection);
+      }
+    });
+  }, [uid]);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -670,18 +693,28 @@ export function ChatWorkspace({
     activeProviderInfo?.name ||
     "Auto";
 
-  const activeModelDisplay =
+  const configuredModelId =
     overrideModelId ||
     (!overrideInstanceId
       ? capabilityDefaults?.[activeCapabilityKey]?.modelId
       : "") ||
     "";
+  const isAutoSelected = isAutoModelSelection(configuredModelId);
 
-  const headerSubtitle = effectiveUniversalInstance?.displayName
-    ? activeModelDisplay
-      ? `${effectiveUniversalInstance.displayName} · ${activeModelDisplay}`
-      : effectiveUniversalInstance.displayName
-    : activeDefaultLabel;
+  const latestAssistantMeta = [...messages]
+    .reverse()
+    .find((m) => m.role === "assistant" && m.neuralMeta?.modelId)?.neuralMeta;
+
+  const activeRuntimeProvider =
+    runtimeSelection?.providerLabel || latestAssistantMeta?.providerLabel || "";
+  const activeRuntimeModel =
+    runtimeSelection?.modelId || latestAssistantMeta?.modelId || "";
+
+  const headerSubtitle = isAutoSelected
+    ? activeRuntimeModel
+      ? `Auto · Currently using ${activeRuntimeProvider || activeDefaultLabel} / ${activeRuntimeModel}`
+      : "Auto (Recommended)"
+    : `${effectiveUniversalInstance?.displayName || activeDefaultLabel} · ${configuredModelId}`;
 
   const lastMessage = messages[messages.length - 1];
   const isStreamingActive = Boolean(
@@ -692,25 +725,25 @@ export function ChatWorkspace({
   const showPendingThinking = isGenerating && !isStreamingActive;
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden bg-white text-zinc-900 dark:bg-[#111215] dark:text-zinc-100">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#F6F8FC] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
       {/* Clean Minimal Top Bar */}
-      <header className="flex shrink-0 items-center justify-between border-b border-zinc-200/80 bg-white/95 backdrop-blur-md px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))] dark:border-white/8 dark:bg-[#111215]/95">
+      <header className="flex shrink-0 items-center justify-between border-b border-[#E5E7EB] bg-white/95 backdrop-blur-md px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))] dark:border-white/8 dark:bg-[#0F172A]/95">
         <button
           type="button"
           onClick={onOpenMenu}
           aria-label="Open menu"
-          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/5 transition-colors"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/5 transition-colors"
         >
           <Menu className="h-5 w-5" />
         </button>
 
         <div className="flex flex-col items-center min-w-0 px-2">
           <div className="flex items-center gap-1.5">
-            <span className="font-display text-[15px] font-semibold tracking-tight text-zinc-950 dark:text-white">
+            <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white">
               {APP_NAME}
             </span>
           </div>
-          <span className="text-[11px] leading-tight text-zinc-500 dark:text-zinc-400 truncate max-w-[200px]">
+          <span className="text-[11px] leading-tight text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
             {headerSubtitle}
           </span>
         </div>
@@ -773,17 +806,17 @@ export function ChatWorkspace({
         {messages.length === 0 ? (
           <div className="flex min-h-full flex-col justify-center py-4">
             <div className="mx-auto flex w-full max-w-md flex-col items-center text-center">
-              <div className="flex h-10 w-10 items-center justify-center rounded-full border border-zinc-200 bg-zinc-50 font-display text-sm font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-white">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--jarvis-accent)] font-display text-lg font-bold text-white shadow-sm">
                 J
               </div>
 
-              <p className="mt-3 text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              <p className="mt-3.5 text-xs font-medium text-slate-500 dark:text-slate-400">
                 Hello, {settings.userName || "there"}
               </p>
-              <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-zinc-950 dark:text-white text-balance">
-                What can I help with?
+              <h1 className="mt-1 font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+                How can I help you today?
               </h1>
-              <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400 max-w-xs">
+              <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400 max-w-xs">
                 Ask questions, analyze images or documents, write code, or talk by voice.
               </p>
 
@@ -802,12 +835,12 @@ export function ChatWorkspace({
                       });
                     }}
                     disabled={isGenerating}
-                    className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-zinc-50/70 px-3.5 py-2.5 text-left hover:bg-zinc-100 disabled:opacity-50 dark:border-white/10 dark:bg-[#191b20] dark:hover:bg-[#21242b] transition-colors"
+                    className="min-h-[48px] w-full rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 text-left shadow-xs hover:border-[var(--jarvis-accent)]/40 hover:bg-indigo-50/40 disabled:opacity-50 dark:border-white/10 dark:bg-[#1E293B] dark:hover:border-[var(--jarvis-accent)]/50 dark:hover:bg-[#243248] transition-colors"
                   >
-                    <span className="block text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                    <span className="block text-[13px] font-semibold text-slate-900 dark:text-slate-100">
                       {item.title}
                     </span>
-                    <span className="mt-0.5 block text-xs leading-relaxed text-zinc-500 dark:text-zinc-400 whitespace-normal break-words">
+                    <span className="mt-0.5 block text-xs leading-relaxed text-slate-500 dark:text-slate-400 whitespace-normal break-words">
                       {item.prompt}
                     </span>
                   </button>
@@ -898,7 +931,7 @@ export function ChatWorkspace({
       )}
 
       {/* Anchored Bottom Message Composer */}
-      <div className="shrink-0 border-t border-zinc-200/80 bg-white px-3 pt-2 pb-[max(0.625rem,var(--jarvis-safe-bottom))] space-y-2 dark:border-white/8 dark:bg-[#111215]">
+      <div className="shrink-0 border-t border-[#E5E7EB] bg-white px-3 pt-2 pb-[max(0.625rem,var(--jarvis-safe-bottom))] space-y-2 dark:border-white/8 dark:bg-[#0F172A]">
         {attachError && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
             <span className="truncate">{attachError}</span>
@@ -929,8 +962,8 @@ export function ChatWorkspace({
             aria-pressed={reasoningMode}
             className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-medium transition-colors ${
               reasoningMode
-                ? "border-zinc-900 bg-zinc-900 text-white dark:border-zinc-200 dark:bg-zinc-100 dark:text-zinc-950"
-                : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#191b20] dark:text-zinc-300 dark:hover:bg-white/5"
+                ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)] text-white"
+                : "border-[#E5E7EB] bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#1E293B] dark:text-slate-300 dark:hover:bg-white/5"
             }`}
           >
             <Brain className="h-3.5 w-3.5" />
@@ -954,7 +987,7 @@ export function ChatWorkspace({
               }}
               className="h-8 shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-[11px] text-zinc-700 focus:border-zinc-400 focus:outline-none dark:border-white/10 dark:bg-[#191b20] dark:text-zinc-200 dark:focus:border-zinc-500"
             >
-              <option value="">Default ({activeDefaultLabel})</option>
+              <option value="">Auto (Recommended)</option>
               {enabledTextInstances.map((inst) => (
                 <option key={inst.instanceId} value={inst.instanceId}>
                   {inst.displayName}
@@ -979,7 +1012,7 @@ export function ChatWorkspace({
               }}
               className="h-8 min-w-0 max-w-[175px] shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-[11px] text-zinc-700 focus:border-zinc-400 focus:outline-none dark:border-white/10 dark:bg-[#191b20] dark:text-zinc-200 dark:focus:border-zinc-500"
             >
-              <option value="">Auto model</option>
+              <option value="">Auto (Recommended)</option>
               {overrideModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.displayName}
@@ -1001,7 +1034,7 @@ export function ChatWorkspace({
 
         <form
           onSubmit={handleSubmit}
-          className="rounded-3xl border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 shadow-xs transition-colors focus-within:border-zinc-300 dark:border-white/12 dark:bg-[#1b1d23] dark:focus-within:border-white/25"
+          className="rounded-3xl border border-[#E5E7EB] bg-[#F8FAFC] px-2.5 py-1.5 shadow-xs transition-colors focus-within:border-[var(--jarvis-accent)] dark:border-white/12 dark:bg-[#1E293B] dark:focus-within:border-[var(--jarvis-accent)]"
         >
           {attachments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 px-1.5 pb-1.5 pt-1">
@@ -1103,7 +1136,7 @@ export function ChatWorkspace({
                 type="button"
                 onClick={onStopGeneration}
                 aria-label="Stop generation"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--jarvis-accent)] text-white hover:bg-[var(--jarvis-accent-hover)] transition-colors"
               >
                 <Square className="h-4 w-4 fill-current" />
               </button>
@@ -1114,7 +1147,7 @@ export function ChatWorkspace({
                   (!input.trim() && attachments.length === 0) || processingFile
                 }
                 aria-label="Send message"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-zinc-900 text-white hover:bg-zinc-800 disabled:opacity-30 disabled:pointer-events-none dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--jarvis-accent)] text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-30 disabled:pointer-events-none transition-colors"
               >
                 <ArrowUp className="h-5 w-5" />
               </button>

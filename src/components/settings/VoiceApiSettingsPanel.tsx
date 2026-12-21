@@ -150,10 +150,7 @@ export function VoiceApiSettingsPanel({
         : selectDefaultModelForCapability(
             inst ? getMergedModelsForInstance(uid, inst) : [],
             "stt"
-          )?.id ||
-          (inst?.providerType === "groq"
-            ? "whisper-large-v3-turbo"
-            : "whisper-1");
+          )?.id || "";
     await setCapabilityDefaultBinding(uid, "stt", {
       ...current,
       providerInstanceId: instanceId,
@@ -317,10 +314,7 @@ export function VoiceApiSettingsPanel({
     await setCapabilityDefaultBinding(uid, "tts", {
       ...currentTts,
       providerInstanceId: ttsProviderId,
-      modelId:
-        ttsProviderId === "openai"
-          ? currentTts.modelId || "gpt-4o-mini-tts"
-          : voiceId,
+      modelId: ttsProviderId === "openai" ? currentTts.modelId || "" : voiceId,
     });
     onUniversalStateChanged?.();
   };

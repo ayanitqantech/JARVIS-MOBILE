@@ -39,16 +39,32 @@ import {
 } from "./services/chatRepository";
 import {
   applyDocumentColorMode,
+  getAccentColor,
   getCapabilityDefaults,
   getImageFileSettings,
   getSignOutRetentionPolicy,
   getUiColorMode,
   getVoiceApiSettings,
   hydrateAccountStoreFromNative,
+  saveAccentColor,
   saveUiColorMode,
   wipeUidAccountData,
   type UiColorMode,
 } from "./services/localAccountStore";
+import {
+  clearAllDurableLocalData,
+  deleteLocalConversation,
+  enqueueSyncOperation,
+  initDurableLocalStore,
+  listLocalConversations,
+  listLocalMessages,
+  upsertLocalConversation,
+  upsertLocalMessage,
+} from "./services/storage/sqliteStore";
+import {
+  isCloudSyncEnabled,
+  runIncrementalCloudSync,
+} from "./services/sync/cloudSyncService";
 import { clearNeuralTraces } from "./services/neural/neuralController";
 import { PROVIDER_CATALOG } from "./services/providers/providerRegistry";
 import {
@@ -88,6 +104,7 @@ import {
   unlockAudioPlayback,
 } from "./services/voiceService";
 import type {
+  AccentColorPreset,
   AssistantSettings,
   AuthenticatedUser,
   AuthScreen,
@@ -141,6 +158,9 @@ export default function App() {
   const [voiceCaption, setVoiceCaption] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [colorMode, setColorMode] = useState<UiColorMode>(() => getUiColorMode(null));
+  const [accentColor, setAccentColor] = useState<AccentColorPreset>(() =>
+    getAccentColor(null)
+  );
   const [voiceApiSettings, setVoiceApiSettings] = useState<VoiceApiSettings>(
     DEFAULT_VOICE_API_SETTINGS
   );
@@ -369,16 +389,34 @@ export default function App() {
     }
   }, [syncedUid]);
 
-  // Apply Dark/Light theme class to document root whenever colorMode changes
+  // Apply Light/Dark/System theme & accent color and react to OS changes when in System mode
   useEffect(() => {
-    applyDocumentColorMode(colorMode);
-  }, [colorMode]);
+    applyDocumentColorMode(colorMode, accentColor);
+    if (colorMode !== "system" || typeof window === "undefined" || !window.matchMedia) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const listener = () => applyDocumentColorMode("system", accentColor);
+    mq.addEventListener?.("change", listener);
+    return () => mq.removeEventListener?.("change", listener);
+  }, [colorMode, accentColor]);
 
   const handleChangeColorMode = useCallback(
     (nextMode: UiColorMode) => {
-      setColorMode(saveUiColorMode(activeUid, nextMode));
+      const saved = saveUiColorMode(activeUid, nextMode);
+      setColorMode(saved);
+      applyDocumentColorMode(saved, accentColor);
     },
-    [activeUid]
+    [activeUid, accentColor]
+  );
+
+  const handleChangeAccentColor = useCallback(
+    (nextAccent: AccentColorPreset) => {
+      const saved = saveAccentColor(activeUid, nextAccent);
+      setAccentColor(saved);
+      applyDocumentColorMode(colorMode, saved);
+    },
+    [activeUid, colorMode]
   );
 
   // Sync per-UID local voice, image, theme & Google Drive session state immediately when activeUid changes
@@ -386,11 +424,13 @@ export default function App() {
     bindGoogleDriveSessionToUid(activeUid);
     if (activeUid) {
       setColorMode(getUiColorMode(activeUid));
+      setAccentColor(getAccentColor(activeUid));
       setVoiceApiSettings(getVoiceApiSettings(activeUid));
       setImageFileSettings(getImageFileSettings(activeUid));
       setCapabilityDefaults(getCapabilityDefaults(activeUid));
     } else {
       setColorMode(getUiColorMode(null));
+      setAccentColor(getAccentColor(null));
       setVoiceApiSettings(DEFAULT_VOICE_API_SETTINGS);
       setImageFileSettings(DEFAULT_IMAGE_FILE_SETTINGS);
       setUniversalProviders([]);
@@ -455,15 +495,37 @@ export default function App() {
       void refreshProviders();
     }
 
-    const unsubThreads = subscribeToUserThreads(syncedUid, (nextThreads) => {
-      setThreads(nextThreads);
-      setActiveThreadId((current) => {
-        if (nextThreads.some((t) => t.id === current)) {
-          return current;
+    // Always hydrate conversations immediately from durable local SQLite / IndexedDB store
+    void initDurableLocalStore()
+      .then(() => listLocalConversations(syncedUid))
+      .then((localThreads) => {
+        if (!cancelled && localThreads.length > 0) {
+          setThreads(localThreads);
+          setActiveThreadId((current) =>
+            localThreads.some((t) => t.id === current)
+              ? current
+              : current || localThreads[0]?.id || createDraftId()
+          );
         }
-        return current || nextThreads[0]?.id || createDraftId();
+      })
+      .catch(() => {
+        // Non-fatal fallback
       });
-    });
+
+    // Gate real-time Firestore thread sync behind explicit user opt-in (Cloud Sync toggle)
+    let unsubThreads = () => {};
+    if (isCloudSyncEnabled(syncedUid)) {
+      void runIncrementalCloudSync(syncedUid);
+      unsubThreads = subscribeToUserThreads(syncedUid, (nextThreads) => {
+        setThreads(nextThreads);
+        setActiveThreadId((current) => {
+          if (nextThreads.some((t) => t.id === current)) {
+            return current;
+          }
+          return current || nextThreads[0]?.id || createDraftId();
+        });
+      });
+    }
 
     return () => {
       cancelled = true;
@@ -489,7 +551,7 @@ export default function App() {
     [threads, activeThreadId]
   );
 
-  // Subscribe to messages for the active persisted thread and rehydrate local mediaStore payloads
+  // Load messages from SQLite/IndexedDB first, and subscribe to Firestore only if Cloud Sync is enabled
   useEffect(() => {
     if (!syncedUid || !activeThreadId || !isActiveThreadPersisted) {
       setPersistedMessages([]);
@@ -497,19 +559,33 @@ export default function App() {
     }
 
     let cancelled = false;
-    const unsubMessages = subscribeToThreadMessages(
-      syncedUid,
-      activeThreadId,
-      (msgs) => {
-        void hydrateThreadMessagesMedia(syncedUid, activeThreadId, msgs).then(
-          (hydrated) => {
-            if (!cancelled) {
-              setPersistedMessages(hydrated);
+    void listLocalMessages(syncedUid, activeThreadId)
+      .then((localMsgs) => hydrateThreadMessagesMedia(syncedUid, activeThreadId, localMsgs))
+      .then((hydrated) => {
+        if (!cancelled) {
+          setPersistedMessages(hydrated);
+        }
+      })
+      .catch(() => {
+        // Non-fatal fallback
+      });
+
+    let unsubMessages = () => {};
+    if (isCloudSyncEnabled(syncedUid)) {
+      unsubMessages = subscribeToThreadMessages(
+        syncedUid,
+        activeThreadId,
+        (msgs) => {
+          void hydrateThreadMessagesMedia(syncedUid, activeThreadId, msgs).then(
+            (hydrated) => {
+              if (!cancelled) {
+                setPersistedMessages(hydrated);
+              }
             }
-          }
-        );
-      }
-    );
+          );
+        }
+      );
+    }
 
     return () => {
       cancelled = true;
@@ -786,16 +862,32 @@ export default function App() {
         });
         hasStreamedBubble = false;
 
-        // Save lightweight text/caption metadata to Firestore (never storing large base64 payloads in Firestore)
+        // Save locally to SQLite/IndexedDB always when saveChatHistory is enabled; sync to Firestore only if Cloud Sync is enabled
         if (settings.saveChatHistory) {
-          await addMessageToThread({
-            uid: activeUid,
-            threadId,
-            messageId: assistantId,
-            role: "assistant",
-            content: result.reply,
-            timestampLabel: tsLabel,
-          });
+          await upsertLocalMessage(activeUid, threadId, assistantMessage).catch(() => {});
+          if (isCloudSyncEnabled(activeUid)) {
+            await addMessageToThread({
+              uid: activeUid,
+              threadId,
+              messageId: assistantId,
+              role: "assistant",
+              content: result.reply,
+              timestampLabel: tsLabel,
+            }).catch(() => {});
+          } else {
+            await enqueueSyncOperation({
+              uid: activeUid,
+              entityType: "message",
+              entityId: assistantId,
+              operation: "upsert",
+              payloadJson: JSON.stringify({
+                threadId,
+                role: "assistant",
+                content: result.reply,
+                timestampLabel: tsLabel,
+              }),
+            }).catch(() => {});
+          }
         }
 
         if (options?.voiceOnly) {
@@ -918,19 +1010,52 @@ export default function App() {
       appendEphemeral(threadId, userMessage);
 
       if (settings.saveChatHistory) {
-        if (!threads.some((t) => t.id === threadId)) {
-          await createUserThread(activeUid, threadId, derivedTitle);
+        const nowMs = Date.now();
+        const isNewThread = !threads.some((t) => t.id === threadId);
+        if (isNewThread) {
+          const newThread: ConversationThread = {
+            id: threadId,
+            title: derivedTitle,
+            updatedAtMs: nowMs,
+          };
+          setThreads((prev) => [newThread, ...prev.filter((t) => t.id !== threadId)]);
+          await upsertLocalConversation(activeUid, newThread).catch(() => {});
+          if (isCloudSyncEnabled(activeUid)) {
+            await createUserThread(activeUid, threadId, derivedTitle).catch(() => {});
+          } else {
+            await enqueueSyncOperation({
+              uid: activeUid,
+              entityType: "thread",
+              entityId: threadId,
+              operation: "upsert",
+              payloadJson: JSON.stringify({ title: derivedTitle }),
+            }).catch(() => {});
+          }
         } else if (isFirst) {
-          await updateThreadTitle(activeUid, threadId, derivedTitle);
+          const updatedThread: ConversationThread = {
+            id: threadId,
+            title: derivedTitle,
+            updatedAtMs: nowMs,
+          };
+          setThreads((prev) =>
+            prev.map((t) => (t.id === threadId ? updatedThread : t))
+          );
+          await upsertLocalConversation(activeUid, updatedThread).catch(() => {});
+          if (isCloudSyncEnabled(activeUid)) {
+            await updateThreadTitle(activeUid, threadId, derivedTitle).catch(() => {});
+          }
         }
-        await addMessageToThread({
-          uid: activeUid,
-          threadId,
-          messageId: userMsgId,
-          role: "user",
-          content: text || "[Attachment]",
-          timestampLabel: tsLabel,
-        });
+        await upsertLocalMessage(activeUid, threadId, userMessage, nowMs).catch(() => {});
+        if (isCloudSyncEnabled(activeUid)) {
+          await addMessageToThread({
+            uid: activeUid,
+            threadId,
+            messageId: userMsgId,
+            role: "user",
+            content: text || "[Attachment]",
+            timestampLabel: tsLabel,
+          }).catch(() => {});
+        }
       }
 
       const nextHistory = [...activeMessages.filter((m) => !m.error), userMessage];
@@ -1154,7 +1279,19 @@ export default function App() {
         return next;
       });
       await deleteThreadMedia(activeUid, id);
-      await deleteUserThread(activeUid, id);
+      await deleteLocalConversation(activeUid, id).catch(() => {});
+      setThreads((prev) => prev.filter((t) => t.id !== id));
+      if (isCloudSyncEnabled(activeUid)) {
+        await deleteUserThread(activeUid, id).catch(() => {});
+      } else {
+        await enqueueSyncOperation({
+          uid: activeUid,
+          entityType: "thread",
+          entityId: id,
+          operation: "delete",
+          payloadJson: "{}",
+        }).catch(() => {});
+      }
       if (activeThreadId === id) {
         const remaining = threads.filter((t) => t.id !== id);
         setActiveThreadId(remaining[0]?.id || createDraftId());
@@ -1166,8 +1303,13 @@ export default function App() {
   const handleClearAllHistory = useCallback(async () => {
     if (!activeUid) return;
     await clearTempMediaItems(activeUid);
-    await clearAllUserThreads(activeUid);
+    await clearAllDurableLocalData(activeUid).catch(() => {});
+    if (isCloudSyncEnabled(activeUid)) {
+      await clearAllUserThreads(activeUid).catch(() => {});
+    }
+    setThreads([]);
     setEphemeralByThread({});
+    setPersistedMessages([]);
     setActiveThreadId(createDraftId());
   }, [activeUid]);
 
@@ -1314,12 +1456,12 @@ export default function App() {
   const isNativeMobile = Capacitor.isNativePlatform();
 
   return (
-    <div className="jarvis-app-shell w-full bg-zinc-100 text-zinc-900 dark:bg-[#090a0d] dark:text-zinc-100 flex justify-center overflow-x-hidden">
+    <div className="jarvis-app-shell w-full bg-[#F6F8FC] text-[#111827] dark:bg-[#0B1120] dark:text-[#F1F5F9] flex justify-center overflow-x-hidden">
       <div
-        className={`relative flex jarvis-viewport-h w-full flex-col overflow-hidden bg-white dark:bg-[#111215] ${
+        className={`relative flex jarvis-viewport-h w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${
           isNativeMobile
             ? ""
-            : "max-w-[430px] sm:border-x sm:border-zinc-200 dark:sm:border-white/10 shadow-xl"
+            : "max-w-[430px] sm:border-x sm:border-[#E5E7EB] dark:sm:border-white/10 shadow-xl"
         }`}
       >
         {authLoading ? (
@@ -1440,7 +1582,9 @@ export default function App() {
                 user={authUser}
                 settings={settings}
                 colorMode={colorMode}
+                accentColor={accentColor}
                 onChangeColorMode={handleChangeColorMode}
+                onChangeAccentColor={handleChangeAccentColor}
                 providers={providers}
                 providersLoading={providersLoading}
                 providersError={providersError}
@@ -1535,8 +1679,15 @@ export default function App() {
               threads={threads}
               activeThreadId={activeThreadId}
               colorMode={colorMode}
+              onSelectColorMode={handleChangeColorMode}
               onToggleColorMode={() =>
-                handleChangeColorMode(colorMode === "dark" ? "light" : "dark")
+                handleChangeColorMode(
+                  colorMode === "dark"
+                    ? "light"
+                    : colorMode === "light"
+                      ? "dark"
+                      : "light"
+                )
               }
               onSelectThread={(id) => {
                 setActiveThreadId(id);

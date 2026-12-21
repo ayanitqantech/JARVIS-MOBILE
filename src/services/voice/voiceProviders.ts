@@ -108,25 +108,34 @@ export async function listVoiceProviders(
       }
 
       if (providerId === "gemini") {
-        const quota = getQuotaSlotState(uid, "voice_gemini", { hasApiKey: true });
+        const keyResult = await readUniversalSlotKeyWithStatus(
+          uid,
+          "gemini",
+          "primary"
+        );
+        const rawKey = keyResult.value || "";
+        const hasKey = Boolean(rawKey);
+        const quota = getQuotaSlotState(uid, "voice_gemini", { hasApiKey: hasKey });
         return {
           providerId,
           name: meta.name,
-          requiresApiKey: false,
-          hasApiKey: true,
-          maskedKey: "Server-Managed",
-          storageMode: "server_managed",
+          requiresApiKey: true,
+          hasApiKey: hasKey,
+          maskedKey: hasKey ? maskApiKey(rawKey) : "",
+          storageMode,
           capabilities: meta.capabilities,
-          connectionStatus:
-            quota.availability === "auth_required"
+          connectionStatus: !hasKey
+            ? "missing_key"
+            : quota.availability === "auth_required"
               ? "error"
               : quota.lastSuccessAtMs
                 ? "connected"
                 : "ready",
-          lastStatusMessage:
-            quota.availability === "auth_required" && quota.lastErrorMessage
+          lastStatusMessage: !hasKey
+            ? "Add your Google AI Studio Gemini API key in Settings > API Configuration."
+            : quota.availability === "auth_required" && quota.lastErrorMessage
               ? quota.lastErrorMessage
-              : "Handled on server via Google Gemini Speech (TTS).",
+              : "Using your direct Google Gemini API key (on-device).",
           availableVoices: meta.defaultVoices,
         };
       }
@@ -456,7 +465,7 @@ export async function synthesizeExternalTtsAudio(params: {
     const out = await synthesizeWithUniversalTts({
       uid,
       instanceId: providerId,
-      modelId: providerId === "openai" ? "gpt-4o-mini-tts" : voiceOptionId,
+      modelId: providerId === "openai" ? undefined : voiceOptionId || undefined,
       voice:
         providerId === "openai"
           ? ["alloy", "echo", "fable", "onyx", "nova", "shimmer"].includes(
@@ -464,7 +473,7 @@ export async function synthesizeExternalTtsAudio(params: {
             )
             ? voiceOptionId
             : "alloy"
-          : voiceOptionId || "EXAVITQu4vr4xnSDxMaL",
+          : voiceOptionId || undefined,
       text,
       speed: speechRate,
       signal,

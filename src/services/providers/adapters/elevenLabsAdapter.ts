@@ -1,5 +1,6 @@
 import type { UniversalModelRecord } from "../../../types/jarvis";
 import { normalizeBaseUrl } from "./openaiCompatibleAdapter";
+import { ProviderRequestError } from "../types";
 import {
   buildProviderError,
   smartProviderFetch,
@@ -87,7 +88,13 @@ export async function synthesizeElevenLabsTts(params: {
   signal?: AbortSignal;
 }): Promise<{ audioDataUrl: string; mimeType: string }> {
   const base = normalizeBaseUrl(params.baseUrl || "https://api.elevenlabs.io/v1");
-  const chosenVoice = (params.voiceId || "EXAVITQu4vr4xnSDxMaL").trim();
+  const chosenVoice = (params.voiceId || "").trim();
+  if (!chosenVoice) {
+    throw new ProviderRequestError(
+      "No ElevenLabs voice was selected or discovered yet. Refresh voices in Settings.",
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   const url = `${base}/text-to-speech/${encodeURIComponent(chosenVoice)}`;
   const { signal, cleanup } = withTimeoutSignal(params.signal, 35_000);
   try {

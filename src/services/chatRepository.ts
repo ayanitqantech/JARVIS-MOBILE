@@ -93,27 +93,6 @@ async function buildPublicProviders(
   return await Promise.all(
     PROVIDER_IDS.map(async (id) => {
       const meta = PROVIDER_CATALOG[id];
-      if (id === "gemini") {
-        const cached = runtimeStatusMap.get(statusKey(uid, id));
-        return {
-          providerId: id,
-          name: meta.name,
-          hasApiKey: true,
-          keySource: "server_env",
-          storageMode: "server_managed",
-          maskedKey: "Server-Managed",
-          customEndpoint: "",
-          supportsCustomEndpoint: false,
-          connectionStatus:
-            cached?.connectionStatus === "missing_key"
-              ? "error"
-              : cached?.connectionStatus || "connected",
-          lastStatusMessage:
-            cached?.lastStatusMessage ||
-            "Handled on server via Google Gemini API.",
-        };
-      }
-
       const apiKey = (
         await readUniversalSlotKeyWithStatus(uid, id, "primary")
       ).value;
@@ -229,19 +208,6 @@ export async function configureProvider(params: {
   providers: PublicProviderView[];
 }> {
   const { uid, providerId } = params;
-  if (providerId === "gemini") {
-    const resolvedActive =
-      resolveActiveProvider(uid, params.activeProvider) ?? params.activeProvider;
-    const nextActive = params.setActive
-      ? (await selectActiveProvider(uid, providerId)).activeProvider
-      : resolvedActive;
-    return {
-      ok: true,
-      message: "Google Gemini is managed on the server.",
-      activeProvider: nextActive,
-      providers: await buildPublicProviders(uid),
-    };
-  }
   const meta = PROVIDER_CATALOG[providerId];
   const provider = getProviderImplementation(providerId);
   const existingPrefs = getLocalProviderPrefs(uid, providerId);
@@ -348,10 +314,9 @@ export async function testProvider(
   providers: PublicProviderView[];
 }> {
   const provider = getProviderImplementation(providerId);
-  const apiKey =
-    providerId === "gemini"
-      ? ""
-      : (await readUniversalSlotKeyWithStatus(uid, providerId, "primary")).value;
+  const apiKey = (
+    await readUniversalSlotKeyWithStatus(uid, providerId, "primary")
+  ).value;
   const prefs = getLocalProviderPrefs(uid, providerId);
 
   const result = await provider.testConnection({

@@ -121,6 +121,7 @@ const CAPABILITY_META: Array<{
 ];
 
 const PROTOCOL_LABELS: Record<ApiProtocolId, string> = {
+  gemini_direct: "Gemini Direct (BYOK)",
   gemini_server: "Gemini Server",
   openai_chat: "OpenAI Chat",
   openai_responses: "OpenAI Responses",
