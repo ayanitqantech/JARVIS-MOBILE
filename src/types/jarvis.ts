@@ -174,6 +174,8 @@ export type MobileScreen =
   | "settings"
   | "profile"
   | "about"
+  | "privacy"
+  | "terms"
   | "upgrade";
 
 export type SettingsSection =
@@ -770,6 +772,79 @@ export interface ManagedUsageLimitsConfig {
   maxCompletionTokens?: number;
 }
 
+export interface RetentionPolicyConfig {
+  chatHistoryDays: number;
+  documentsDays: number;
+  attachmentsDays: number;
+  generatedMediaDays: number;
+  minRetentionDays: number;
+  maxRetentionDays: number;
+}
+
+export interface CloudStoragePolicyConfig {
+  cloudMetadataEnabled: boolean;
+  binaryStorageMode: "local_only";
+  syncEnabled: boolean;
+  syncIntervalMinutes: number;
+  syncBatchSize: number;
+  maxAttachmentSizeBytes: number;
+  maxDocumentMetadataCount: number;
+}
+
+export interface CloudDocumentMetadataRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: "document" | "attachment" | "generated_media" | "temp_upload";
+  storageBackend: "local_only";
+  retentionDays: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+  updatedAtMs: number;
+  version: number;
+  cleanupStatus: "active" | "expired" | "deleted";
+  sha256?: string;
+}
+
+export interface UserAutomationRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  trigger: string;
+  actionSummary: string;
+  enabled: boolean;
+  createdAtMs: number;
+  updatedAtMs: number;
+  version: number;
+}
+
+export type CloudSyncStateKind = "idle" | "syncing" | "synced" | "offline" | "error";
+
+export interface CloudSyncStatusSnapshot {
+  state: CloudSyncStateKind;
+  enabled: boolean;
+  lastSyncedAtMs: number | null;
+  lastRestoreAtMs: number | null;
+  lastCleanupAtMs: number | null;
+  pendingOperations: number;
+  expiredRemovedCount: number;
+  lastError: string | null;
+}
+
+export interface AccountDeletionReport {
+  uid: string;
+  startedAtMs: number;
+  completedAtMs: number;
+  deletedCloudCollections: Record<string, number>;
+  failedSteps: Array<{ step: string; reason: string }>;
+  localWiped: boolean;
+  authDeleted: boolean;
+  requiresRecentLogin: boolean;
+  ok: boolean;
+}
+
 export interface PublicPlatformConfig {
   schemaVersion: 1;
   identity: OfficialCompanyIdentity;
@@ -781,6 +856,8 @@ export interface PublicPlatformConfig {
     user: ManagedUsageLimitsConfig;
     admin?: ManagedUsageLimitsConfig;
   };
+  retention?: RetentionPolicyConfig;
+  storage?: CloudStoragePolicyConfig;
   maintenance: MaintenanceConfig;
   appUpdate: AppUpdateInfoConfig;
   isAdmin?: boolean;

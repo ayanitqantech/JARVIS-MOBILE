@@ -1,12 +1,15 @@
 import {
   EmailAuthProvider,
+  GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  deleteUser,
   linkWithCredential,
   onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInAnonymously,
   signInWithEmailAndPassword,
+  signInWithPopup,
   signOut,
   updateProfile,
   type User,
@@ -29,7 +32,7 @@ function toAuthenticatedUser(user: User | null): AuthenticatedUser | null {
 
 export function formatAuthError(
   error: unknown,
-  context: "anonymous" | "email" | "upgrade" = "email"
+  context: "anonymous" | "email" | "upgrade" | "google" = "email"
 ): string {
   const code =
     typeof error === "object" && error !== null && "code" in error
@@ -48,10 +51,19 @@ export function formatAuthError(
       return context === "upgrade"
         ? "This email is already linked to another account. Use a different email to save this guest session, or log out to sign in."
         : "An account with this email already exists.";
+    case "auth/account-exists-with-different-credential":
+      return "An account already exists with this email using a different sign-in method. Log in with that method first.";
+    case "auth/popup-closed-by-user":
+    case "auth/cancelled-popup-request":
+      return "Google sign-in was cancelled before completing.";
+    case "auth/popup-blocked":
+      return "Sign-in popup was blocked by the browser. Please allow popups and try again.";
+    case "auth/unauthorized-domain":
+      return "This app domain is not yet authorized for Google Sign-In in Firebase Console (Authentication > Settings > Authorized domains).";
     case "auth/provider-already-linked":
       return "This guest account is already linked to an email address.";
     case "auth/requires-recent-login":
-      return "Please refresh your session or log out and sign up again.";
+      return "For security, please sign out and sign in again before completing this action.";
     case "auth/weak-password":
       return "Password must be at least 6 characters long.";
     case "auth/too-many-requests":
@@ -62,7 +74,9 @@ export function formatAuthError(
     case "auth/admin-restricted-operation":
       return context === "anonymous"
         ? "Guest mode (Anonymous sign-in) is not enabled yet in Firebase Console (Authentication > Sign-in method > Anonymous)."
-        : "Email/Password sign-in is not enabled yet in Firebase Console (Authentication > Sign-in method).";
+        : context === "google"
+          ? "Google Sign-In is not enabled yet in Firebase Console (Authentication > Sign-in method > Google)."
+          : "Email/Password sign-in is not enabled yet in Firebase Console (Authentication > Sign-in method).";
     default:
       return error instanceof Error
         ? error.message
@@ -80,6 +94,17 @@ export function subscribeToAuthState(
 
 export async function signInAsGuest(): Promise<AuthenticatedUser> {
   const credential = await signInAnonymously(auth);
+  return toAuthenticatedUser(credential.user)!;
+}
+
+/**
+ * Signs in using Google OAuth via Firebase Authentication popup.
+ * Uses the permanent Firebase UID as the internal account identifier (never email).
+ */
+export async function signInWithGoogle(): Promise<AuthenticatedUser> {
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  const credential = await signInWithPopup(auth, provider);
   return toAuthenticatedUser(credential.user)!;
 }
 
@@ -255,6 +280,48 @@ export async function updateUserDisplayName(name: string): Promise<void> {
 
 export async function logoutUser(): Promise<void> {
   await signOut(auth);
+}
+
+/**
+ * Permanently deletes the currently authenticated Firebase Auth user.
+ * Handles `auth/requires-recent-login` without throwing an unhandled error so
+ * the caller can report partial deletion status accurately.
+ */
+export async function deleteCurrentAuthAccount(): Promise<{
+  deleted: boolean;
+  requiresRecentLogin: boolean;
+  error?: string;
+}> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return {
+      deleted: false,
+      requiresRecentLogin: false,
+      error: "No active authentication session found.",
+    };
+  }
+  try {
+    await deleteUser(currentUser);
+    return { deleted: true, requiresRecentLogin: false };
+  } catch (err) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code?: string }).code)
+        : "";
+    if (code === "auth/requires-recent-login") {
+      return {
+        deleted: false,
+        requiresRecentLogin: true,
+        error:
+          "Please sign out and sign in again to verify your identity before deleting the login record.",
+      };
+    }
+    return {
+      deleted: false,
+      requiresRecentLogin: false,
+      error: formatAuthError(err, "email"),
+    };
+  }
 }
 
 export async function getFreshIdToken(forceRefresh = false): Promise<string> {

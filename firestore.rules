@@ -192,6 +192,205 @@ service cloud.firestore {
             get(/databases/$(database)/documents/users/$(userId)/threads/$(threadId)).data.ownerId == request.auth.uid;
         }
       }
+
+      match /memory/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) && isValidId(memoryId) && isAuthorizedOwner(userId) &&
+          isValidMemoryItem(incoming(), userId, memoryId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) && isValidId(memoryId) && isAuthorizedOwner(userId) &&
+          isValidMemoryItem(incoming(), userId, memoryId) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(memoryId) && isAuthorizedOwner(userId);
+      }
+
+      match /preferences/{preferenceId} {
+        allow get: if isValidId(userId) && isValidId(preferenceId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create, update: if isValidId(userId) && isValidId(preferenceId) && isAuthorizedOwner(userId) &&
+          isValidUserPreference(incoming(), userId, preferenceId) &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(preferenceId) && isAuthorizedOwner(userId);
+      }
+
+      match /instructions/{instructionId} {
+        allow get: if isValidId(userId) && isValidId(instructionId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create, update: if isValidId(userId) && isValidId(instructionId) && isAuthorizedOwner(userId) &&
+          isValidUserInstruction(incoming(), userId, instructionId) &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(instructionId) && isAuthorizedOwner(userId);
+      }
+
+      match /voice_settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create, update: if isValidId(userId) && isValidId(settingId) && isAuthorizedOwner(userId) &&
+          isValidUserVoiceSetting(incoming(), userId, settingId) &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(settingId) && isAuthorizedOwner(userId);
+      }
+
+      match /automations/{automationId} {
+        allow get: if isValidId(userId) && isValidId(automationId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create, update: if isValidId(userId) && isValidId(automationId) && isAuthorizedOwner(userId) &&
+          isValidUserAutomation(incoming(), userId, automationId) &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(automationId) && isAuthorizedOwner(userId);
+      }
+
+      match /documents/{documentId} {
+        allow get: if isValidId(userId) && isValidId(documentId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create, update: if isValidId(userId) && isValidId(documentId) && isAuthorizedOwner(userId) &&
+          isValidDocumentMetadata(incoming(), userId, documentId) &&
+          incoming().updatedAt == request.time;
+
+        allow delete: if isValidId(userId) && isValidId(documentId) && isAuthorizedOwner(userId);
+      }
+    }
+
+    function isValidMemoryItem(data, userId, memoryId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'category', 'content', 'pinned', 'source',
+        'updatedAtMs', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'category', 'content', 'pinned', 'source',
+        'updatedAtMs', 'version', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == memoryId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.category in ['preference', 'fact', 'project', 'workflow', 'instruction', 'note'] &&
+      data.content is string && data.content.size() >= 1 && data.content.size() <= 500 &&
+      data.pinned is bool &&
+      data.source in ['explicit', 'auto_suggested'] &&
+      data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+      isBoundedInt(data.version, 1, 1000000) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserPreference(data, userId, preferenceId) {
+      return data.keys().hasAll(['id', 'ownerId', 'category', 'valueJson', 'updatedAtMs', 'version', 'updatedAt']) &&
+      data.keys().hasOnly(['id', 'ownerId', 'category', 'valueJson', 'updatedAtMs', 'version', 'updatedAt']) &&
+      isValidId(data.id) && data.id == preferenceId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+      data.valueJson is string && data.valueJson.size() <= 4000 &&
+      data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+      isBoundedInt(data.version, 1, 1000000) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserInstruction(data, userId, instructionId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'personaTone', 'responseStyle', 'alwaysFollowRules',
+        'avoidRules', 'includeInChat', 'includeInVoice', 'updatedAtMs', 'version', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'personaTone', 'responseStyle', 'alwaysFollowRules',
+        'avoidRules', 'includeInChat', 'includeInVoice', 'updatedAtMs', 'version', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == instructionId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.personaTone is string && data.personaTone.size() <= 240 &&
+      data.responseStyle is string && data.responseStyle.size() <= 800 &&
+      data.alwaysFollowRules is string && data.alwaysFollowRules.size() <= 1500 &&
+      data.avoidRules is string && data.avoidRules.size() <= 800 &&
+      data.includeInChat is bool &&
+      data.includeInVoice is bool &&
+      data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+      isBoundedInt(data.version, 1, 1000000) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserVoiceSetting(data, userId, settingId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'providerId', 'voiceOptionId', 'speechRate',
+        'fallbackToDevice', 'preferNativeVoiceModeAudio', 'updatedAtMs', 'version', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'providerId', 'voiceOptionId', 'speechRate',
+        'fallbackToDevice', 'preferNativeVoiceModeAudio', 'updatedAtMs', 'version', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == settingId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.providerId is string && data.providerId.size() >= 1 && data.providerId.size() <= 64 &&
+      data.voiceOptionId is string && data.voiceOptionId.size() >= 1 && data.voiceOptionId.size() <= 128 &&
+      data.speechRate is number && data.speechRate >= 0.5 && data.speechRate <= 2.0 &&
+      data.fallbackToDevice is bool &&
+      data.preferNativeVoiceModeAudio is bool &&
+      data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+      isBoundedInt(data.version, 1, 1000000) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidUserAutomation(data, userId, automationId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'trigger', 'actionSummary', 'enabled',
+        'createdAtMs', 'updatedAtMs', 'version', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'trigger', 'actionSummary', 'enabled',
+        'createdAtMs', 'updatedAtMs', 'version', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == automationId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.trigger is string && data.trigger.size() >= 1 && data.trigger.size() <= 240 &&
+      data.actionSummary is string && data.actionSummary.size() >= 1 && data.actionSummary.size() <= 500 &&
+      data.enabled is bool &&
+      data.createdAtMs is int && data.createdAtMs >= 0 &&
+      data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+      isBoundedInt(data.version, 1, 1000000) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentMetadata(data, userId, documentId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'mimeType', 'sizeBytes', 'kind', 'storageBackend',
+        'retentionDays', 'createdAtMs', 'expiresAtMs', 'updatedAtMs', 'version',
+        'cleanupStatus', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'mimeType', 'sizeBytes', 'kind', 'storageBackend',
+        'retentionDays', 'createdAtMs', 'expiresAtMs', 'updatedAtMs', 'version',
+        'cleanupStatus', 'sha256', 'updatedAt'
+      ]) &&
+      isValidId(data.id) && data.id == documentId &&
+      isValidId(data.ownerId) && data.ownerId == userId &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+      data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+      data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 524288000 &&
+      data.kind in ['document', 'attachment', 'generated_media', 'temp_upload'] &&
+      data.storageBackend == 'local_only' &&
+      isBoundedInt(data.retentionDays, 30, 90) &&
+      data.createdAtMs is int && data.createdAtMs >= 0 &&
+      data.expiresAtMs is int && data.expiresAtMs >= data.createdAtMs &&
+      data.updatedAtMs is int && data.updatedAtMs >= 0 &&
+      isBoundedInt(data.version, 1, 1000000) &&
+      data.cleanupStatus in ['active', 'expired', 'deleted'] &&
+      (!('sha256' in data) || (data.sha256 is string && data.sha256.size() <= 64)) &&
+      data.updatedAt is timestamp;
     }
 
     function isVerifiedAdmin() {
@@ -247,13 +446,52 @@ service cloud.firestore {
         id.attribution is string && id.attribution.size() >= 1 && id.attribution.size() <= 160;
     }
 
+    function isValidRetentionMap(r) {
+      return r is map &&
+        r.keys().hasAll([
+          'chatHistoryDays', 'documentsDays', 'attachmentsDays',
+          'generatedMediaDays', 'minRetentionDays', 'maxRetentionDays'
+        ]) &&
+        r.keys().hasOnly([
+          'chatHistoryDays', 'documentsDays', 'attachmentsDays',
+          'generatedMediaDays', 'minRetentionDays', 'maxRetentionDays'
+        ]) &&
+        isBoundedInt(r.chatHistoryDays, 1, 365) &&
+        isBoundedInt(r.documentsDays, 30, 90) &&
+        isBoundedInt(r.attachmentsDays, 30, 90) &&
+        isBoundedInt(r.generatedMediaDays, 30, 90) &&
+        isBoundedInt(r.minRetentionDays, 1, 90) &&
+        isBoundedInt(r.maxRetentionDays, 30, 365);
+    }
+
+    function isValidStoragePolicyMap(s) {
+      return s is map &&
+        s.keys().hasAll([
+          'cloudMetadataEnabled', 'binaryStorageMode', 'syncEnabled',
+          'syncIntervalMinutes', 'syncBatchSize', 'maxAttachmentSizeBytes',
+          'maxDocumentMetadataCount'
+        ]) &&
+        s.keys().hasOnly([
+          'cloudMetadataEnabled', 'binaryStorageMode', 'syncEnabled',
+          'syncIntervalMinutes', 'syncBatchSize', 'maxAttachmentSizeBytes',
+          'maxDocumentMetadataCount'
+        ]) &&
+        s.cloudMetadataEnabled is bool &&
+        s.binaryStorageMode == 'local_only' &&
+        s.syncEnabled is bool &&
+        isBoundedInt(s.syncIntervalMinutes, 1, 1440) &&
+        isBoundedInt(s.syncBatchSize, 1, 50) &&
+        isBoundedInt(s.maxAttachmentSizeBytes, 1024, 52428800) &&
+        isBoundedInt(s.maxDocumentMetadataCount, 1, 1000);
+    }
+
     function isValidPublicAppConfig(data) {
       return data.keys().hasAll([
           'schemaVersion', 'identity', 'models', 'quotas',
           'maintenance', 'appUpdate', 'updatedAt', 'updatedBy'
         ]) &&
         data.keys().hasOnly([
-          'schemaVersion', 'identity', 'models', 'quotas',
+          'schemaVersion', 'identity', 'models', 'quotas', 'retention', 'storage',
           'maintenance', 'appUpdate', 'updatedAt', 'updatedBy'
         ]) &&
         data.schemaVersion == 1 &&
@@ -268,6 +506,8 @@ service cloud.firestore {
         data.quotas.keys().hasOnly(['user', 'admin']) &&
         isValidQuotaMap(data.quotas.user) &&
         (!('admin' in data.quotas) || isValidQuotaMap(data.quotas.admin)) &&
+        (!('retention' in data) || isValidRetentionMap(data.retention)) &&
+        (!('storage' in data) || isValidStoragePolicyMap(data.storage)) &&
         data.maintenance is map &&
         data.maintenance.keys().hasAll(['enabled', 'message']) &&
         data.maintenance.keys().hasOnly(['enabled', 'message']) &&

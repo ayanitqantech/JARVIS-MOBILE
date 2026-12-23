@@ -13,6 +13,7 @@ import {
   resendVerificationEmail,
   sendPasswordReset,
   signInAsGuest,
+  signInWithGoogle,
   upgradeGuestWithEmail,
 } from "../services/authRepository";
 import type { AuthenticatedUser, AuthScreen } from "../types/jarvis";
@@ -26,6 +27,8 @@ interface AuthFlowScreensProps {
   onAuthenticated: (user: AuthenticatedUser) => void;
   onLogout: () => Promise<void>;
   onCancelUpgrade?: () => void;
+  onOpenPrivacy?: () => void;
+  onOpenTerms?: () => void;
 }
 
 export function AuthFlowScreens({
@@ -36,6 +39,8 @@ export function AuthFlowScreens({
   onAuthenticated,
   onLogout,
   onCancelUpgrade,
+  onOpenPrivacy,
+  onOpenTerms,
 }: AuthFlowScreensProps) {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -43,6 +48,7 @@ export function AuthFlowScreens({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [guestBusy, setGuestBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -61,6 +67,19 @@ export function AuthFlowScreens({
       setError(formatAuthError(err, "anonymous"));
     } finally {
       setGuestBusy(false);
+    }
+  };
+
+  const handleContinueWithGoogle = async () => {
+    resetMessages();
+    setGoogleBusy(true);
+    try {
+      const googleUser = await signInWithGoogle();
+      onAuthenticated(googleUser);
+    } catch (err) {
+      setError(formatAuthError(err, "google"));
+    } finally {
+      setGoogleBusy(false);
     }
   };
 
@@ -191,19 +210,35 @@ export function AuthFlowScreens({
 
             <button
               type="button"
-              disabled={guestBusy}
+              disabled={guestBusy || googleBusy}
+              onClick={handleContinueWithGoogle}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-2xl border border-zinc-200 bg-white text-sm font-semibold text-zinc-900 hover:bg-zinc-50 disabled:opacity-60 dark:border-white/15 dark:bg-[#171a22] dark:text-white dark:hover:bg-[#1e222d] transition-colors"
+            >
+              {googleBusy ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <GoogleMark />
+              )}
+              <span>
+                {googleBusy ? "Connecting Google..." : "Continue with Google"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={guestBusy || googleBusy}
               onClick={() => {
                 resetMessages();
                 onNavigate("signup");
               }}
               className="min-h-[48px] w-full rounded-2xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-60 transition-colors"
             >
-              Create Account
+              Create Account with Email
             </button>
 
             <button
               type="button"
-              disabled={guestBusy}
+              disabled={guestBusy || googleBusy}
               onClick={() => {
                 resetMessages();
                 onNavigate("login");
@@ -215,7 +250,7 @@ export function AuthFlowScreens({
 
             <button
               type="button"
-              disabled={guestBusy}
+              disabled={guestBusy || googleBusy}
               onClick={handleContinueAsGuest}
               className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] text-sm font-medium text-[var(--jarvis-accent-text)] hover:opacity-90 disabled:opacity-60 transition-opacity"
             >
@@ -229,7 +264,31 @@ export function AuthFlowScreens({
               </span>
             </button>
 
-            <p className="pt-2 text-center text-xs text-zinc-500">
+            {(onOpenPrivacy || onOpenTerms) && (
+              <div className="flex items-center justify-center gap-3 pt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                {onOpenPrivacy && (
+                  <button
+                    type="button"
+                    onClick={onOpenPrivacy}
+                    className="hover:underline"
+                  >
+                    Privacy Policy
+                  </button>
+                )}
+                {onOpenPrivacy && onOpenTerms && <span aria-hidden="true">·</span>}
+                {onOpenTerms && (
+                  <button
+                    type="button"
+                    onClick={onOpenTerms}
+                    className="hover:underline"
+                  >
+                    Terms &amp; Conditions
+                  </button>
+                )}
+              </div>
+            )}
+
+            <p className="pt-1 text-center text-xs text-zinc-500">
               {COMPANY_ATTRIBUTION}
             </p>
           </div>
@@ -415,7 +474,7 @@ export function AuthFlowScreens({
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || googleBusy}
               className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-60 transition-colors"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -429,6 +488,24 @@ export function AuthFlowScreens({
                       : "Send Reset Link"}
               </span>
             </button>
+
+            {screen === "login" && (
+              <button
+                type="button"
+                disabled={busy || googleBusy}
+                onClick={handleContinueWithGoogle}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2.5 rounded-2xl border border-zinc-200 bg-white text-sm font-semibold text-zinc-900 hover:bg-zinc-50 disabled:opacity-60 dark:border-white/15 dark:bg-[#171a22] dark:text-white dark:hover:bg-[#1e222d] transition-colors"
+              >
+                {googleBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <GoogleMark />
+                )}
+                <span>
+                  {googleBusy ? "Connecting Google..." : "Continue with Google"}
+                </span>
+              </button>
+            )}
           </form>
 
           <div className="space-y-3 text-center">
@@ -545,5 +622,32 @@ export function AuthFlowScreens({
       )}
       </div>
     </div>
+  );
+}
+
+function GoogleMark() {
+  return (
+    <svg
+      className="h-4 w-4 shrink-0"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+    >
+      <path
+        fill="#4285F4"
+        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+      />
+    </svg>
   );
 }

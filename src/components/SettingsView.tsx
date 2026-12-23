@@ -44,16 +44,22 @@ import {
 } from "../services/storage/sqliteStore";
 import {
   getLastCloudSyncMs,
+  getCloudSyncStatus,
   isCloudSyncEnabled,
   runIncrementalCloudSync,
   setCloudSyncEnabled,
 } from "../services/sync/cloudSyncService";
+import {
+  runIdempotentRetentionCleanup,
+} from "../services/sync/cloudRetentionService";
+import { getActiveRetentionPolicy } from "../services/platform/platformConfigService";
 import type {
   AccentColorPreset,
   AiExecutionMode,
   AssistantSettings,
   AuthenticatedUser,
   CapabilityDefaultsMap,
+  CloudSyncStatusSnapshot,
   ImageFileSettings,
   KeystoreDiagnosticsReport,
   ProviderId,
@@ -96,6 +102,8 @@ interface SettingsViewProps {
   onOpenProfile: () => void;
   onStartUpgrade: () => void;
   onOpenAbout: () => void;
+  onOpenPrivacy?: () => void;
+  onOpenTerms?: () => void;
   onUpdateSettings: (patch: Partial<AssistantSettings>) => void;
   onRetryProviders: () => Promise<void>;
   onSelectProvider?: (providerId: ProviderId) => Promise<void>;
@@ -143,6 +151,8 @@ export function SettingsView({
   onOpenProfile,
   onStartUpgrade,
   onOpenAbout,
+  onOpenPrivacy,
+  onOpenTerms,
   onUpdateSettings,
   onRetryProviders,
   onPreviewVoice,
@@ -167,11 +177,30 @@ export function SettingsView({
   const [clearingSlotKey, setClearingSlotKey] = useState<string | null>(null);
   const [durableStats, setDurableStats] = useState<DurableStorageStats | null>(null);
   const [cloudSyncOn, setCloudSyncOn] = useState<boolean>(() =>
-    isCloudSyncEnabled(user.uid)
+    isCloudSyncEnabled(user.uid, {
+      isAuthenticatedNonAnonymous: !user.isAnonymous && user.emailVerified,
+    })
   );
+  const [syncSnapshot, setSyncSnapshot] = useState<CloudSyncStatusSnapshot | null>(null);
   const [syncingNow, setSyncingNow] = useState(false);
+  const [cleaningNow, setCleaningNow] = useState(false);
   const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
   const universalModalCloseRef = useRef<(() => boolean) | null>(null);
+  const activeRetention = getActiveRetentionPolicy();
+
+  const refreshSyncSnapshot = useCallback(() => {
+    void getCloudSyncStatus(user.uid, {
+      isAuthenticatedNonAnonymous: !user.isAnonymous && user.emailVerified,
+    })
+      .then(setSyncSnapshot)
+      .catch(() => undefined);
+  }, [user.uid, user.isAnonymous, user.emailVerified]);
+
+  useEffect(() => {
+    if (section === "privacy") {
+      refreshSyncSnapshot();
+    }
+  }, [section, refreshSyncSnapshot]);
 
   const refreshKeystoreDiagnostics = useCallback(() => {
     void getKeystoreDiagnostics(user.uid).then(setKeystoreDiagnostics).catch(() => {
@@ -699,10 +728,13 @@ export function SettingsView({
               <div className="flex items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-zinc-900 dark:text-white">
-                    Optional Cloud Sync (Firestore)
+                    Personal Cloud Sync (Firestore)
                   </p>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                    Off by default. Chats always save locally in{" "}
+                    {user.isAnonymous
+                      ? "Optional for guest sessions. Sign in with Google or email for cross-device sync."
+                      : "Automatically syncs supported personal data scoped to your permanent UID."}{" "}
+                    Cached locally in{" "}
                     {durableStats?.backend === "capacitor_sqlite"
                       ? "SQLite"
                       : "local browser storage"}
@@ -711,7 +743,7 @@ export function SettingsView({
                 </div>
                 <SwitchButton
                   checked={cloudSyncOn}
-                  label="Toggle optional cloud sync"
+                  label="Toggle personal cloud sync"
                   onClick={() => {
                     const next = !cloudSyncOn;
                     setCloudSyncEnabled(user.uid, next);
@@ -719,44 +751,183 @@ export function SettingsView({
                     setSyncStatusMsg(
                       next ? "Cloud sync enabled." : "Local-only storage active."
                     );
+                    refreshSyncSnapshot();
                   }}
                 />
               </div>
-              {cloudSyncOn && (
-                <div className="flex items-center justify-between gap-2 border-t border-zinc-200 pt-2.5 dark:border-white/10">
-                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+
+              <div className="grid grid-cols-2 gap-2 border-t border-zinc-200 pt-2.5 text-[11px] dark:border-white/10">
+                <div>
+                  <p className="text-zinc-400 dark:text-zinc-500">Sync Status</p>
+                  <p className="font-semibold capitalize text-zinc-900 dark:text-white">
+                    {syncSnapshot?.state || (cloudSyncOn ? "idle" : "local")}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-zinc-400 dark:text-zinc-500">Auth Status</p>
+                  <p className="font-semibold text-zinc-900 dark:text-white">
+                    {user.isAnonymous ? "Guest UID" : "Verified Account"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-zinc-400 dark:text-zinc-500">Last Sync</p>
+                  <p className="font-medium text-zinc-800 dark:text-zinc-200">
                     {getLastCloudSyncMs(user.uid)
-                      ? `Last synced ${new Date(getLastCloudSyncMs(user.uid)!).toLocaleTimeString([], {
+                      ? new Date(getLastCloudSyncMs(user.uid)!).toLocaleTimeString([], {
                           hour: "2-digit",
                           minute: "2-digit",
-                        })}`
+                        })
                       : "Not synced yet"}
-                  </span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-zinc-400 dark:text-zinc-500">Last Restore</p>
+                  <p className="font-medium text-zinc-800 dark:text-zinc-200">
+                    {syncSnapshot?.lastRestoreAtMs
+                      ? new Date(syncSnapshot.lastRestoreAtMs).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : "None yet"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-zinc-400 dark:text-zinc-500">Offline Queue</p>
+                  <p className="font-mono tabular-nums text-zinc-800 dark:text-zinc-200">
+                    {syncSnapshot?.pendingOperations ?? durableStats?.pendingSyncCount ?? 0} pending
+                  </p>
+                </div>
+                <div>
+                  <p className="text-zinc-400 dark:text-zinc-500">Last Cleanup</p>
+                  <p className="font-medium text-zinc-800 dark:text-zinc-200">
+                    {syncSnapshot?.lastCleanupAtMs
+                      ? `${new Date(syncSnapshot.lastCleanupAtMs).toLocaleDateString()} (${syncSnapshot.expiredRemovedCount} removed)`
+                      : "Scheduled"}
+                  </p>
+                </div>
+              </div>
+
+              {(syncSnapshot?.lastError || syncStatusMsg) && (
+                <p
+                  className={`text-[11px] font-medium ${
+                    syncSnapshot?.lastError && !syncStatusMsg
+                      ? "text-amber-600 dark:text-amber-300"
+                      : "text-[var(--jarvis-accent)]"
+                  }`}
+                >
+                  {syncStatusMsg || `Last sync notice: ${syncSnapshot?.lastError}`}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                {cloudSyncOn && (
                   <button
                     type="button"
                     disabled={syncingNow}
                     onClick={() => {
                       setSyncingNow(true);
-                      void runIncrementalCloudSync(user.uid)
+                      void runIncrementalCloudSync(user.uid, {
+                        isAuthenticatedNonAnonymous: !user.isAnonymous && user.emailVerified,
+                        includeLifetimePush: true,
+                      })
                         .then((r) => {
                           setSyncStatusMsg(
-                            r.error
-                              ? `Sync error: ${r.error}`
-                              : `Synced (${r.pushed} pushed, ${r.pulled} pulled).`
+                            r.offline
+                              ? "Device is offline. Changes stay queued locally."
+                              : r.error
+                                ? `Sync error: ${r.error}`
+                                : `Synced (${r.pushed} pushed, ${r.pulled} pulled, ${r.cleanedExpired} expired cleaned).`
                           );
+                          refreshSyncSnapshot();
                         })
                         .finally(() => setSyncingNow(false));
                     }}
-                    className="rounded-xl bg-[var(--jarvis-accent)] px-3 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50"
+                    className="rounded-xl bg-[var(--jarvis-accent)] px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
                   >
                     {syncingNow ? "Syncing…" : "Sync Now"}
                   </button>
+                )}
+                <button
+                  type="button"
+                  disabled={cleaningNow}
+                  onClick={() => {
+                    setCleaningNow(true);
+                    void runIdempotentRetentionCleanup({
+                      uid: user.uid,
+                      force: true,
+                      skipCloud: !cloudSyncOn,
+                    })
+                      .then((res) => {
+                        setSyncStatusMsg(
+                          res.failedSteps.length > 0
+                            ? `Cleanup finished with ${res.failedSteps.length} notice(s) (${res.totalRemoved} removed).`
+                            : `Retention cleanup complete (${res.totalRemoved} expired item(s) removed). Lifetime memory preserved.`
+                        );
+                        refreshSyncSnapshot();
+                      })
+                      .finally(() => setCleaningNow(false));
+                  }}
+                  className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-50 dark:border-white/12 dark:bg-[#0F1115] dark:text-zinc-200"
+                >
+                  {cleaningNow ? "Cleaning…" : "Run Cleanup"}
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#171a22]">
+              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
+                Data Retention Policy
+              </p>
+              <div className="space-y-1.5 text-zinc-600 dark:text-zinc-300">
+                <div className="flex justify-between gap-2">
+                  <span>Chat History (threads &amp; messages)</span>
+                  <span className="font-mono font-medium text-zinc-900 dark:text-white">
+                    {activeRetention.chatHistoryDays} days
+                  </span>
                 </div>
-              )}
-              {syncStatusMsg && (
-                <p className="text-[11px] font-medium text-[var(--jarvis-accent)]">
-                  {syncStatusMsg}
-                </p>
+                <div className="flex justify-between gap-2">
+                  <span>Profile, Memory, Instructions &amp; Voice</span>
+                  <span className="font-mono font-medium text-emerald-700 dark:text-emerald-300">
+                    Lifetime
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>File &amp; Attachment Metadata</span>
+                  <span className="font-mono font-medium text-zinc-900 dark:text-white">
+                    {activeRetention.minRetentionDays}–{activeRetention.maxRetentionDays} days
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span>Binary Attachments</span>
+                  <span className="font-mono font-medium text-zinc-700 dark:text-zinc-300">
+                    Local-only
+                  </span>
+                </div>
+              </div>
+              <p className="pt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                Free-tier compatible: Firestore automatic TTL is not assumed free on the Spark plan, so cleanup runs via bounded app-side expiration checks. Large binary blobs remain on-device.
+              </p>
+              {(onOpenPrivacy || onOpenTerms) && (
+                <div className="flex flex-wrap gap-2 pt-2">
+                  {onOpenPrivacy && (
+                    <button
+                      type="button"
+                      onClick={onOpenPrivacy}
+                      className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-white/12 dark:bg-[#0F1115] dark:text-zinc-200"
+                    >
+                      Privacy Policy
+                    </button>
+                  )}
+                  {onOpenTerms && (
+                    <button
+                      type="button"
+                      onClick={onOpenTerms}
+                      className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-white/12 dark:bg-[#0F1115] dark:text-zinc-200"
+                    >
+                      Terms &amp; Conditions
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 

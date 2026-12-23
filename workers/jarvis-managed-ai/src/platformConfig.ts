@@ -53,6 +53,25 @@ export interface AppUpdateInfoConfig {
   downloadUrl: string;
 }
 
+export interface RetentionPolicyConfig {
+  chatHistoryDays: number;
+  documentsDays: number;
+  attachmentsDays: number;
+  generatedMediaDays: number;
+  minRetentionDays: number;
+  maxRetentionDays: number;
+}
+
+export interface CloudStoragePolicyConfig {
+  cloudMetadataEnabled: boolean;
+  binaryStorageMode: "local_only";
+  syncEnabled: boolean;
+  syncIntervalMinutes: number;
+  syncBatchSize: number;
+  maxAttachmentSizeBytes: number;
+  maxDocumentMetadataCount: number;
+}
+
 export interface WorkerPlatformConfigEnv {
   ADMIN_UIDS?: string;
   ADMIN_EMAILS?: string;
@@ -60,6 +79,8 @@ export interface WorkerPlatformConfigEnv {
   MANAGED_USER_QUOTAS_JSON?: string;
   MANAGED_ADMIN_QUOTAS_JSON?: string;
   PROVIDER_LIMITS_JSON?: string;
+  RETENTION_POLICY_JSON?: string;
+  STORAGE_POLICY_JSON?: string;
   DEFAULT_MODEL?: string;
   FALLBACK_MODEL?: string;
   MAINTENANCE_MODE?: string;
@@ -84,6 +105,8 @@ export interface ResolvedWorkerPlatformConfig {
     user: ManagedQuotaTierConfig;
     admin: ManagedQuotaTierConfig;
   };
+  retention: RetentionPolicyConfig;
+  storage: CloudStoragePolicyConfig;
   maintenance: MaintenanceConfig;
   appUpdate: AppUpdateInfoConfig;
   adminUids: Set<string>;
@@ -188,6 +211,25 @@ export const DEFAULT_PROVIDER_LIMITS: Record<string, ProviderLimitPolicy> = {
     maxCompletionTokens: 8_192,
     notes: "Subject to Anthropic workspace tier rate limits.",
   },
+};
+
+export const DEFAULT_RETENTION_POLICY: RetentionPolicyConfig = {
+  chatHistoryDays: 30,
+  documentsDays: 60,
+  attachmentsDays: 30,
+  generatedMediaDays: 30,
+  minRetentionDays: 30,
+  maxRetentionDays: 90,
+};
+
+export const DEFAULT_CLOUD_STORAGE_POLICY: CloudStoragePolicyConfig = {
+  cloudMetadataEnabled: true,
+  binaryStorageMode: "local_only",
+  syncEnabled: true,
+  syncIntervalMinutes: 15,
+  syncBatchSize: 25,
+  maxAttachmentSizeBytes: 10 * 1024 * 1024,
+  maxDocumentMetadataCount: 200,
 };
 
 export const DEFAULT_APP_UPDATE_INFO: AppUpdateInfoConfig = {
@@ -416,6 +458,61 @@ export function resolveWorkerPlatformConfig(
     downloadUrl: parseSafeHttpsUrl(rawUpdate?.downloadUrl, DEFAULT_APP_UPDATE_INFO.downloadUrl),
   };
 
+  const bundleRetention =
+    bundle?.retention && typeof bundle.retention === "object" && !Array.isArray(bundle.retention)
+      ? (bundle.retention as Record<string, unknown>)
+      : null;
+  const rawRetention = safeJsonParseObject(env.RETENTION_POLICY_JSON) || bundleRetention;
+  const retention: RetentionPolicyConfig = {
+    chatHistoryDays: clampInt(rawRetention?.chatHistoryDays, DEFAULT_RETENTION_POLICY.chatHistoryDays, 7, 90),
+    documentsDays: clampInt(rawRetention?.documentsDays, DEFAULT_RETENTION_POLICY.documentsDays, 30, 90),
+    attachmentsDays: clampInt(rawRetention?.attachmentsDays, DEFAULT_RETENTION_POLICY.attachmentsDays, 30, 90),
+    generatedMediaDays: clampInt(
+      rawRetention?.generatedMediaDays,
+      DEFAULT_RETENTION_POLICY.generatedMediaDays,
+      30,
+      90
+    ),
+    minRetentionDays: 30,
+    maxRetentionDays: 90,
+  };
+
+  const bundleStorage =
+    bundle?.storage && typeof bundle.storage === "object" && !Array.isArray(bundle.storage)
+      ? (bundle.storage as Record<string, unknown>)
+      : null;
+  const rawStorage = safeJsonParseObject(env.STORAGE_POLICY_JSON) || bundleStorage;
+  const storage: CloudStoragePolicyConfig = {
+    cloudMetadataEnabled:
+      typeof rawStorage?.cloudMetadataEnabled === "boolean"
+        ? rawStorage.cloudMetadataEnabled
+        : DEFAULT_CLOUD_STORAGE_POLICY.cloudMetadataEnabled,
+    binaryStorageMode: "local_only",
+    syncEnabled:
+      typeof rawStorage?.syncEnabled === "boolean"
+        ? rawStorage.syncEnabled
+        : DEFAULT_CLOUD_STORAGE_POLICY.syncEnabled,
+    syncIntervalMinutes: clampInt(
+      rawStorage?.syncIntervalMinutes,
+      DEFAULT_CLOUD_STORAGE_POLICY.syncIntervalMinutes,
+      5,
+      120
+    ),
+    syncBatchSize: clampInt(rawStorage?.syncBatchSize, DEFAULT_CLOUD_STORAGE_POLICY.syncBatchSize, 5, 50),
+    maxAttachmentSizeBytes: clampInt(
+      rawStorage?.maxAttachmentSizeBytes,
+      DEFAULT_CLOUD_STORAGE_POLICY.maxAttachmentSizeBytes,
+      256 * 1024,
+      25 * 1024 * 1024
+    ),
+    maxDocumentMetadataCount: clampInt(
+      rawStorage?.maxDocumentMetadataCount,
+      DEFAULT_CLOUD_STORAGE_POLICY.maxDocumentMetadataCount,
+      10,
+      1_000
+    ),
+  };
+
   return {
     schemaVersion: 1,
     identity,
@@ -432,6 +529,8 @@ export function resolveWorkerPlatformConfig(
       user: userQuotas,
       admin: adminQuotas,
     },
+    retention,
+    storage,
     maintenance: {
       enabled: maintenanceEnabled,
       message: maintenanceMessage,
@@ -514,6 +613,8 @@ export function buildPublicPlatformConfigPayload(
       user: { ...config.quotas.user },
       ...(options?.isAdmin ? { admin: { ...config.quotas.admin } } : {}),
     },
+    retention: { ...config.retention },
+    storage: { ...config.storage },
     maintenance: { ...config.maintenance },
     appUpdate: { ...config.appUpdate },
     isAdmin: Boolean(options?.isAdmin),

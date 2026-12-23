@@ -1,8 +1,14 @@
-import { OFFICIAL_COMPANY_IDENTITY } from "../../constants/jarvisDefaults";
+import {
+  DEFAULT_CLOUD_STORAGE_POLICY,
+  DEFAULT_RETENTION_POLICY,
+  OFFICIAL_COMPANY_IDENTITY,
+} from "../../constants/jarvisDefaults";
 import type {
+  CloudStoragePolicyConfig,
   ManagedUsageLimitsConfig,
   OfficialCompanyIdentity,
   PublicPlatformConfig,
+  RetentionPolicyConfig,
 } from "../../types/jarvis";
 
 /**
@@ -171,6 +177,55 @@ export function sanitizePartialPublicConfig(
     };
   }
 
+  if (raw.retention && typeof raw.retention === "object" && !Array.isArray(raw.retention)) {
+    const r = raw.retention as Record<string, unknown>;
+    const clampDays = (val: unknown, fallback: number, min = 30, max = 90) =>
+      typeof val === "number" && Number.isFinite(val)
+        ? Math.min(max, Math.max(min, Math.floor(val)))
+        : fallback;
+    out.retention = {
+      chatHistoryDays: clampDays(r.chatHistoryDays, DEFAULT_RETENTION_POLICY.chatHistoryDays, 7, 90),
+      documentsDays: clampDays(r.documentsDays, DEFAULT_RETENTION_POLICY.documentsDays, 30, 90),
+      attachmentsDays: clampDays(r.attachmentsDays, DEFAULT_RETENTION_POLICY.attachmentsDays, 30, 90),
+      generatedMediaDays: clampDays(r.generatedMediaDays, DEFAULT_RETENTION_POLICY.generatedMediaDays, 30, 90),
+      minRetentionDays: 30,
+      maxRetentionDays: 90,
+    };
+  }
+
+  if (raw.storage && typeof raw.storage === "object" && !Array.isArray(raw.storage)) {
+    const s = raw.storage as Record<string, unknown>;
+    const clampInt = (val: unknown, fallback: number, min: number, max: number) =>
+      typeof val === "number" && Number.isFinite(val)
+        ? Math.min(max, Math.max(min, Math.floor(val)))
+        : fallback;
+    out.storage = {
+      cloudMetadataEnabled:
+        typeof s.cloudMetadataEnabled === "boolean"
+          ? s.cloudMetadataEnabled
+          : DEFAULT_CLOUD_STORAGE_POLICY.cloudMetadataEnabled,
+      binaryStorageMode: "local_only",
+      syncEnabled:
+        typeof s.syncEnabled === "boolean"
+          ? s.syncEnabled
+          : DEFAULT_CLOUD_STORAGE_POLICY.syncEnabled,
+      syncIntervalMinutes: clampInt(s.syncIntervalMinutes, DEFAULT_CLOUD_STORAGE_POLICY.syncIntervalMinutes, 5, 120),
+      syncBatchSize: clampInt(s.syncBatchSize, DEFAULT_CLOUD_STORAGE_POLICY.syncBatchSize, 5, 50),
+      maxAttachmentSizeBytes: clampInt(
+        s.maxAttachmentSizeBytes,
+        DEFAULT_CLOUD_STORAGE_POLICY.maxAttachmentSizeBytes,
+        256 * 1024,
+        25 * 1024 * 1024
+      ),
+      maxDocumentMetadataCount: clampInt(
+        s.maxDocumentMetadataCount,
+        DEFAULT_CLOUD_STORAGE_POLICY.maxDocumentMetadataCount,
+        10,
+        1_000
+      ),
+    };
+  }
+
   if (typeof raw.isAdmin === "boolean") {
     out.isAdmin = raw.isAdmin;
   }
@@ -183,6 +238,16 @@ export function sanitizePartialPublicConfig(
 export function getActiveCompanyIdentity(): OfficialCompanyIdentity {
   const cached = readStorageCache();
   return cached?.identity || DEFAULT_PUBLIC_COMPANY_IDENTITY;
+}
+
+export function getActiveRetentionPolicy(): RetentionPolicyConfig {
+  const cached = readStorageCache();
+  return cached?.retention || { ...DEFAULT_RETENTION_POLICY };
+}
+
+export function getActiveCloudStoragePolicy(): CloudStoragePolicyConfig {
+  const cached = readStorageCache();
+  return cached?.storage || { ...DEFAULT_CLOUD_STORAGE_POLICY };
 }
 
 export function getCachedPlatformConfig(): Partial<PublicPlatformConfig> | null {

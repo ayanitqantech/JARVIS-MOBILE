@@ -4,6 +4,7 @@ import { AboutScreen } from "./components/AboutScreen";
 import { AccountProfileScreen } from "./components/AccountProfileScreen";
 import { AuthFlowScreens } from "./components/AuthFlowScreens";
 import { ChatWorkspace } from "./components/ChatWorkspace";
+import { LegalDocumentScreen } from "./components/LegalDocumentScreen";
 import { MobileDrawer } from "./components/MobileDrawer";
 import { SettingsView } from "./components/SettingsView";
 import { VoiceOnlyScreen } from "./components/VoiceOnlyScreen";
@@ -64,8 +65,11 @@ import {
   upsertLocalConversation,
   upsertLocalMessage,
 } from "./services/storage/sqliteStore";
+import { deleteUserCloudAndLocalAccount } from "./services/sync/accountDeletionService";
 import {
+  getLastCloudRestoreMs,
   isCloudSyncEnabled,
+  restoreCloudAccountData,
   runIncrementalCloudSync,
 } from "./services/sync/cloudSyncService";
 import { clearNeuralTraces } from "./services/neural/neuralController";
@@ -539,10 +543,27 @@ export default function App() {
         // Non-fatal fallback
       });
 
-    // Gate real-time Firestore thread sync behind explicit user opt-in (Cloud Sync toggle)
+    // Auto-sync & restore for verified cloud accounts unless user opted out
+    const isVerifiedCloudAccount = Boolean(
+      authUser && !authUser.isAnonymous && authUser.emailVerified
+    );
+    const syncAllowed = isCloudSyncEnabled(syncedUid, {
+      isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+    });
     let unsubThreads = () => {};
-    if (isCloudSyncEnabled(syncedUid)) {
-      void runIncrementalCloudSync(syncedUid);
+    if (syncAllowed) {
+      if (isVerifiedCloudAccount && !getLastCloudRestoreMs(syncedUid)) {
+        void restoreCloudAccountData(syncedUid).then(() => {
+          if (!cancelled) {
+            void listLocalConversations(syncedUid).then((nextLocal) => {
+              if (!cancelled && nextLocal.length > 0) setThreads(nextLocal);
+            });
+          }
+        });
+      }
+      void runIncrementalCloudSync(syncedUid, {
+        isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+      });
       unsubThreads = subscribeToUserThreads(syncedUid, (nextThreads) => {
         setThreads(nextThreads);
         setActiveThreadId((current) => {
@@ -554,15 +575,34 @@ export default function App() {
       });
     }
 
+    const handleReconnectSync = () => {
+      if (
+        isCloudSyncEnabled(syncedUid, {
+          isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+        })
+      ) {
+        void runIncrementalCloudSync(syncedUid, {
+          isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+        });
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleReconnectSync);
+    }
+
     return () => {
       cancelled = true;
       unsubThreads();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleReconnectSync);
+      }
     };
   }, [
     syncedUid,
     activeUid,
     authUser?.isAnonymous,
     authUser?.email,
+    authUser?.emailVerified,
     refreshProviders,
   ]);
 
@@ -1541,6 +1581,30 @@ export default function App() {
     setActiveThreadId(createDraftId());
   }, [cleanupVoiceSession, handleStopGeneration, resetToHome]);
 
+  const handleDeleteAccount = useCallback(
+    async (confirmationText: string) => {
+      const uidToDelete = authUserRef.current?.uid || "";
+      const report = await deleteUserCloudAndLocalAccount({
+        uid: uidToDelete,
+        confirmationText,
+      });
+      if (report.ok) {
+        handleStopGeneration();
+        cleanupVoiceSession();
+        clearGoogleDriveToken();
+        setDrawerOpen(false);
+        resetToHome();
+        setAuthUser(null);
+        setAuthScreen("welcome");
+        setActiveThreadId(createDraftId());
+      }
+      return report;
+    },
+    [cleanupVoiceSession, handleStopGeneration, resetToHome]
+  );
+
+  const [signedOutLegalDoc, setSignedOutLegalDoc] = useState<"privacy" | "terms" | null>(null);
+
   const voiceModeState: "idle" | "listening" | "thinking" | "speaking" =
     isListening
       ? "listening"
@@ -1587,29 +1651,38 @@ export default function App() {
             </p>
           </div>
         ) : !authUser ? (
-          <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
-            <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
-              <AuthFlowScreens
-                screen={authScreen}
-                pendingUser={null}
-                sessionNotice={authSessionNotice}
-                onNavigate={(next) => {
-                  setAuthSessionNotice(null);
-                  setAuthScreen(next);
-                }}
-                onAuthenticated={(user) => {
-                  setAuthSessionNotice(null);
-                  setAuthUser(user);
-                  if (user.isAnonymous || user.emailVerified) {
-                    resetToHome();
-                  } else {
-                    setAuthScreen("verify_email");
-                  }
-                }}
-                onLogout={handleLogout}
-              />
+          signedOutLegalDoc ? (
+            <LegalDocumentScreen
+              mode={signedOutLegalDoc}
+              onBack={() => setSignedOutLegalDoc(null)}
+            />
+          ) : (
+            <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
+              <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
+                <AuthFlowScreens
+                  screen={authScreen}
+                  pendingUser={null}
+                  sessionNotice={authSessionNotice}
+                  onNavigate={(next) => {
+                    setAuthSessionNotice(null);
+                    setAuthScreen(next);
+                  }}
+                  onAuthenticated={(user) => {
+                    setAuthSessionNotice(null);
+                    setAuthUser(user);
+                    if (user.isAnonymous || user.emailVerified) {
+                      resetToHome();
+                    } else {
+                      setAuthScreen("verify_email");
+                    }
+                  }}
+                  onLogout={handleLogout}
+                  onOpenPrivacy={() => setSignedOutLegalDoc("privacy")}
+                  onOpenTerms={() => setSignedOutLegalDoc("terms")}
+                />
+              </div>
             </div>
-          </div>
+          )
         ) : !authUser.isAnonymous && !authUser.emailVerified ? (
           <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
             <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
@@ -1763,6 +1836,8 @@ export default function App() {
                   onOpenProfile={() => navigateTo("profile")}
                   onStartUpgrade={() => navigateTo("upgrade")}
                   onOpenAbout={() => navigateTo("about")}
+                  onOpenPrivacy={() => navigateTo("privacy")}
+                  onOpenTerms={() => navigateTo("terms")}
                   onUpdateSettings={handleUpdateSettings}
                   onRetryProviders={refreshProviders}
                   onSelectProvider={handleSelectProvider}
@@ -1818,6 +1893,7 @@ export default function App() {
                   onUpdateDisplayName={handleUpdateDisplayName}
                   onStartUpgrade={() => navigateTo("upgrade")}
                   onLogout={handleLogout}
+                  onDeleteAccount={handleDeleteAccount}
                   onBack={() => goBack()}
                 />
               )}
@@ -1829,7 +1905,17 @@ export default function App() {
                   onOpenUpdates={() =>
                     navigateTo("settings", { settingsSection: "updates" })
                   }
+                  onOpenPrivacy={() => navigateTo("privacy")}
+                  onOpenTerms={() => navigateTo("terms")}
                 />
+              )}
+
+              {screen === "privacy" && (
+                <LegalDocumentScreen mode="privacy" onBack={() => goBack()} />
+              )}
+
+              {screen === "terms" && (
+                <LegalDocumentScreen mode="terms" onBack={() => goBack()} />
               )}
             </main>
           </div>

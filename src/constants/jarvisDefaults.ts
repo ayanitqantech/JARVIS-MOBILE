@@ -27,6 +27,23 @@ export const OFFICIAL_COMPANY_IDENTITY = {
   project: "JARVIS Mobile",
   attribution: "Developed by Ayan Itqan Tech",
 } as const;
+export const DEFAULT_RETENTION_POLICY = {
+  chatHistoryDays: 30,
+  documentsDays: 60,
+  attachmentsDays: 30,
+  generatedMediaDays: 30,
+  minRetentionDays: 30,
+  maxRetentionDays: 90,
+} as const;
+export const DEFAULT_CLOUD_STORAGE_POLICY = {
+  cloudMetadataEnabled: true,
+  binaryStorageMode: "local_only" as const,
+  syncEnabled: true,
+  syncIntervalMinutes: 15,
+  syncBatchSize: 25,
+  maxAttachmentSizeBytes: 10 * 1024 * 1024,
+  maxDocumentMetadataCount: 200,
+} as const;
 export const ANDROID_PACKAGE_ID = "com.ayanitqantech.jarvis";
 export const GITHUB_RELEASES_API_URL =
   "https://api.github.com/repos/ayanitqantech/JARVIS-MOBILE/releases/latest";

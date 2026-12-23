@@ -213,6 +213,29 @@
           },
           "required": ["latestVersion", "minSupportedVersion", "releaseNotes", "downloadUrl"]
         },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "chatHistoryDays": { "type": "integer", "minimum": 1, "maximum": 365 },
+            "documentsDays": { "type": "integer", "minimum": 30, "maximum": 90 },
+            "attachmentsDays": { "type": "integer", "minimum": 30, "maximum": 90 },
+            "generatedMediaDays": { "type": "integer", "minimum": 30, "maximum": 90 },
+            "minRetentionDays": { "type": "integer", "minimum": 1, "maximum": 90 },
+            "maxRetentionDays": { "type": "integer", "minimum": 30, "maximum": 365 }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "properties": {
+            "cloudMetadataEnabled": { "type": "boolean" },
+            "binaryStorageMode": { "type": "string", "enum": ["local_only"] },
+            "syncEnabled": { "type": "boolean" },
+            "syncIntervalMinutes": { "type": "integer", "minimum": 1, "maximum": 1440 },
+            "syncBatchSize": { "type": "integer", "minimum": 1, "maximum": 50 },
+            "maxAttachmentSizeBytes": { "type": "integer", "minimum": 1024, "maximum": 52428800 },
+            "maxDocumentMetadataCount": { "type": "integer", "minimum": 1, "maximum": 1000 }
+          }
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
@@ -223,6 +246,117 @@
         }
       },
       "required": ["schemaVersion", "identity", "models", "quotas", "maintenance", "appUpdate", "updatedAt", "updatedBy"]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "Lifetime personal memory entry synced per authenticated UID. Never stores API keys or secrets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["preference", "fact", "project", "workflow", "instruction", "note"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "pinned": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["explicit", "auto_suggested"] },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 1 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "category", "content", "pinned", "source", "updatedAtMs", "version", "createdAt", "updatedAt"]
+    },
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "Lifetime structured user preference scoped to UID (zero secrets).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "valueJson": { "type": "string", "maxLength": 4000 },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "category", "valueJson", "updatedAtMs", "version", "updatedAt"]
+    },
+    "UserInstruction": {
+      "title": "UserInstruction",
+      "description": "Lifetime custom assistant instructions scoped to UID (zero secrets).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "personaTone": { "type": "string", "maxLength": 240 },
+        "responseStyle": { "type": "string", "maxLength": 800 },
+        "alwaysFollowRules": { "type": "string", "maxLength": 1500 },
+        "avoidRules": { "type": "string", "maxLength": 800 },
+        "includeInChat": { "type": "boolean" },
+        "includeInVoice": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "personaTone", "responseStyle", "alwaysFollowRules", "avoidRules", "includeInChat", "includeInVoice", "updatedAtMs", "version", "updatedAt"]
+    },
+    "UserVoiceSetting": {
+      "title": "UserVoiceSetting",
+      "description": "Lifetime non-secret voice preferences scoped to UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "providerId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "voiceOptionId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "speechRate": { "type": "number", "minimum": 0.5, "maximum": 2.0 },
+        "fallbackToDevice": { "type": "boolean" },
+        "preferNativeVoiceModeAudio": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "providerId", "voiceOptionId", "speechRate", "fallbackToDevice", "preferNativeVoiceModeAudio", "updatedAtMs", "version", "updatedAt"]
+    },
+    "UserAutomation": {
+      "title": "UserAutomation",
+      "description": "Lifetime user-created automation definitions scoped to UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "trigger": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "actionSummary": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "enabled": { "type": "boolean" },
+        "createdAtMs": { "type": "integer", "minimum": 0 },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 1 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "trigger", "actionSummary", "enabled", "createdAtMs", "updatedAtMs", "version", "updatedAt"]
+    },
+    "DocumentMetadata": {
+      "title": "DocumentMetadata",
+      "description": "Temporary 30-90 day metadata for local-only binary attachments, documents, and generated media.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sizeBytes": { "type": "integer", "minimum": 0 },
+        "kind": { "type": "string", "enum": ["document", "attachment", "generated_media", "temp_upload"] },
+        "storageBackend": { "type": "string", "enum": ["local_only"] },
+        "retentionDays": { "type": "integer", "minimum": 30, "maximum": 90 },
+        "createdAtMs": { "type": "integer", "minimum": 0 },
+        "expiresAtMs": { "type": "integer", "minimum": 0 },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "version": { "type": "integer", "minimum": 1 },
+        "cleanupStatus": { "type": "string", "enum": ["active", "expired", "deleted"] },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "mimeType", "sizeBytes", "kind", "storageBackend", "retentionDays", "createdAtMs", "expiresAtMs", "updatedAtMs", "version", "cleanupStatus", "updatedAt"]
     },
     "AdminRole": {
       "title": "AdminRole",
@@ -332,7 +466,31 @@
     },
     "/users/{userId}/threads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
-      "description": "Messages belonging to a user's thread."
+      "description": "Messages belonging to a user's thread (30-day retention)."
+    },
+    "/users/{userId}/memory/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "Lifetime personal memories isolated per userId."
+    },
+    "/users/{userId}/preferences/{preferenceId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Lifetime non-secret user preferences isolated per userId."
+    },
+    "/users/{userId}/instructions/{instructionId}": {
+      "schema": { "$ref": "#/entities/UserInstruction" },
+      "description": "Lifetime custom assistant instructions isolated per userId."
+    },
+    "/users/{userId}/voice_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserVoiceSetting" },
+      "description": "Lifetime non-secret voice preferences isolated per userId."
+    },
+    "/users/{userId}/automations/{automationId}": {
+      "schema": { "$ref": "#/entities/UserAutomation" },
+      "description": "Lifetime user-created automations isolated per userId."
+    },
+    "/users/{userId}/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/DocumentMetadata" },
+      "description": "Temporary 30-90 day metadata for local-only binary files and generated media."
     },
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/PublicAppConfig" },
