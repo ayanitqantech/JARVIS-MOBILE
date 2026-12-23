@@ -18,7 +18,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -413,13 +413,19 @@ jobs:
           echo "launcher_activity=${LAUNCHER_ACTIVITY}" >> "$GITHUB_OUTPUT"
           echo "signer_cert_sha256=${SIGNER_CERT_SHA256}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload JARVIS Debug APK artifact
-        uses: actions/upload-artifact@v4
+      - name: Publish JARVIS Debug APK as GitHub Pre-release
+        uses: softprops/action-gh-release@v2
         with:
-          name: JARVIS-Mobile-Debug-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+          tag_name: debug-${{ github.run_number }}-${{ github.run_attempt }}
+          name: JARVIS Debug Build ${{ github.run_number }} (attempt ${{ github.run_attempt }})
+          body: |
+            Automated JARVIS Mobile debug APK build.
+            Commit: ${{ github.sha }}
+            This is a pre-release debug build, not a production-signed Play Store release.
+          prerelease: true
+          make_latest: false
+          files: android/app/build/outputs/apk/debug/app-debug.apk
+          fail_on_unmatched_files: true
 
       - name: Write APK build and installation summary
         if: success()
@@ -440,7 +446,7 @@ jobs:
 
           | Property | Value |
           | --- | --- |
-          | **Artifact Name** | \`JARVIS-Mobile-Debug-APK\` |
+          | **Release Asset** | \`app-debug.apk\` |
           | **APK File** | \`app-debug.apk\` (${APK_MB} MB) |
           | **Application ID** | \`${APP_ID}\` |
           | **Launcher Activity** | \`${LAUNCHER_ACTIVITY}\` |
@@ -453,9 +459,9 @@ jobs:
           ---
 
           ### 1. Where to Find & Download the APK
-          1. Scroll down to the **Artifacts** section at the bottom of this workflow run page.
-          2. Click **\`JARVIS-Mobile-Debug-APK\`** to download the \`.zip\` archive (retained for **30 days**).
-          3. Extract/unzip the downloaded file to get **\`app-debug.apk\`**.
+          1. Open the repository's **Releases** page.
+          2. Open the newest **JARVIS Debug Build** pre-release.
+          3. Download **\`app-debug.apk\`** directly; no ZIP extraction is needed.
 
           ### 2. How to Transfer & Install on Your Android Phone
           1. Transfer \`app-debug.apk\` to your phone via USB, Google Drive, Quick Share, or download the GitHub Actions artifact directly in your phone browser and unzip it in the **Files** app.
