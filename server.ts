@@ -107,7 +107,42 @@ async function startServer() {
       ok: true,
       appName: "JARVIS",
       subtitle: "Your Personal AI Assistant",
-      company: "AYANITQAN TECH",
+      company: "Ayan Itqan Tech",
+      product: "JARVIS AI",
+      project: "JARVIS Mobile",
+    });
+  });
+
+  app.get("/api/config", (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      schemaVersion: 1,
+      identity: {
+        creator: "Ajmain Adil",
+        founderAndCeo: "Ajmain Adil",
+        company: "Ayan Itqan Tech",
+        product: "JARVIS AI",
+        project: "JARVIS Mobile",
+        attribution: "Developed by Ayan Itqan Tech",
+      },
+      models: {
+        defaultModel: (process.env.DEFAULT_MODEL || "").trim(),
+        fallbackModel: (process.env.FALLBACK_MODEL || "").trim(),
+      },
+      maintenance: {
+        enabled: (process.env.MAINTENANCE_MODE || "").trim().toLowerCase() === "true",
+        message:
+          (process.env.MAINTENANCE_MESSAGE || "").trim() ||
+          "JARVIS AI is currently undergoing scheduled maintenance. Please try again shortly.",
+      },
+      appUpdate: {
+        latestVersion: "",
+        minSupportedVersion: "",
+        releaseNotes: "",
+        downloadUrl: "https://github.com/ayanitqantech/JARVIS-MOBILE/releases/latest",
+      },
+      upstreamNotice:
+        "Usage quotas are configurable early-launch allowances. Actual throughput remains subject to upstream AI provider rate limits and free-tier restrictions.",
     });
   });
 

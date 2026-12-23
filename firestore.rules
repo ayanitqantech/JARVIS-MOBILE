@@ -193,5 +193,200 @@ service cloud.firestore {
         }
       }
     }
+
+    function isVerifiedAdmin() {
+      return isVerifiedEmailAuth() && (
+        request.auth.token.email == 'ajmainadilyt2@gmail.com' ||
+        (
+          exists(/databases/$(database)/documents/admin_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data.active == true &&
+          get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data.role in ['super_admin', 'admin']
+        )
+      );
+    }
+
+    function isBoundedInt(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidQuotaMap(q) {
+      return q is map &&
+        q.keys().hasAll([
+          'dailyRequests', 'perChatRequests', 'maxInputChars',
+          'maxOutputChars', 'dailyTotalChars', 'cooldownMs'
+        ]) &&
+        q.keys().hasOnly([
+          'dailyRequests', 'monthlyRequests', 'perChatRequests',
+          'maxInputChars', 'maxOutputChars', 'dailyTotalChars',
+          'monthlyTotalChars', 'cooldownMs', 'requestsPerMinute',
+          'modelsRequestsPerMinute', 'maxMessages', 'maxCompletionTokens'
+        ]) &&
+        isBoundedInt(q.dailyRequests, 1, 100000) &&
+        (!('monthlyRequests' in q) || isBoundedInt(q.monthlyRequests, 1, 2000000)) &&
+        isBoundedInt(q.perChatRequests, 1, 50000) &&
+        isBoundedInt(q.maxInputChars, 256, 250000) &&
+        isBoundedInt(q.maxOutputChars, 256, 250000) &&
+        isBoundedInt(q.dailyTotalChars, 1000, 100000000) &&
+        (!('monthlyTotalChars' in q) || isBoundedInt(q.monthlyTotalChars, 1000, 1000000000)) &&
+        isBoundedInt(q.cooldownMs, 0, 60000) &&
+        (!('requestsPerMinute' in q) || isBoundedInt(q.requestsPerMinute, 1, 600)) &&
+        (!('modelsRequestsPerMinute' in q) || isBoundedInt(q.modelsRequestsPerMinute, 1, 300)) &&
+        (!('maxMessages' in q) || isBoundedInt(q.maxMessages, 1, 500)) &&
+        (!('maxCompletionTokens' in q) || isBoundedInt(q.maxCompletionTokens, 128, 32768));
+    }
+
+    function isValidIdentityMap(id) {
+      return id is map &&
+        id.keys().hasAll(['creator', 'founderAndCeo', 'company', 'product', 'project', 'attribution']) &&
+        id.keys().hasOnly(['creator', 'founderAndCeo', 'company', 'product', 'project', 'attribution']) &&
+        id.creator is string && id.creator.size() >= 1 && id.creator.size() <= 120 &&
+        id.founderAndCeo is string && id.founderAndCeo.size() >= 1 && id.founderAndCeo.size() <= 120 &&
+        id.company is string && id.company.size() >= 1 && id.company.size() <= 120 &&
+        id.product is string && id.product.size() >= 1 && id.product.size() <= 120 &&
+        id.project is string && id.project.size() >= 1 && id.project.size() <= 120 &&
+        id.attribution is string && id.attribution.size() >= 1 && id.attribution.size() <= 160;
+    }
+
+    function isValidPublicAppConfig(data) {
+      return data.keys().hasAll([
+          'schemaVersion', 'identity', 'models', 'quotas',
+          'maintenance', 'appUpdate', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.keys().hasOnly([
+          'schemaVersion', 'identity', 'models', 'quotas',
+          'maintenance', 'appUpdate', 'updatedAt', 'updatedBy'
+        ]) &&
+        data.schemaVersion == 1 &&
+        isValidIdentityMap(data.identity) &&
+        data.models is map &&
+        data.models.keys().hasAll(['defaultModel', 'fallbackModel']) &&
+        data.models.keys().hasOnly(['defaultModel', 'fallbackModel']) &&
+        data.models.defaultModel is string && data.models.defaultModel.size() <= 128 &&
+        data.models.fallbackModel is string && data.models.fallbackModel.size() <= 128 &&
+        data.quotas is map &&
+        data.quotas.keys().hasAll(['user']) &&
+        data.quotas.keys().hasOnly(['user', 'admin']) &&
+        isValidQuotaMap(data.quotas.user) &&
+        (!('admin' in data.quotas) || isValidQuotaMap(data.quotas.admin)) &&
+        data.maintenance is map &&
+        data.maintenance.keys().hasAll(['enabled', 'message']) &&
+        data.maintenance.keys().hasOnly(['enabled', 'message']) &&
+        data.maintenance.enabled is bool &&
+        data.maintenance.message is string && data.maintenance.message.size() <= 300 &&
+        data.appUpdate is map &&
+        data.appUpdate.keys().hasAll(['latestVersion', 'minSupportedVersion', 'releaseNotes', 'downloadUrl']) &&
+        data.appUpdate.keys().hasOnly(['latestVersion', 'minSupportedVersion', 'releaseNotes', 'downloadUrl']) &&
+        data.appUpdate.latestVersion is string && data.appUpdate.latestVersion.size() <= 32 &&
+        data.appUpdate.minSupportedVersion is string && data.appUpdate.minSupportedVersion.size() <= 32 &&
+        data.appUpdate.releaseNotes is string && data.appUpdate.releaseNotes.size() <= 600 &&
+        data.appUpdate.downloadUrl is string &&
+        data.appUpdate.downloadUrl.size() <= 512 &&
+        data.appUpdate.downloadUrl.matches('^https://.*') &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdminRole(data, roleUserId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'active', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'active', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == roleUserId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        data.role in ['super_admin', 'admin', 'moderator'] &&
+        data.active is bool &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Strictly non-secret operational settings (secrets like API keys must never be stored in Firestore)
+    function isValidAdminSetting(data, settingId) {
+      return data.keys().hasAll(['id', 'category', 'enabled', 'notes', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly([
+          'id', 'category', 'enabled', 'providerId', 'requestsPerMinute',
+          'dailyRequestsSoftCap', 'maxCompletionTokens', 'defaultModel',
+          'fallbackModel', 'notes', 'updatedAt', 'updatedBy'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == settingId &&
+        data.category in ['provider', 'routing', 'quota', 'maintenance', 'app_update', 'identity'] &&
+        data.enabled is bool &&
+        (!('providerId' in data) || data.providerId in [
+          'groq', 'gemini', 'openrouter', 'cloudflare', 'openai', 'anthropic',
+          'deepseek', 'xai', 'mistral', 'together', 'fireworks', 'huggingface',
+          'pollinations', 'elevenlabs', 'omniroute', 'custom'
+        ]) &&
+        (!('requestsPerMinute' in data) || isBoundedInt(data.requestsPerMinute, 1, 600)) &&
+        (!('dailyRequestsSoftCap' in data) || isBoundedInt(data.dailyRequestsSoftCap, 1, 100000)) &&
+        (!('maxCompletionTokens' in data) || isBoundedInt(data.maxCompletionTokens, 128, 32768)) &&
+        (!('defaultModel' in data) || (data.defaultModel is string && data.defaultModel.size() <= 128)) &&
+        (!('fallbackModel' in data) || (data.fallbackModel is string && data.fallbackModel.size() <= 128)) &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.updatedAt is timestamp &&
+        isValidId(data.updatedBy) &&
+        data.updatedBy == request.auth.uid;
+    }
+
+    match /app_config/{configId} {
+      allow get: if configId == 'public' && (isAnonymousAuth() || isVerifiedEmailAuth());
+      allow list: if false;
+
+      allow create: if configId == 'public' &&
+        isVerifiedAdmin() &&
+        isValidPublicAppConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if configId == 'public' &&
+        isVerifiedAdmin() &&
+        isValidPublicAppConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    match /admin_roles/{roleUserId} {
+      allow get: if isValidId(roleUserId) && (
+        (isSignedIn() && request.auth.uid == roleUserId) ||
+        isVerifiedAdmin()
+      );
+      allow list: if isVerifiedAdmin();
+
+      allow create: if isValidId(roleUserId) &&
+        isVerifiedAdmin() &&
+        isValidAdminRole(incoming(), roleUserId) &&
+        incoming().grantedBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(roleUserId) &&
+        isVerifiedAdmin() &&
+        isValidAdminRole(incoming(), roleUserId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(roleUserId) &&
+        isVerifiedAdmin() &&
+        roleUserId != request.auth.uid;
+    }
+
+    match /admin_settings/{settingId} {
+      allow get: if isValidId(settingId) && isVerifiedAdmin();
+      allow list: if isVerifiedAdmin();
+
+      allow create: if isValidId(settingId) &&
+        isVerifiedAdmin() &&
+        isValidAdminSetting(incoming(), settingId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(settingId) &&
+        isVerifiedAdmin() &&
+        isValidAdminSetting(incoming(), settingId) &&
+        incoming().id == existing().id &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
   }
 }

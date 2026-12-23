@@ -157,6 +157,168 @@
         "timestampLabel",
         "createdAt"
       ]
+    },
+    "PublicAppConfig": {
+      "title": "PublicAppConfig",
+      "description": "Centralized, strictly non-secret platform configuration (official company identity, default/fallback models, early-launch user/admin quotas, maintenance mode, and app update metadata).",
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "integer",
+          "enum": [1]
+        },
+        "identity": {
+          "type": "object",
+          "properties": {
+            "creator": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "founderAndCeo": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "company": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "product": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "project": { "type": "string", "minLength": 1, "maxLength": 120 },
+            "attribution": { "type": "string", "minLength": 1, "maxLength": 160 }
+          },
+          "required": ["creator", "founderAndCeo", "company", "product", "project", "attribution"]
+        },
+        "models": {
+          "type": "object",
+          "properties": {
+            "defaultModel": { "type": "string", "maxLength": 128 },
+            "fallbackModel": { "type": "string", "maxLength": 128 }
+          },
+          "required": ["defaultModel", "fallbackModel"]
+        },
+        "quotas": {
+          "type": "object",
+          "properties": {
+            "user": { "type": "object" },
+            "admin": { "type": "object" }
+          },
+          "required": ["user"]
+        },
+        "maintenance": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "message": { "type": "string", "maxLength": 300 }
+          },
+          "required": ["enabled", "message"]
+        },
+        "appUpdate": {
+          "type": "object",
+          "properties": {
+            "latestVersion": { "type": "string", "maxLength": 32 },
+            "minSupportedVersion": { "type": "string", "maxLength": 32 },
+            "releaseNotes": { "type": "string", "maxLength": 600 },
+            "downloadUrl": { "type": "string", "maxLength": 512 }
+          },
+          "required": ["latestVersion", "minSupportedVersion", "releaseNotes", "downloadUrl"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["schemaVersion", "identity", "models", "quotas", "maintenance", "appUpdate", "updatedAt", "updatedBy"]
+    },
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Administrator privilege record managed exclusively by verified admins for the JARVIS Central Admin Portal.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "admin", "moderator"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "grantedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "active", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "AdminSetting": {
+      "title": "AdminSetting",
+      "description": "Strictly non-secret operational settings for providers, routing, quotas, and maintenance managed via the JARVIS Central Admin Portal. API keys and secrets are strictly forbidden in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["provider", "routing", "quota", "maintenance", "app_update", "identity"]
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "providerId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "requestsPerMinute": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 600
+        },
+        "dailyRequestsSoftCap": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "maxCompletionTokens": {
+          "type": "integer",
+          "minimum": 128,
+          "maximum": 32768
+        },
+        "defaultModel": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "fallbackModel": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["id", "category", "enabled", "notes", "updatedAt", "updatedBy"]
     }
   },
   "firestore": {
@@ -171,6 +333,18 @@
     "/users/{userId}/threads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ChatMessage" },
       "description": "Messages belonging to a user's thread."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/PublicAppConfig" },
+      "description": "Centralized non-secret app config (public document readable by signed-in users; writable only by verified admins)."
+    },
+    "/admin_roles/{roleUserId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Admin role assignments for the future JARVIS Central Admin Portal."
+    },
+    "/admin_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AdminSetting" },
+      "description": "Strictly non-secret operational settings for admins only (zero API keys or secrets)."
     }
   }
 }

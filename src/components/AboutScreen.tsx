@@ -9,6 +9,7 @@ import {
   getInstalledAppInfo,
   type InstalledAppInfo,
 } from "../services/appUpdateService";
+import { getActiveCompanyIdentity } from "../services/platform/platformConfigService";
 import { JarvisOrb } from "./JarvisOrb";
 
 interface AboutScreenProps {
@@ -23,6 +24,7 @@ export function AboutScreen({
   onOpenUpdates,
 }: AboutScreenProps) {
   const [installed, setInstalled] = useState<InstalledAppInfo | null>(null);
+  const identity = getActiveCompanyIdentity();
 
   useEffect(() => {
     void getInstalledAppInfo().then(setInstalled);
@@ -76,9 +78,15 @@ export function AboutScreen({
           </div>
 
           <div className="w-full rounded-2xl border border-zinc-200 bg-white p-4 space-y-1.5 text-xs text-zinc-500 dark:border-white/10 dark:bg-[#171a22] dark:text-zinc-400">
-            <p className="font-medium text-zinc-900 dark:text-white">{COMPANY_ATTRIBUTION}</p>
+            <p className="font-medium text-zinc-900 dark:text-white">
+              {identity.attribution || COMPANY_ATTRIBUTION}
+            </p>
             <p>
-              {APP_NAME} ·{" "}
+              Created by <span className="font-medium text-zinc-700 dark:text-zinc-200">{identity.creator}</span>, Founder &amp; CEO of{" "}
+              <span className="font-medium text-zinc-700 dark:text-zinc-200">{identity.company}</span>
+            </p>
+            <p>
+              {identity.product} · {identity.project} ·{" "}
               {installed
                 ? `v${installed.versionName} (Build ${installed.versionCode})`
                 : APP_SUBTITLE}

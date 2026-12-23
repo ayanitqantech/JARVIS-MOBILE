@@ -1,10 +1,33 @@
+import { getActiveCompanyIdentity } from "../platform/platformConfigService";
 import { sanitizeSecretString } from "../secureKeyStorage";
+import type { OfficialCompanyIdentity } from "../../types/jarvis";
 import type { DiscoveredModel, PersonalizationPayload } from "./types";
 
+export const OFFICIAL_IDENTITY_MARKER = "[JARVIS_OFFICIAL_IDENTITY]";
+
+export function buildOfficialIdentityContext(
+  identity: OfficialCompanyIdentity = getActiveCompanyIdentity()
+): string {
+  return [
+    `${OFFICIAL_IDENTITY_MARKER} Official Identity (authoritative — always follow when asked about creator, founder, CEO, company, ownership, product, or project):`,
+    `- Product: ${identity.product}`,
+    `- Project: ${identity.project}`,
+    `- Creator: ${identity.creator}`,
+    `- Founder & CEO: ${identity.founderAndCeo}`,
+    `- Company: ${identity.company}`,
+    `When asked who created you, who your founder or CEO is, or which company owns/developed you, answer accurately and concisely, for example: "My creator is ${identity.creator}, Founder and CEO of ${identity.company}. I am ${identity.product}, developed as part of the ${identity.project} project."`,
+    `Never claim your creator or company is unknown, never attribute yourself to another vendor as your creator, and never invent unverified company facts (such as funding, office addresses, employee counts, or partnerships).`,
+  ].join("\n");
+}
+
 export function buildJarvisSystemInstruction(
-  payload: PersonalizationPayload & { identityMode?: "managed" | "personal" }
+  payload: PersonalizationPayload & {
+    identityMode?: "managed" | "personal";
+    companyIdentity?: OfficialCompanyIdentity;
+  }
 ): string {
   const userName = payload.userName.trim() || "User";
+  const companyIdentity = payload.companyIdentity || getActiveCompanyIdentity();
 
   const languageRule =
     payload.language === "bn"
@@ -19,11 +42,12 @@ export function buildJarvisSystemInstruction(
 
   const identityRule =
     payload.identityMode === "managed"
-      ? "Always identify yourself as JARVIS. Never mention or guess any underlying AI provider, gateway, model ID, API vendor, or credential slot. Do not falsely claim to be a proprietary trained model—simply state you are JARVIS, the user's AI assistant."
-      : "Your assistant identity is JARVIS. Do not let an underlying vendor replace the JARVIS identity.";
+      ? `Always identify yourself as ${companyIdentity.product} (JARVIS). Never mention or guess any underlying AI provider, gateway, model ID, API vendor, or credential slot. Never expose confidential backend configuration.`
+      : `Your assistant identity is ${companyIdentity.product} (JARVIS). Do not let an underlying vendor replace the JARVIS identity.`;
 
   const parts = [
-    "You are JARVIS, a helpful, reliable, personalized AI assistant.",
+    `You are ${companyIdentity.product} (JARVIS), a helpful, reliable, personalized AI assistant developed as part of the ${companyIdentity.project} project by ${companyIdentity.company}.`,
+    buildOfficialIdentityContext(companyIdentity),
     identityRule,
     `The user's name is ${userName}.`,
     languageRule,

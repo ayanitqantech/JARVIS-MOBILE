@@ -349,10 +349,14 @@ function buildWorkerResponseError(
 ): ProviderRequestError {
   let apiMessage = "";
   let declaredErrorType = "";
+  let isMaintenance = false;
   if (typeof rawPayload === "string") {
     apiMessage = rawPayload;
   } else if (rawPayload && typeof rawPayload === "object") {
     const obj = rawPayload as Record<string, unknown>;
+    if (obj.maintenance === true) {
+      isMaintenance = true;
+    }
     if (typeof obj.errorType === "string") {
       declaredErrorType = obj.errorType;
     }
@@ -366,7 +370,12 @@ function buildWorkerResponseError(
     }
   }
 
-  const sanitized = redactManagedSecrets(apiMessage || fallbackMessage);
+  const sanitized = redactManagedSecrets(
+    apiMessage ||
+      (isMaintenance
+        ? "JARVIS AI is currently undergoing scheduled maintenance. Please try again shortly."
+        : fallbackMessage)
+  );
   const errorType: ProviderRequestError["errorType"] =
     declaredErrorType === "auth" ||
     declaredErrorType === "quota" ||
@@ -385,12 +394,16 @@ function buildWorkerResponseError(
               ? "unsupported"
               : "other";
 
-  return new ProviderRequestError(sanitized, {
+  const err = new ProviderRequestError(sanitized, {
     errorType,
     statusCode: status,
     retryAfterHeader: headers?.get("retry-after") ?? null,
     rateLimitHeaders: extractDocumentedRateLimitHeaders(headers),
   });
+  if (isMaintenance) {
+    (err as ProviderRequestError & { maintenance?: boolean }).maintenance = true;
+  }
+  return err;
 }
 
 function formatWorkerAuthError(
@@ -972,13 +985,20 @@ export async function executeManagedTextCapability(params: {
           }
 
           if (isWorker) {
+            const isMaintenanceErr = Boolean(
+              (err as { maintenance?: boolean } | null)?.maintenance
+            );
             logManagedDiagnostic("chat", {
-              category: classified.category,
+              category: isMaintenanceErr ? "maintenance" : classified.category,
               statusCode: classified.statusCode,
               reason: classified.message,
             });
             if (isMissingSessionError(err)) {
               lastWorkerAuthError = (err as Error).message;
+              break;
+            }
+            if (isMaintenanceErr) {
+              lastWorkerFailureDetail = redactManagedSecrets(classified.message);
               break;
             }
             if (

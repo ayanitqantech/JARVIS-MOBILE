@@ -11,3 +11,15 @@ ALLOW_ANONYMOUS_USERS = "true"
 #
 # Optional non-secret comma-separated extra web origins:
 #   ALLOWED_CORS_ORIGINS = "https://your-custom-domain.example"
+#
+# Optional non-secret Central Admin Portal / early-launch overrides (JSON strings):
+#   ADMIN_EMAILS = "admin@example.com"
+#   ADMIN_UIDS = ""
+#   COMPANY_IDENTITY_JSON = '{"creator":"Ajmain Adil","founderAndCeo":"Ajmain Adil","company":"Ayan Itqan Tech","product":"JARVIS AI","project":"JARVIS Mobile"}'
+#   MANAGED_USER_QUOTAS_JSON = '{"dailyRequests":500,"monthlyRequests":10000,"perChatRequests":250,"requestsPerMinute":60}'
+#   MANAGED_ADMIN_QUOTAS_JSON = '{"dailyRequests":2000,"monthlyRequests":50000,"perChatRequests":1000,"requestsPerMinute":120}'
+#   DEFAULT_MODEL = ""
+#   FALLBACK_MODEL = ""
+#   MAINTENANCE_MODE = "false"
+#   MAINTENANCE_MESSAGE = ""
+#   APP_UPDATE_JSON = '{"latestVersion":"","minSupportedVersion":"","releaseNotes":"","downloadUrl":"https://github.com/ayanitqantech/JARVIS-MOBILE/releases/latest"}'

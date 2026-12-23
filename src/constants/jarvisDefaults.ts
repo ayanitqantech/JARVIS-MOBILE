@@ -17,8 +17,16 @@ import type {
 
 export const APP_NAME = "JARVIS";
 export const APP_SUBTITLE = "Your Personal AI Assistant";
-export const COMPANY_NAME = "AYANITQAN TECH";
-export const COMPANY_ATTRIBUTION = "Developed by AYANITQAN TECH";
+export const COMPANY_NAME = "Ayan Itqan Tech";
+export const COMPANY_ATTRIBUTION = "Developed by Ayan Itqan Tech";
+export const OFFICIAL_COMPANY_IDENTITY = {
+  creator: "Ajmain Adil",
+  founderAndCeo: "Ajmain Adil",
+  company: "Ayan Itqan Tech",
+  product: "JARVIS AI",
+  project: "JARVIS Mobile",
+  attribution: "Developed by Ayan Itqan Tech",
+} as const;
 export const ANDROID_PACKAGE_ID = "com.ayanitqantech.jarvis";
 export const GITHUB_RELEASES_API_URL =
   "https://api.github.com/repos/ayanitqantech/JARVIS-MOBILE/releases/latest";

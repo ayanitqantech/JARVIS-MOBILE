@@ -41,6 +41,17 @@ export function ManagedAiStatusPanel({
     status.usage.totalChars,
     status.limits.dailyTotalChars
   );
+  const monthlyRequestsLimit = status.limits.monthlyRequests ?? 0;
+  const monthlyRequestsUsed = status.usage.monthlyRequests ?? status.usage.totalRequests;
+  const monthlyRequestsRemaining =
+    status.remainingMonthlyRequests ?? Math.max(0, monthlyRequestsLimit - monthlyRequestsUsed);
+  const monthlyRequestsPct = formatPercentUsed(monthlyRequestsUsed, monthlyRequestsLimit);
+
+  const monthlyCharsLimit = status.limits.monthlyTotalChars ?? 0;
+  const monthlyCharsUsed = status.usage.monthlyChars ?? status.usage.totalChars;
+  const monthlyCharsRemaining =
+    status.remainingMonthlyChars ?? Math.max(0, monthlyCharsLimit - monthlyCharsUsed);
+  const monthlyCharsPct = formatPercentUsed(monthlyCharsUsed, monthlyCharsLimit);
 
   const isManagedActive = activeMode === "managed";
 
@@ -61,21 +72,29 @@ export function ManagedAiStatusPanel({
             borderClass: "border-amber-200 dark:border-amber-500/30",
             bgClass: "bg-amber-50/70 dark:bg-amber-500/10",
           }
-        : status.status === "limit_reached"
+        : status.status === "maintenance"
           ? {
               icon: AlertTriangle,
-              iconClass: "text-rose-600 dark:text-rose-400",
-              label: "Daily Limit Reached",
-              borderClass: "border-rose-200 dark:border-rose-500/30",
-              bgClass: "bg-rose-50/70 dark:bg-rose-500/10",
-            }
-          : {
-              icon: ShieldAlert,
               iconClass: "text-amber-600 dark:text-amber-400",
-              label: "Not Configured",
+              label: "Maintenance",
               borderClass: "border-amber-200 dark:border-amber-500/30",
               bgClass: "bg-amber-50/70 dark:bg-amber-500/10",
-            };
+            }
+          : status.status === "limit_reached"
+            ? {
+                icon: AlertTriangle,
+                iconClass: "text-rose-600 dark:text-rose-400",
+                label: "Limit Reached",
+                borderClass: "border-rose-200 dark:border-rose-500/30",
+                bgClass: "bg-rose-50/70 dark:bg-rose-500/10",
+              }
+            : {
+                icon: ShieldAlert,
+                iconClass: "text-amber-600 dark:text-amber-400",
+                label: "Not Configured",
+                borderClass: "border-amber-200 dark:border-amber-500/30",
+                bgClass: "bg-amber-50/70 dark:bg-amber-500/10",
+              };
 
   const StatusIcon = statusTone.icon;
 
@@ -91,7 +110,7 @@ export function ManagedAiStatusPanel({
               <Sparkles className="h-4 w-4" />
             </div>
             <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
                   JARVIS Managed AI
                 </h3>
@@ -99,6 +118,11 @@ export function ManagedAiStatusPanel({
                   <StatusIcon className={`h-3.5 w-3.5 ${statusTone.iconClass}`} />
                   {statusTone.label}
                 </span>
+                {status.isAdminTier && (
+                  <span className="text-[11px] font-semibold text-[var(--jarvis-accent)] dark:text-[var(--jarvis-accent-text)]">
+                    · Admin Tier
+                  </span>
+                )}
               </div>
               <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
                 {status.statusMessage}
@@ -135,11 +159,11 @@ export function ManagedAiStatusPanel({
         </div>
       </div>
 
-      {/* Daily Usage Bars */}
+      {/* Daily & Monthly Allowance */}
       <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-4 dark:border-white/10 dark:bg-[#171a22]">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-sm font-semibold text-zinc-900 dark:text-white">
-            Daily Allowance
+            {status.isAdminTier ? "Admin Allowance" : "Daily Allowance"}
           </h4>
           <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
             Resets at midnight local time
@@ -186,6 +210,31 @@ export function ManagedAiStatusPanel({
             {status.remainingDailyChars.toLocaleString()} characters remaining today
           </p>
         </div>
+
+        {monthlyRequestsLimit > 0 && (
+          <div className="space-y-1.5 border-t border-zinc-200 pt-3 dark:border-white/8">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-zinc-600 dark:text-zinc-300">
+                Monthly Requests
+              </span>
+              <span className="font-mono font-medium tabular-nums text-zinc-900 dark:text-white">
+                {monthlyRequestsUsed.toLocaleString()} / {monthlyRequestsLimit.toLocaleString()}
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-white/10">
+              <div
+                className="h-full rounded-full bg-[var(--jarvis-accent)] transition-all"
+                style={{ width: `${monthlyRequestsPct}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              {monthlyRequestsRemaining.toLocaleString()} remaining this month
+              {monthlyCharsLimit > 0
+                ? ` · ${monthlyCharsRemaining.toLocaleString()} chars left (${monthlyCharsPct}% used)`
+                : ""}
+            </p>
+          </div>
+        )}
 
         <div className="divide-y divide-zinc-200 border-t border-zinc-200 pt-1 text-xs dark:divide-white/8 dark:border-white/8">
           <div className="flex items-center justify-between py-2">
@@ -240,15 +289,15 @@ export function ManagedAiStatusPanel({
         </span>
       </div>
 
-      {/* Honest Security & Enforcement Note */}
+      {/* Honest Security & Upstream Rate-Limit Note */}
       <div className="flex items-start gap-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 text-xs leading-relaxed text-zinc-600 dark:border-white/10 dark:bg-[#171a22]/80 dark:text-zinc-300">
         <Info className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
         <div className="space-y-1">
           <p>
-            JARVIS Managed AI automatically routes your task across app-managed services without requiring your own API keys.
+            JARVIS Managed AI routes requests across app-managed services without requiring your own API keys.
           </p>
           <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-            {status.note} When backed by the JARVIS remote Worker, upstream provider credentials remain strictly server-side and are never stored on your device. Built-in device usage limits remain best-effort allowances.
+            {status.note} Upstream AI providers still enforce their own free-tier and rate limits, so temporary throttling can occur during heavy traffic. Credentials remain strictly server-side.
           </p>
         </div>
       </div>

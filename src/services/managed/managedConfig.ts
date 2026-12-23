@@ -2,7 +2,9 @@ import type {
   ApiProtocolId,
   BuiltInProviderId,
   ManagedUsageLimitsConfig,
+  ProviderLimitPolicy,
 } from "../../types/jarvis";
+import { getCachedPlatformConfig } from "../platform/platformConfigService";
 import type { CentralCapabilityKey } from "../routing/capabilityRegistry";
 
 /**
@@ -42,13 +44,95 @@ export interface ManagedProviderConfig {
   keySlots: ManagedKeySlotConfig[];
 }
 
+/**
+ * Early-launch user quota defaults.
+ * Substantially increased from the original restrictive launch caps
+ * (60/day, 25/chat, 4k input) while keeping anti-abuse guards active.
+ * Always configurable remotely from the backend / future Central Admin Portal.
+ */
 export const DEFAULT_MANAGED_USAGE_LIMITS: ManagedUsageLimitsConfig = {
-  dailyRequests: 60,
-  perChatRequests: 25,
-  maxInputChars: 4000,
-  maxOutputChars: 8000,
-  dailyTotalChars: 120_000,
-  cooldownMs: 1500,
+  dailyRequests: 500,
+  monthlyRequests: 10_000,
+  perChatRequests: 250,
+  maxInputChars: 32_000,
+  maxOutputChars: 32_000,
+  dailyTotalChars: 2_000_000,
+  monthlyTotalChars: 30_000_000,
+  cooldownMs: 500,
+  requestsPerMinute: 60,
+  modelsRequestsPerMinute: 30,
+  maxMessages: 120,
+  maxCompletionTokens: 8_192,
+};
+
+/**
+ * Separate higher quota tier for verified administrators.
+ * Still bounded to respect real upstream provider restrictions.
+ */
+export const DEFAULT_ADMIN_MANAGED_USAGE_LIMITS: ManagedUsageLimitsConfig = {
+  dailyRequests: 2_000,
+  monthlyRequests: 50_000,
+  perChatRequests: 1_000,
+  maxInputChars: 64_000,
+  maxOutputChars: 64_000,
+  dailyTotalChars: 10_000_000,
+  monthlyTotalChars: 200_000_000,
+  cooldownMs: 0,
+  requestsPerMinute: 120,
+  modelsRequestsPerMinute: 60,
+  maxMessages: 200,
+  maxCompletionTokens: 8_192,
+};
+
+/**
+ * Honest provider-specific soft limits documenting real upstream rate-limit caps.
+ * Never claim unlimited API usage when a provider enforces free-tier or account limits.
+ */
+export const DEFAULT_PROVIDER_LIMIT_POLICIES: Partial<
+  Record<BuiltInProviderId, ProviderLimitPolicy>
+> = {
+  groq: {
+    enabled: true,
+    requestsPerMinute: 30,
+    dailyRequestsSoftCap: 1_000,
+    maxCompletionTokens: 8_192,
+    notes: "Subject to Groq free-tier RPM/TPM/RPD limits per API key and model.",
+  },
+  gemini: {
+    enabled: true,
+    requestsPerMinute: 15,
+    dailyRequestsSoftCap: 1_500,
+    maxCompletionTokens: 8_192,
+    notes: "Subject to Google AI Studio free-tier or project quota limits.",
+  },
+  openrouter: {
+    enabled: true,
+    requestsPerMinute: 20,
+    dailyRequestsSoftCap: 200,
+    maxCompletionTokens: 8_192,
+    notes: "Subject to OpenRouter :free rate limits or account credit balance.",
+  },
+  cloudflare: {
+    enabled: true,
+    requestsPerMinute: 30,
+    dailyRequestsSoftCap: 1_000,
+    maxCompletionTokens: 4_096,
+    notes: "Subject to Cloudflare Workers AI daily neuron allowance.",
+  },
+  openai: {
+    enabled: true,
+    requestsPerMinute: 60,
+    dailyRequestsSoftCap: 2_000,
+    maxCompletionTokens: 8_192,
+    notes: "Subject to OpenAI organization tier rate limits.",
+  },
+  anthropic: {
+    enabled: true,
+    requestsPerMinute: 50,
+    dailyRequestsSoftCap: 2_000,
+    maxCompletionTokens: 8_192,
+    notes: "Subject to Anthropic workspace tier rate limits.",
+  },
 };
 
 /**
@@ -271,9 +355,21 @@ export function getManagedWorkerUrl(): string {
   return normalizeManagedWorkerUrl(DEFAULT_MANAGED_WORKER_URL);
 }
 
-export function getManagedUsageLimits(): ManagedUsageLimitsConfig {
+export function getManagedUsageLimits(options?: {
+  isAdmin?: boolean;
+}): ManagedUsageLimitsConfig {
+  const cached = getCachedPlatformConfig();
+  const useAdmin =
+    options?.isAdmin !== undefined ? options.isAdmin : Boolean(cached?.isAdmin);
+  const base = useAdmin
+    ? DEFAULT_ADMIN_MANAGED_USAGE_LIMITS
+    : DEFAULT_MANAGED_USAGE_LIMITS;
+  const remoteTier = useAdmin
+    ? cached?.quotas?.admin
+    : cached?.quotas?.user;
   return {
-    ...DEFAULT_MANAGED_USAGE_LIMITS,
+    ...base,
+    ...(remoteTier || {}),
     ...(testLimitsOverride || {}),
   };
 }

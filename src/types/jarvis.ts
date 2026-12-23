@@ -726,23 +726,79 @@ export type ManagedSlotHealthStatus =
   | "cooldown"
   | "error";
 
+export interface OfficialCompanyIdentity {
+  creator: string;
+  founderAndCeo: string;
+  company: string;
+  product: string;
+  project: string;
+  attribution: string;
+}
+
+export interface ProviderLimitPolicy {
+  enabled: boolean;
+  requestsPerMinute: number;
+  dailyRequestsSoftCap: number;
+  maxCompletionTokens: number;
+  notes: string;
+}
+
+export interface MaintenanceConfig {
+  enabled: boolean;
+  message: string;
+}
+
+export interface AppUpdateInfoConfig {
+  latestVersion: string;
+  minSupportedVersion: string;
+  releaseNotes: string;
+  downloadUrl: string;
+}
+
 export interface ManagedUsageLimitsConfig {
   dailyRequests: number;
+  monthlyRequests?: number;
   perChatRequests: number;
   maxInputChars: number;
   maxOutputChars: number;
   dailyTotalChars: number;
+  monthlyTotalChars?: number;
   cooldownMs: number;
+  requestsPerMinute?: number;
+  modelsRequestsPerMinute?: number;
+  maxMessages?: number;
+  maxCompletionTokens?: number;
+}
+
+export interface PublicPlatformConfig {
+  schemaVersion: 1;
+  identity: OfficialCompanyIdentity;
+  models: {
+    defaultModel: string;
+    fallbackModel: string;
+  };
+  quotas: {
+    user: ManagedUsageLimitsConfig;
+    admin?: ManagedUsageLimitsConfig;
+  };
+  maintenance: MaintenanceConfig;
+  appUpdate: AppUpdateInfoConfig;
+  isAdmin?: boolean;
+  upstreamNotice?: string;
+  updatedAt?: string | null;
 }
 
 export interface ManagedUsageSnapshot {
   dateKey: string;
+  monthKey?: string;
   totalRequests: number;
+  monthlyRequests?: number;
   successfulRequests: number;
   failedRequests: number;
   inputChars: number;
   outputChars: number;
   totalChars: number;
+  monthlyChars?: number;
   perChatRequests: Record<string, number>;
   lastRequestAtMs: number | null;
 }
@@ -761,13 +817,15 @@ export interface PersonalUsageSnapshot {
 export interface ManagedPublicStatus {
   mode: "managed";
   available: boolean;
-  status: "ready" | "unconfigured" | "cooldown" | "limit_reached" | "degraded";
+  status: "ready" | "unconfigured" | "cooldown" | "limit_reached" | "degraded" | "maintenance";
   statusMessage: string;
   limits: ManagedUsageLimitsConfig;
   usage: ManagedUsageSnapshot;
   remainingDailyRequests: number;
+  remainingMonthlyRequests?: number;
   remainingDailyChars: number;
+  remainingMonthlyChars?: number;
   cooldownRemainingMs: number;
+  isAdminTier?: boolean;
   note: string;
 }
-

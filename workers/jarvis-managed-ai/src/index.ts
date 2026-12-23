@@ -8,6 +8,14 @@ import {
   verifyFirebaseIdToken,
   type VerifiedFirebaseToken,
 } from "./firebaseJwt";
+import {
+  buildPublicPlatformConfigPayload,
+  injectIdentityIntoMessages,
+  isAdminCaller,
+  resolveWorkerPlatformConfig,
+  type ManagedQuotaTierConfig,
+  type WorkerPlatformConfigEnv,
+} from "./platformConfig";
 import { checkSlidingWindowRateLimit } from "./rateLimit";
 import {
   copySafeRateLimitHeaders,
@@ -16,7 +24,7 @@ import {
   safeUpstreamErrorMessage,
 } from "./sanitize";
 
-export interface WorkerEnv {
+export interface WorkerEnv extends WorkerPlatformConfigEnv {
   /** Stored exclusively as a Cloudflare Worker Secret. */
   GROQ_API_KEY?: string;
   /** Non-secret Firebase Project ID (gen-lang-client-0699154599). */
@@ -34,11 +42,6 @@ const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completio
 const MODELS_TIMEOUT_MS = 15_000;
 const CHAT_CONNECT_TIMEOUT_MS = 50_000;
 const MAX_BODY_BYTES = 1_500_000;
-const MAX_MESSAGES = 60;
-const MAX_COMPLETION_TOKENS = 4_096;
-
-const MODELS_RATE_LIMIT = { limit: 12, windowMs: 60_000 };
-const CHAT_RATE_LIMIT = { limit: 20, windowMs: 60_000 };
 
 const ALLOWED_ROLES = new Set(["system", "user", "assistant"]);
 const SAFE_MODEL_ID_PATTERN = /^[A-Za-z0-9._:/-]{1,128}$/;
@@ -126,7 +129,8 @@ async function readBodyWithinLimit(
 }
 
 function validateAndBuildChatPayload(
-  raw: unknown
+  raw: unknown,
+  quotaTier: ManagedQuotaTierConfig
 ): { ok: true; payload: Record<string, unknown>; stream: boolean } | { ok: false; message: string } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, message: "Request body must be a JSON object." };
@@ -141,8 +145,8 @@ function validateAndBuildChatPayload(
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     return { ok: false, message: "messages must be a non-empty array." };
   }
-  if (body.messages.length > MAX_MESSAGES) {
-    return { ok: false, message: `messages cannot exceed ${MAX_MESSAGES} entries.` };
+  if (body.messages.length > quotaTier.maxMessages) {
+    return { ok: false, message: `messages cannot exceed ${quotaTier.maxMessages} entries.` };
   }
 
   const sanitizedMessages: Array<Record<string, unknown>> = [];
@@ -187,7 +191,7 @@ function validateAndBuildChatPayload(
     if (typeof body.max_tokens !== "number" || !Number.isFinite(body.max_tokens) || body.max_tokens <= 0) {
       return { ok: false, message: "max_tokens must be a positive number." };
     }
-    payload.max_tokens = Math.min(Math.floor(body.max_tokens), MAX_COMPLETION_TOKENS);
+    payload.max_tokens = Math.min(Math.floor(body.max_tokens), quotaTier.maxCompletionTokens);
   }
   if (body.max_completion_tokens !== undefined) {
     if (
@@ -199,7 +203,7 @@ function validateAndBuildChatPayload(
     }
     payload.max_completion_tokens = Math.min(
       Math.floor(body.max_completion_tokens),
-      MAX_COMPLETION_TOKENS
+      quotaTier.maxCompletionTokens
     );
   }
   if (body.presence_penalty !== undefined) {
@@ -273,17 +277,26 @@ export async function handleWorkerRequest(
   const url = new URL(request.url);
   const pathname = normalizePathname(url.pathname);
 
+  const platformConfig = resolveWorkerPlatformConfig(env);
+
   if (pathname === "/health" && request.method === "GET") {
     return jsonResponse({
       status: 200,
-      body: { ok: true, service: "jarvis-managed-ai" },
+      body: {
+        ok: true,
+        service: "jarvis-managed-ai",
+        company: platformConfig.identity.company,
+        product: platformConfig.identity.product,
+        maintenance: platformConfig.maintenance.enabled,
+      },
       cors,
     });
   }
 
+  const isConfigRoute = pathname === "/config";
   const isModelsRoute = pathname === "/models";
   const isChatRoute = pathname === "/chat/completions";
-  if (!isModelsRoute && !isChatRoute) {
+  if (!isConfigRoute && !isModelsRoute && !isChatRoute) {
     return jsonResponse({
       status: 404,
       body: { error: "Not found.", errorType: "model" },
@@ -291,7 +304,7 @@ export async function handleWorkerRequest(
     });
   }
 
-  if (isModelsRoute && request.method !== "GET") {
+  if ((isConfigRoute || isModelsRoute) && request.method !== "GET") {
     return jsonResponse({
       status: 405,
       body: { error: "Method not allowed.", errorType: "unsupported" },
@@ -320,6 +333,29 @@ export async function handleWorkerRequest(
   const projectId = (env.FIREBASE_PROJECT_ID || DEFAULT_FIREBASE_PROJECT_ID).trim();
   const allowAnonymous = parseAllowAnonymous(env.ALLOW_ANONYMOUS_USERS);
   const token = extractBearerToken(request);
+
+  if (isConfigRoute) {
+    let callerIsAdmin = false;
+    if (token) {
+      try {
+        const maybeCaller = await verifyFirebaseIdToken({
+          token,
+          projectId,
+          allowAnonymous,
+          fetcher,
+        });
+        callerIsAdmin = isAdminCaller(maybeCaller, platformConfig);
+      } catch {
+        // Keep public config accessible without revealing auth/admin internals
+        callerIsAdmin = false;
+      }
+    }
+    return jsonResponse({
+      status: 200,
+      body: buildPublicPlatformConfigPayload(platformConfig, { isAdmin: callerIsAdmin }),
+      cors,
+    });
+  }
 
   let caller: VerifiedFirebaseToken;
   try {
@@ -353,6 +389,23 @@ export async function handleWorkerRequest(
     });
   }
 
+  const callerIsAdmin = isAdminCaller(caller, platformConfig);
+  const quotaTier = callerIsAdmin
+    ? platformConfig.quotas.admin
+    : platformConfig.quotas.user;
+
+  if (isChatRoute && platformConfig.maintenance.enabled && !callerIsAdmin) {
+    return jsonResponse({
+      status: 503,
+      body: {
+        error: platformConfig.maintenance.message,
+        errorType: "other",
+        maintenance: true,
+      },
+      cors,
+    });
+  }
+
   const groqApiKey = (env.GROQ_API_KEY || "").trim();
   if (!groqApiKey) {
     console.warn(
@@ -368,11 +421,13 @@ export async function handleWorkerRequest(
     });
   }
 
-  const rateCfg = isModelsRoute ? MODELS_RATE_LIMIT : CHAT_RATE_LIMIT;
+  const rateLimitPerMin = isModelsRoute
+    ? quotaTier.modelsRequestsPerMinute
+    : quotaTier.requestsPerMinute;
   const rate = checkSlidingWindowRateLimit({
     key: `${pathname}:${caller.uid}`,
-    limit: rateCfg.limit,
-    windowMs: rateCfg.windowMs,
+    limit: rateLimitPerMin,
+    windowMs: 60_000,
   });
   if (!rate.allowed) {
     const headers = new Headers();
@@ -483,7 +538,7 @@ export async function handleWorkerRequest(
     });
   }
 
-  const validated = validateAndBuildChatPayload(parsedJson);
+  const validated = validateAndBuildChatPayload(parsedJson, quotaTier);
   if (!validated.ok) {
     return jsonResponse({
       status: 400,
@@ -491,6 +546,13 @@ export async function handleWorkerRequest(
       cors,
     });
   }
+
+  // Server-side authoritative identity injection ensures consistent creator/company
+  // answers across all models and clients, even if a client omits or truncates system context.
+  validated.payload.messages = injectIdentityIntoMessages(
+    validated.payload.messages as Array<Record<string, unknown>>,
+    platformConfig.identity
+  );
 
   const timeoutCtrl = new AbortController();
   const timer = setTimeout(() => timeoutCtrl.abort(), CHAT_CONNECT_TIMEOUT_MS);
