@@ -224,7 +224,7 @@ const markdownComponents: Components = {
         href={safeHref}
         target="_blank"
         rel="noopener noreferrer"
-        className="font-medium text-sky-600 underline decoration-sky-600/40 underline-offset-2 hover:text-sky-700 hover:decoration-sky-700 dark:text-sky-400 dark:decoration-sky-400/40 dark:hover:text-sky-300"
+        className="font-medium text-[var(--jarvis-accent-text)] underline decoration-[var(--jarvis-accent)]/40 underline-offset-2 hover:opacity-80"
       >
         {children}
       </a>

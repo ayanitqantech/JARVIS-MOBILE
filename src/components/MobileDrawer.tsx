@@ -368,7 +368,7 @@ export function MobileDrawer({
                           type="submit"
                           onMouseDown={(e) => e.preventDefault()}
                           aria-label="Save conversation title"
-                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--jarvis-accent)] hover:bg-indigo-50 dark:hover:bg-white/10"
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--jarvis-accent)] hover:bg-zinc-100 dark:hover:bg-white/10"
                         >
                           <Check className="h-4 w-4" />
                         </button>

@@ -34,6 +34,18 @@ import {
   saveAppUpdateSettings,
 } from "../../services/localAccountStore";
 import type { AppUpdateManifest, AppUpdateStatus } from "../../types/jarvis";
+import {
+  UI_ALERT_ERR,
+  UI_ALERT_OK,
+  UI_ALERT_WARN,
+  UI_BTN_ACCENT_SOFT,
+  UI_BTN_PRIMARY,
+  UI_BTN_SECONDARY,
+  UI_CARD,
+  UI_INPUT_SM,
+  UI_INSET,
+  UI_LABEL,
+} from "./uiTokens";
 
 interface AppUpdatePanelProps {
   uid: string;
@@ -212,17 +224,19 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2.5">
+      <div className={`${UI_CARD} space-y-2.5`}>
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <p className="text-sm font-semibold text-white">Installed Version</p>
-            <p className="text-xs text-slate-400">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-zinc-900 dark:text-white">
+              Installed Version
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400 break-words">
               {installed
                 ? `v${installed.versionName} (build ${installed.versionCode}) · ${installed.packageName}`
                 : "Reading installed build metadata..."}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1 rounded-lg border border-sky-400/25 bg-sky-500/10 px-2 py-1 text-[11px] font-medium text-sky-200">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] px-2 py-1 text-[11px] font-medium text-[var(--jarvis-accent-text)]">
             <ShieldCheck className="h-3.5 w-3.5" />
             <span>
               {isNativeIos
@@ -237,20 +251,20 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
         </div>
 
         {installed?.systemVersion && isNativeIos ? (
-          <p className="text-[11px] font-mono text-slate-400">
+          <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
             iOS {installed.systemVersion} · Channel: {installed.installChannel || "adhoc"}
           </p>
         ) : null}
 
         {installed?.signingCertSha256 ? (
-          <p className="text-[11px] font-mono text-slate-400 break-all">
+          <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 break-all">
             Signer Digest: {installed.signingCertSha256.slice(0, 16)}…
             {installed.signingCertSha256.slice(-8)}
           </p>
         ) : null}
 
         {settings.lastCheckedAtMs ? (
-          <p className="text-[11px] text-slate-500">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             Last checked:{" "}
             {new Date(settings.lastCheckedAtMs).toLocaleString()}
           </p>
@@ -258,9 +272,11 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
       </div>
 
       {isNativeIos && (
-        <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2.5 text-xs text-slate-300">
-          <p className="font-semibold text-white">iOS Update Delivery</p>
-          <p className="text-slate-400 leading-relaxed">
+        <div className={`${UI_CARD} space-y-2.5 text-xs text-zinc-700 dark:text-zinc-300`}>
+          <p className="font-semibold text-zinc-900 dark:text-white">
+            iOS Update Delivery
+          </p>
+          <p className="text-zinc-600 dark:text-zinc-400 leading-relaxed">
             iOS enforces Apple code-signing for upgrades. Check GitHub Releases in Safari to download a signed IPA build or update via TestFlight / your sideloading tool while keeping your local Keychain keys and vault intact.
           </p>
           <button
@@ -276,7 +292,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
                 )
               )
             }
-            className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-sky-400/30 bg-sky-500/15 px-4 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors"
+            className={`${UI_BTN_ACCENT_SOFT} min-h-[42px] w-full font-semibold`}
           >
             <ExternalLink className="h-3.5 w-3.5" />
             <span>Open GitHub Releases in Safari</span>
@@ -284,9 +300,9 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
         </div>
       )}
 
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
+      <div className={`${UI_CARD} space-y-3`}>
         <div>
-          <label className="block text-xs font-medium text-slate-200 mb-1.5">
+          <label className={`${UI_LABEL} mb-1.5`}>
             Update Source URL (Optional HTTPS Manifest Override)
           </label>
           <input
@@ -294,15 +310,15 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
             value={customUrlInput}
             onChange={(e) => setCustomUrlInput(e.target.value)}
             placeholder={GITHUB_RELEASES_API_URL}
-            className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            className={`${UI_INPUT_SM} min-h-[42px]`}
           />
-          <p className="mt-1.5 text-[11px] text-slate-400">
+          <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
             Leave empty to check official GitHub Releases (`ayanitqantech/JARVIS-MOBILE`). Only HTTPS endpoints are allowed.
           </p>
         </div>
 
         <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
-          <span className="text-xs text-slate-300">
+          <span className="text-xs text-zinc-700 dark:text-zinc-300">
             Save auto-check preference on app launch
           </span>
           <input
@@ -311,7 +327,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
             onChange={(e) =>
               handleSaveSettings({ autoCheckOnLaunch: e.target.checked })
             }
-            className="h-4 w-4 accent-sky-400"
+            className="h-4 w-4 accent-[var(--jarvis-accent)]"
           />
         </label>
 
@@ -319,7 +335,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
           type="button"
           disabled={status === "checking" || status === "downloading"}
           onClick={() => void handleCheckUpdates()}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 text-xs font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+          className={`${UI_BTN_PRIMARY} min-h-[44px] w-full`}
         >
           {status === "checking" ? (
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -333,51 +349,51 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
       </div>
 
       {error && (
-        <div className="flex items-start gap-2 rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3.5 text-xs text-rose-200">
+        <div className={`flex items-start gap-2 rounded-2xl border p-3.5 text-xs ${UI_ALERT_ERR}`}>
           <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
           <span className="break-words">{error}</span>
         </div>
       )}
 
       {message && !error && (
-        <div className="flex items-start gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-200">
+        <div className={`flex items-start gap-2 rounded-2xl border p-3.5 text-xs ${UI_ALERT_OK}`}>
           <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
           <span className="break-words">{message}</span>
         </div>
       )}
 
       {manifest && (status === "update_available" || status === "downloading" || status === "verifying" || status === "ready_to_install" || status === "awaiting_permission" || status === "awaiting_confirmation" || status === "installing" || status === "cancelled") && (
-        <div className="rounded-2xl border border-sky-400/25 bg-[#081326] p-4 space-y-3">
+        <div className={`${UI_CARD} border-[var(--jarvis-accent)]/30 dark:border-[var(--jarvis-accent)]/30 space-y-3`}>
           <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-white">
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                 JARVIS v{manifest.versionName} (Build {manifest.versionCode})
               </p>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 break-words">
                 {manifest.apkFileName}
                 {manifest.fileSizeBytes
                   ? ` · ${formatMb(manifest.fileSizeBytes)}`
                   : ""}
               </p>
             </div>
-            <span className="rounded-lg bg-sky-500/15 px-2 py-1 text-[10px] font-medium text-sky-200">
+            <span className="shrink-0 rounded-lg bg-[var(--jarvis-accent-soft)] px-2 py-1 text-[10px] font-medium text-[var(--jarvis-accent-text)]">
               Update Available
             </span>
           </div>
 
           {manifest.releaseNotes && (
-            <div className="rounded-xl border border-white/8 bg-[#040B18] p-3 text-xs text-slate-300 whitespace-pre-wrap max-h-36 overflow-y-auto">
+            <div className={`${UI_INSET} p-3 text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap max-h-36 overflow-y-auto`}>
               {manifest.releaseNotes}
             </div>
           )}
 
-          <p className="text-[11px] font-mono text-slate-400 break-all">
+          <p className="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 break-all">
             Expected SHA-256: {manifest.sha256}
           </p>
 
           {status === "downloading" && progress && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-sky-200">
+              <div className="flex items-center justify-between text-[11px] text-[var(--jarvis-accent-text)]">
                 <span>Downloading & verifying checksum...</span>
                 <span>
                   {progress.percent >= 0
@@ -385,9 +401,9 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
                     : formatMb(progress.downloadedBytes)}
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-white/10">
                 <div
-                  className="h-full bg-sky-400 transition-all"
+                  className="h-full bg-[var(--jarvis-accent)] transition-all"
                   style={{
                     width: `${progress.percent >= 0 ? progress.percent : 35}%`,
                   }}
@@ -396,7 +412,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
               <button
                 type="button"
                 onClick={() => void handleCancelDownload()}
-                className="min-h-[38px] w-full rounded-xl border border-white/15 bg-white/5 text-xs font-medium text-slate-200 hover:bg-white/10"
+                className={`${UI_BTN_SECONDARY} min-h-[38px] w-full`}
               >
                 Cancel Download
               </button>
@@ -404,7 +420,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
           )}
 
           {!isNativeAndroid ? (
-            <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-2">
+            <div className={`rounded-xl border p-3 text-xs space-y-2 ${UI_ALERT_WARN}`}>
               <p>
                 {isNativeIos
                   ? "iOS prevents direct in-app package installation. Open GitHub Releases in Safari to access signed iOS release artifacts."
@@ -425,7 +441,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
                     )
                   )
                 }
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-300 underline"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--jarvis-accent-text)] underline"
               >
                 <span>
                   {isNativeIos
@@ -441,7 +457,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
                 <button
                   type="button"
                   onClick={() => void handleDownloadAndVerify()}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-semibold text-slate-950 hover:bg-emerald-400 transition-colors"
+                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors"
                 >
                   <Download className="h-4 w-4" />
                   <span>Download & Verify Update APK</span>
@@ -450,7 +466,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
 
               {(status === "awaiting_permission" ||
                 installPermissionGranted === false) && (
-                <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-xs text-amber-200 space-y-2">
+                <div className={`rounded-xl border p-3 text-xs space-y-2 ${UI_ALERT_WARN}`}>
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
                     <span>
@@ -460,7 +476,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
                   <button
                     type="button"
                     onClick={() => void openApkInstallPermissionSettings()}
-                    className="min-h-[38px] w-full rounded-xl border border-amber-300/30 bg-amber-500/20 text-xs font-semibold text-amber-100"
+                    className="min-h-[38px] w-full rounded-xl border border-amber-300/60 bg-amber-100 text-xs font-semibold text-amber-900 dark:border-amber-300/30 dark:bg-amber-500/20 dark:text-amber-100"
                   >
                     Grant Install Unknown Apps Permission
                   </button>
@@ -473,7 +489,7 @@ export function AppUpdatePanel({ uid }: AppUpdatePanelProps) {
                 <button
                   type="button"
                   onClick={() => void handleInstall()}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 text-xs font-semibold text-slate-950 hover:bg-sky-400 transition-colors"
+                  className={`${UI_BTN_PRIMARY} min-h-[44px] w-full`}
                 >
                   <ShieldCheck className="h-4 w-4" />
                   <span>Install Update (Preserves App Data)</span>

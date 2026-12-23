@@ -159,15 +159,15 @@ function formatInstanceStatus(inst: UniversalProviderInstance): {
   toneClass: string;
 } {
   if (!inst.enabled) {
-    return { label: "Disabled", toneClass: "text-slate-400" };
+    return { label: "Disabled", toneClass: "text-zinc-400" };
   }
   switch (inst.connectionStatus) {
     case "connected":
       return { label: "Connected", toneClass: "text-emerald-300" };
     case "server_ready":
-      return { label: "Server Ready", toneClass: "text-sky-300" };
+      return { label: "Server Ready", toneClass: "text-[var(--jarvis-accent-text)]" };
     case "configured":
-      return { label: "Configured", toneClass: "text-sky-300" };
+      return { label: "Configured", toneClass: "text-[var(--jarvis-accent-text)]" };
     case "error":
       return { label: "Needs Attention", toneClass: "text-rose-300" };
     case "missing_key":
@@ -840,14 +840,14 @@ export function UniversalProvidersPanel({
           <h2 className="font-display text-base font-semibold text-white">
             AI Providers &amp; Models
           </h2>
-          <p className="mt-0.5 text-xs text-slate-400">
+          <p className="mt-0.5 text-xs text-zinc-400">
             Single source of truth for all provider credentials, key rotation slots, and capability defaults.
           </p>
         </div>
         <button
           type="button"
           onClick={() => setAddModalOpen(true)}
-          className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-sky-400 whitespace-nowrap"
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[var(--jarvis-accent)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] whitespace-nowrap"
         >
           <Plus className="h-4 w-4" />
           <span>Add Provider</span>
@@ -891,7 +891,7 @@ export function UniversalProvidersPanel({
               return (
                 <div
                   key={conflict.id}
-                  className="rounded-xl border border-amber-400/25 bg-[#040B18] p-3 space-y-2 text-[11px]"
+                  className="rounded-xl border border-amber-400/25 bg-[#0F1115] p-3 space-y-2 text-[11px]"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-white">
@@ -912,7 +912,7 @@ export function UniversalProvidersPanel({
                           "import_secondary"
                         )
                       }
-                      className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                      className="rounded-lg border border-[var(--jarvis-accent)]/35 bg-[var(--jarvis-accent-soft)] px-2.5 py-1.5 font-medium text-[var(--jarvis-accent-text)] hover:bg-[var(--jarvis-accent-soft)] disabled:opacity-50"
                     >
                       Add Legacy as Backup Slot
                     </button>
@@ -922,7 +922,7 @@ export function UniversalProvidersPanel({
                       onClick={() =>
                         void handleResolveConflict(conflict.id, "keep_canonical")
                       }
-                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-50"
                     >
                       Keep Canonical Primary
                     </button>
@@ -948,18 +948,18 @@ export function UniversalProvidersPanel({
       )}
 
       {/* Verified Free Image Generation Default + Strict Guard */}
-      <div className="rounded-2xl border border-sky-400/25 bg-[#081326] p-4 space-y-3">
+      <div className="rounded-2xl border border-[var(--jarvis-accent)]/25 bg-[#171a22] p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-sky-400" />
+              <Sparkles className="h-4 w-4 shrink-0 text-[var(--jarvis-accent-text)]" />
               <p className="text-sm font-semibold text-white">
                 {isVerifiedFreeImageActive
                   ? "Verified Free Image Default Active"
                   : "Custom Image Engine Active"}
               </p>
             </div>
-            <p className="mt-1 text-xs text-slate-300 break-words">
+            <p className="mt-1 text-xs text-zinc-300 break-words">
               {isVerifiedFreeImageActive
                 ? "Cloudflare Workers AI · Auto (free-tier dynamic selection)"
                 : `${activeImageInstance?.displayName || imageBinding.providerInstanceId} · ${
@@ -975,7 +975,7 @@ export function UniversalProvidersPanel({
             <button
               type="button"
               onClick={() => void handleRestoreFreeImageDefault()}
-              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-sky-400/30 bg-sky-500/15 px-3 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 whitespace-nowrap"
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border border-[var(--jarvis-accent)]/30 bg-[var(--jarvis-accent-soft)] px-3 text-xs font-semibold text-[var(--jarvis-accent-text)] hover:bg-[var(--jarvis-accent-soft)] whitespace-nowrap"
             >
               <RotateCcw className="h-3.5 w-3.5" />
               <span>Restore Free</span>
@@ -983,12 +983,12 @@ export function UniversalProvidersPanel({
           )}
         </div>
 
-        <label className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2.5 cursor-pointer">
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#0F1115] px-3 py-2.5 cursor-pointer">
           <div className="min-w-0">
-            <span className="block text-xs font-medium text-slate-200">
+            <span className="block text-xs font-medium text-zinc-200">
               Strict Free-Tier Image Guard
             </span>
-            <span className="block text-[11px] text-slate-400">
+            <span className="block text-[11px] text-zinc-400">
               Blocks silent fallback to paid models when daily free quota (429) is reached.
             </span>
           </div>
@@ -1000,19 +1000,19 @@ export function UniversalProvidersPanel({
             onChange={(e) =>
               void handleToggleStrictFreeImageGuard(e.target.checked)
             }
-            className="h-4 w-4 shrink-0 accent-sky-400"
+            className="h-4 w-4 shrink-0 accent-[var(--jarvis-accent)]"
           />
         </label>
       </div>
 
       {/* Default Models by Capability */}
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3.5">
+      <div className="rounded-2xl border border-white/10 bg-[#171a22] p-4 space-y-3.5">
         <div className="flex items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-sm font-semibold text-white">
               Default Models by Capability
             </h3>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-zinc-400">
               Each capability routes independently and lists compatible models only.
             </p>
           </div>
@@ -1054,25 +1054,25 @@ export function UniversalProvidersPanel({
               return (
                 <div
                   key={cap}
-                  className="rounded-xl border border-white/8 bg-[#040B18] p-3 space-y-2.5"
+                  className="rounded-xl border border-white/8 bg-[#0F1115] p-3 space-y-2.5"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-white">
                         {capMeta.label}
                       </p>
-                      <p className="text-[11px] text-slate-400 truncate">
+                      <p className="text-[11px] text-zinc-400 truncate">
                         {capMeta.description}
                       </p>
                     </div>
-                    <label className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                    <label className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
                       <input
                         type="checkbox"
                         checked={Boolean(binding.allowFallback)}
                         onChange={(e) =>
                           void handleCapabilityFallbackToggle(cap, e.target.checked)
                         }
-                        className="h-3.5 w-3.5 accent-sky-400"
+                        className="h-3.5 w-3.5 accent-[var(--jarvis-accent)]"
                       />
                       <span className="whitespace-nowrap">Fallback</span>
                     </label>
@@ -1085,7 +1085,7 @@ export function UniversalProvidersPanel({
                       onChange={(e) =>
                         void handleCapabilityProviderChange(cap, e.target.value)
                       }
-                      className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                      className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#171a22] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
                     >
                       {(cap === "stt" || cap === "tts") && (
                         <option value="device">Android / Device Speech (Built-in)</option>
@@ -1111,7 +1111,7 @@ export function UniversalProvidersPanel({
                         onChange={(e) =>
                           void handleCapabilityModelChange(cap, e.target.value)
                         }
-                        className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                        className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#171a22] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
                       >
                         {cap === "stt" ? (
                           <option value="device_speech_recognition">
@@ -1133,7 +1133,7 @@ export function UniversalProvidersPanel({
                           onChange={(e) =>
                             void handleCapabilityModelChange(cap, e.target.value)
                           }
-                          className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                          className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#171a22] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
                         >
                           <option value="">Auto (Recommended)</option>
                           {modelsForProvider.map((m) => (
@@ -1152,12 +1152,12 @@ export function UniversalProvidersPanel({
                           ))}
                         </select>
                       ) : (
-                        <div className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#081326] px-3 text-[11px] text-slate-400">
+                        <div className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#171a22] px-3 text-[11px] text-zinc-400">
                           Auto (Sync gateway to fetch models)
                         </div>
                       )
                     ) : (
-                      <div className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#081326] px-3 text-[11px] text-slate-400">
+                      <div className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#171a22] px-3 text-[11px] text-zinc-400">
                         Automatic model handling
                       </div>
                     )}
@@ -1177,7 +1177,7 @@ export function UniversalProvidersPanel({
         <button
           type="button"
           onClick={() => setShowAdvancedCaps((v) => !v)}
-          className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#040B18] text-xs font-medium text-slate-300 hover:bg-white/5"
+          className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#0F1115] text-xs font-medium text-zinc-300 hover:bg-white/5"
         >
           {showAdvancedCaps ? (
             <>
@@ -1194,27 +1194,27 @@ export function UniversalProvidersPanel({
       </div>
 
       {/* Model Catalog Explorer */}
-      <div className="rounded-2xl border border-white/10 bg-[#081326] overflow-hidden">
+      <div className="rounded-2xl border border-white/10 bg-[#171a22] overflow-hidden">
         <button
           type="button"
           onClick={() => setCatalogOpen((v) => !v)}
           className="flex min-h-[52px] w-full items-center justify-between px-4 text-left hover:bg-white/[0.03]"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <Search className="h-4 w-4 text-sky-400 shrink-0" />
+            <Search className="h-4 w-4 text-[var(--jarvis-accent-text)] shrink-0" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-white">
                 Gateway Model Catalog Explorer
               </p>
-              <p className="text-[11px] text-slate-400 truncate">
+              <p className="text-[11px] text-zinc-400 truncate">
                 Search fetched models across enabled AI gateways (direct providers manage models automatically)
               </p>
             </div>
           </div>
           {catalogOpen ? (
-            <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" />
+            <ChevronUp className="h-4 w-4 text-zinc-400 shrink-0" />
           ) : (
-            <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" />
+            <ChevronDown className="h-4 w-4 text-zinc-400 shrink-0" />
           )}
         </button>
 
@@ -1226,7 +1226,7 @@ export function UniversalProvidersPanel({
                 value={catalogQuery}
                 onChange={(e) => setCatalogQuery(e.target.value)}
                 placeholder="Search models (e.g. llama, claude, flux, free)..."
-                className="min-h-[44px] flex-1 rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                className="min-h-[44px] flex-1 rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white placeholder:text-zinc-500 focus:border-[var(--jarvis-accent)] focus:outline-none"
               />
               <select
                 aria-label="Filter catalog by capability"
@@ -1234,7 +1234,7 @@ export function UniversalProvidersPanel({
                 onChange={(e) =>
                   setCatalogCap(e.target.value as UniversalCapabilityKey | "all")
                 }
-                className="min-h-[44px] rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                className="min-h-[44px] rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
               >
                 <option value="all">All Capabilities</option>
                 {CAPABILITY_META.map((c) => (
@@ -1245,32 +1245,32 @@ export function UniversalProvidersPanel({
               </select>
             </div>
 
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
               <input
                 type="checkbox"
                 checked={catalogFreeOnly}
                 onChange={(e) => setCatalogFreeOnly(e.target.checked)}
-                className="h-4 w-4 accent-sky-400"
+                className="h-4 w-4 accent-[var(--jarvis-accent)]"
               />
               <span>Free-tier models only</span>
             </label>
 
             <div className="max-h-72 overflow-y-auto space-y-2 pr-0.5">
               {catalogMatches.length === 0 ? (
-                <p className="py-4 text-center text-xs text-slate-400">
+                <p className="py-4 text-center text-xs text-zinc-400">
                   No models matched your filter. Sync a provider below to discover live models.
                 </p>
               ) : (
                 catalogMatches.slice(0, 40).map(({ instance, model }) => (
                   <div
                     key={`${instance.instanceId}:${model.id}`}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2.5"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-white/8 bg-[#0F1115] px-3 py-2.5"
                   >
                     <div className="min-w-0">
                       <p className="text-xs font-medium text-white truncate">
                         {model.displayName}
                       </p>
-                      <p className="text-[11px] text-slate-400 truncate">
+                      <p className="text-[11px] text-zinc-400 truncate">
                         {instance.displayName} ·{" "}
                         {model.pricingTier === "free"
                           ? "Free"
@@ -1280,7 +1280,7 @@ export function UniversalProvidersPanel({
                     <button
                       type="button"
                       onClick={() => void handleAssignCatalogModel(instance, model)}
-                      className="min-h-[38px] shrink-0 rounded-xl border border-sky-400/30 bg-sky-500/15 px-3 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 whitespace-nowrap"
+                      className="min-h-[38px] shrink-0 rounded-xl border border-[var(--jarvis-accent)]/30 bg-[var(--jarvis-accent-soft)] px-3 text-[11px] font-semibold text-[var(--jarvis-accent-text)] hover:bg-[var(--jarvis-accent-soft)] whitespace-nowrap"
                     >
                       Set Default
                     </button>
@@ -1301,8 +1301,8 @@ export function UniversalProvidersPanel({
         </div>
 
         {loading && instances.length === 0 ? (
-          <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#081326] p-4 text-xs text-slate-300">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+          <div className="flex items-center gap-2 rounded-2xl border border-white/10 bg-[#171a22] p-4 text-xs text-zinc-300">
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--jarvis-accent-text)]" />
             <span>Loading provider configurations...</span>
           </div>
         ) : (
@@ -1323,8 +1323,8 @@ export function UniversalProvidersPanel({
                 key={inst.instanceId}
                 className={`rounded-2xl border p-4 space-y-3 transition-colors ${
                   isChatDefault
-                    ? "border-sky-400/45 bg-[#0B1B36]"
-                    : "border-white/10 bg-[#081326]"
+                    ? "border-[var(--jarvis-accent)]/45 bg-[#232734]"
+                    : "border-white/10 bg-[#171a22]"
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
@@ -1334,14 +1334,14 @@ export function UniversalProvidersPanel({
                         {inst.displayName}
                       </h4>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-400">
+                    <p className="mt-0.5 text-xs text-zinc-400">
                       <span className={status.toneClass}>{status.label}</span>
                       {" · "}
                       {PROTOCOL_LABELS[inst.protocol]}
                       {isChatDefault ? " · Chat Default" : ""}
                       {isImgDefault ? " · Image Default" : ""}
                     </p>
-                    <p className="mt-1 text-[11px] text-slate-400 break-words">
+                    <p className="mt-1 text-[11px] text-zinc-400 break-words">
                       {inst.lastStatusMessage}
                     </p>
                   </div>
@@ -1355,8 +1355,8 @@ export function UniversalProvidersPanel({
                     onClick={() => void handleToggleInstanceEnabled(inst)}
                     className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
                       inst.enabled
-                        ? "border-sky-400/40 bg-sky-500"
-                        : "border-white/15 bg-[#040B18]"
+                        ? "border-[var(--jarvis-accent)]/40 bg-[var(--jarvis-accent)]"
+                        : "border-white/15 bg-[#0F1115]"
                     }`}
                   >
                     <span
@@ -1374,11 +1374,11 @@ export function UniversalProvidersPanel({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#040B18] px-3 py-2 text-xs">
-                  <span className="text-slate-400 shrink-0">
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#0F1115] px-3 py-2 text-xs">
+                  <span className="text-zinc-400 shrink-0">
                     {inst.serverManaged ? "Access" : "Credentials"}
                   </span>
-                  <span className="font-mono text-slate-200 truncate">
+                  <span className="font-mono text-zinc-200 truncate">
                     {inst.serverManaged
                       ? "Server-Managed"
                       : keyedCount > 0
@@ -1392,9 +1392,9 @@ export function UniversalProvidersPanel({
                     type="button"
                     disabled={isBusy}
                     onClick={() => openConfigureModal(inst)}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-100 hover:bg-white/10 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-zinc-100 hover:bg-white/10 whitespace-nowrap"
                   >
-                    <Sliders className="h-3.5 w-3.5 text-sky-300" />
+                    <Sliders className="h-3.5 w-3.5 text-[var(--jarvis-accent-text)]" />
                     <span>Configure</span>
                   </button>
 
@@ -1402,7 +1402,7 @@ export function UniversalProvidersPanel({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleTestInstance(inst.instanceId)}
-                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent)]/10 px-3 text-xs font-medium text-[var(--jarvis-accent-text)] hover:bg-[var(--jarvis-accent-soft)] whitespace-nowrap"
                   >
                     {isBusy ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1414,7 +1414,7 @@ export function UniversalProvidersPanel({
                     type="button"
                     disabled={isBusy}
                     onClick={() => void handleSyncModels(inst.instanceId)}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-200 hover:bg-white/10 whitespace-nowrap"
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                     <span>Sync</span>
@@ -1449,14 +1449,14 @@ export function UniversalProvidersPanel({
         >
           <form
             onSubmit={handleSaveInstanceModal}
-            className="w-full max-w-[410px] max-h-[88vh] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
+            className="w-full max-w-[410px] max-h-[88vh] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#171a22] p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="font-display text-base font-semibold text-white truncate">
                   Configure {editingInstance.displayName}
                 </h3>
-                <p className="text-[11px] text-slate-400 truncate">
+                <p className="text-[11px] text-zinc-400 truncate">
                   {UNIVERSAL_PROVIDER_TEMPLATES[editingInstance.providerType]
                     ?.pricingNote || editingInstance.providerType}
                 </p>
@@ -1469,7 +1469,7 @@ export function UniversalProvidersPanel({
                   setModalFeedback(null);
                   setNewSlotKey("");
                 }}
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:text-white"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-400 hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1489,14 +1489,14 @@ export function UniversalProvidersPanel({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
                   Display Name
                 </label>
                 <input
                   type="text"
                   value={draftDisplayName}
                   onChange={(e) => setDraftDisplayName(e.target.value)}
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
                 />
               </div>
 
@@ -1505,7 +1505,7 @@ export function UniversalProvidersPanel({
                   ?.supportedProtocols.length || 0
               ) > 1 && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                  <label className="block text-xs font-medium text-zinc-300 mb-1">
                     API Protocol
                   </label>
                   <select
@@ -1513,7 +1513,7 @@ export function UniversalProvidersPanel({
                     onChange={(e) =>
                       setDraftProtocol(e.target.value as ApiProtocolId)
                     }
-                    className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                    className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
                   >
                     {UNIVERSAL_PROVIDER_TEMPLATES[
                       editingInstance.providerType
@@ -1529,7 +1529,7 @@ export function UniversalProvidersPanel({
               {editingInstance.protocol !== "custom_http" &&
                 !editingInstance.serverManaged && (
                   <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                    <label className="block text-xs font-medium text-zinc-300 mb-1">
                       HTTPS Base URL
                     </label>
                     <input
@@ -1537,14 +1537,14 @@ export function UniversalProvidersPanel({
                       value={draftBaseUrl}
                       onChange={(e) => setDraftBaseUrl(e.target.value)}
                       placeholder="https://api.example.com/v1"
-                      className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                      className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-[var(--jarvis-accent)] focus:outline-none"
                     />
                   </div>
                 )}
 
               {editingInstance.providerType === "cloudflare" && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-300 mb-1">
+                  <label className="block text-xs font-medium text-zinc-300 mb-1">
                     Cloudflare Account ID (Optional for BYOK / Model Discovery)
                   </label>
                   <input
@@ -1552,13 +1552,13 @@ export function UniversalProvidersPanel({
                     value={draftAccountId}
                     onChange={(e) => setDraftAccountId(e.target.value)}
                     placeholder="32-character Cloudflare Account ID"
-                    className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                    className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-[var(--jarvis-accent)] focus:outline-none"
                   />
                 </div>
               )}
 
               {editingInstance.protocol === "custom_http" && (
-                <div className="space-y-2.5 rounded-2xl border border-white/10 bg-[#040B18] p-3">
+                <div className="space-y-2.5 rounded-2xl border border-white/10 bg-[#0F1115] p-3">
                   <p className="text-xs font-semibold text-white">
                     Custom HTTPS Request &amp; Response Extractor
                   </p>
@@ -1572,7 +1572,7 @@ export function UniversalProvidersPanel({
                       }))
                     }
                     placeholder="https://api.example.com/v1/generate"
-                    className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 font-mono text-xs text-white"
+                    className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#171a22] px-3 font-mono text-xs text-white"
                   />
                   <div className="grid grid-cols-2 gap-2">
                     <select
@@ -1583,7 +1583,7 @@ export function UniversalProvidersPanel({
                           authType: e.target.value as CustomHttpProtocolConfig["authType"],
                         }))
                       }
-                      className="min-h-[42px] rounded-xl border border-white/15 bg-[#081326] px-2.5 text-xs text-white"
+                      className="min-h-[42px] rounded-xl border border-white/15 bg-[#171a22] px-2.5 text-xs text-white"
                     >
                       <option value="bearer">Bearer Header</option>
                       <option value="header">Custom Header</option>
@@ -1598,7 +1598,7 @@ export function UniversalProvidersPanel({
                           responseKind: e.target.value as CustomHttpProtocolConfig["responseKind"],
                         }))
                       }
-                      className="min-h-[42px] rounded-xl border border-white/15 bg-[#081326] px-2.5 text-xs text-white"
+                      className="min-h-[42px] rounded-xl border border-white/15 bg-[#171a22] px-2.5 text-xs text-white"
                     >
                       <option value="text_json">JSON Text Response</option>
                       <option value="image_json">JSON Base64/URL Image</option>
@@ -1616,7 +1616,7 @@ export function UniversalProvidersPanel({
                       }))
                     }
                     placeholder='{"model":"{{model}}","prompt":"{{prompt}}"}'
-                    className="w-full rounded-xl border border-white/15 bg-[#081326] p-2.5 font-mono text-[11px] text-white"
+                    className="w-full rounded-xl border border-white/15 bg-[#171a22] p-2.5 font-mono text-[11px] text-white"
                   />
                   <div className="grid grid-cols-2 gap-2">
                     <input
@@ -1629,7 +1629,7 @@ export function UniversalProvidersPanel({
                         }))
                       }
                       placeholder="Text JSONPath (e.g. choices[0].message.content)"
-                      className="min-h-[40px] rounded-xl border border-white/15 bg-[#081326] px-2.5 font-mono text-[11px] text-white"
+                      className="min-h-[40px] rounded-xl border border-white/15 bg-[#171a22] px-2.5 font-mono text-[11px] text-white"
                     />
                     <input
                       type="text"
@@ -1641,7 +1641,7 @@ export function UniversalProvidersPanel({
                         }))
                       }
                       placeholder="Image JSONPath (e.g. data[0].b64_json)"
-                      className="min-h-[40px] rounded-xl border border-white/15 bg-[#081326] px-2.5 font-mono text-[11px] text-white"
+                      className="min-h-[40px] rounded-xl border border-white/15 bg-[#171a22] px-2.5 font-mono text-[11px] text-white"
                     />
                   </div>
                 </div>
@@ -1649,7 +1649,7 @@ export function UniversalProvidersPanel({
 
               {/* Multi-Key Slots Section */}
               {!editingInstance.serverManaged && (
-                <div className="space-y-2.5 rounded-2xl border border-white/10 bg-[#040B18] p-3">
+                <div className="space-y-2.5 rounded-2xl border border-white/10 bg-[#0F1115] p-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-white">
                       Encrypted API Key Slots
@@ -1663,7 +1663,7 @@ export function UniversalProvidersPanel({
                         );
                         setNewSlotKey("");
                       }}
-                      className="text-[11px] font-medium text-sky-300 hover:text-sky-200"
+                      className="text-[11px] font-medium text-[var(--jarvis-accent-text)] hover:text-[var(--jarvis-accent-text)]"
                     >
                       + New Slot
                     </button>
@@ -1676,7 +1676,7 @@ export function UniversalProvidersPanel({
                       return (
                         <div
                           key={slot.slotId}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#081326] px-2.5 py-2 text-[11px]"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#171a22] px-2.5 py-2 text-[11px]"
                         >
                           <div className="min-w-0">
                             <p className="font-medium text-white truncate">
@@ -1684,7 +1684,7 @@ export function UniversalProvidersPanel({
                               {isPrimary ? " · Active" : ""}
                               {!slot.enabled ? " · Paused" : ""}
                             </p>
-                            <p className="font-mono text-slate-400 truncate">
+                            <p className="font-mono text-zinc-400 truncate">
                               {slot.hasKey
                                 ? `${slot.maskedKey} (${
                                     slot.storageMode === "ios_keychain"
@@ -1703,7 +1703,7 @@ export function UniversalProvidersPanel({
                                 onClick={() =>
                                   void handleSlotAction("make_primary", slot)
                                 }
-                                className="rounded-lg border border-sky-400/30 bg-sky-500/15 px-2 py-1 text-[10px] font-semibold text-sky-200"
+                                className="rounded-lg border border-[var(--jarvis-accent)]/30 bg-[var(--jarvis-accent-soft)] px-2 py-1 text-[10px] font-semibold text-[var(--jarvis-accent-text)]"
                               >
                                 Use First
                               </button>
@@ -1733,7 +1733,7 @@ export function UniversalProvidersPanel({
                         value={newSlotLabel}
                         onChange={(e) => setNewSlotLabel(e.target.value)}
                         placeholder="Slot label"
-                        className="min-h-[40px] rounded-xl border border-white/15 bg-[#081326] px-2.5 text-xs text-white"
+                        className="min-h-[40px] rounded-xl border border-white/15 bg-[#171a22] px-2.5 text-xs text-white"
                       />
                       <button
                         type="button"
@@ -1741,7 +1741,7 @@ export function UniversalProvidersPanel({
                           setNewSlotId("primary");
                           setNewSlotLabel("Primary Key");
                         }}
-                        className="min-h-[40px] rounded-xl border border-white/12 bg-white/5 px-2.5 text-[11px] text-slate-300"
+                        className="min-h-[40px] rounded-xl border border-white/12 bg-white/5 px-2.5 text-[11px] text-zinc-300"
                       >
                         {newSlotId === "primary"
                           ? "Updating Primary Slot"
@@ -1758,10 +1758,10 @@ export function UniversalProvidersPanel({
                           editingInstance.providerType
                         ]?.keyPlaceholder || "Paste API key..."
                       }
-                      className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                      className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#171a22] px-3 font-mono text-xs text-white placeholder:text-zinc-500 focus:border-[var(--jarvis-accent)] focus:outline-none"
                     />
-                    <p className="flex items-center gap-1.5 text-[10px] text-slate-400">
-                      <ShieldCheck className="h-3.5 w-3.5 text-sky-300 shrink-0" />
+                    <p className="flex items-center gap-1.5 text-[10px] text-zinc-400">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[var(--jarvis-accent-text)] shrink-0" />
                       <span>
                         Keys are encrypted in device Keychain / Keystore and automatically fail over on 429/401 across enabled slots.
                       </span>
@@ -1774,7 +1774,7 @@ export function UniversalProvidersPanel({
             <button
               type="submit"
               disabled={modalSaving}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-50"
             >
               {modalSaving && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>{modalSaving ? "Saving & Testing..." : "Save & Test"}</span>
@@ -1792,14 +1792,14 @@ export function UniversalProvidersPanel({
         >
           <form
             onSubmit={handleCreateInstance}
-            className="w-full max-w-[410px] max-h-[88vh] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#0A152B] p-5 space-y-4"
+            className="w-full max-w-[410px] max-h-[88vh] max-h-[88dvh] overflow-y-auto rounded-3xl border border-white/15 bg-[#171a22] p-5 space-y-4"
           >
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="font-display text-base font-semibold text-white">
                   Add AI Provider
                 </h3>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-zinc-400">
                   Add another OpenRouter, OpenAI-compatible, or custom HTTPS endpoint.
                 </p>
               </div>
@@ -1811,7 +1811,7 @@ export function UniversalProvidersPanel({
                   setAddError(null);
                   setAddApiKey("");
                 }}
-                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-slate-400 hover:text-white"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-400 hover:text-white"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1825,7 +1825,7 @@ export function UniversalProvidersPanel({
             )}
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
                 Provider Template
               </label>
               <select
@@ -1833,7 +1833,7 @@ export function UniversalProvidersPanel({
                 onChange={(e) =>
                   handleSelectTemplateInWizard(e.target.value as BuiltInProviderId)
                 }
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
               >
                 {TEMPLATE_ORDER.map((id) => (
                   <option key={id} value={id}>
@@ -1844,7 +1844,7 @@ export function UniversalProvidersPanel({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
                 Custom Label
               </label>
               <input
@@ -1852,14 +1852,14 @@ export function UniversalProvidersPanel({
                 required
                 value={addDisplayName}
                 onChange={(e) => setAddDisplayName(e.target.value)}
-                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
               />
             </div>
 
             {UNIVERSAL_PROVIDER_TEMPLATES[addTemplateType].supportedProtocols.length >
               1 && (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
                   API Protocol
                 </label>
                 <select
@@ -1867,7 +1867,7 @@ export function UniversalProvidersPanel({
                   onChange={(e) =>
                     setAddProtocol(e.target.value as ApiProtocolId)
                   }
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 text-xs text-white focus:border-[var(--jarvis-accent)] focus:outline-none"
                 >
                   {UNIVERSAL_PROVIDER_TEMPLATES[
                     addTemplateType
@@ -1882,7 +1882,7 @@ export function UniversalProvidersPanel({
 
             {addTemplateType === "custom_http" ? (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
                   HTTPS Endpoint URL
                 </label>
                 <input
@@ -1891,12 +1891,12 @@ export function UniversalProvidersPanel({
                   value={addEndpointCustom}
                   onChange={(e) => setAddEndpointCustom(e.target.value)}
                   placeholder="https://my-api.example.com/v1/infer"
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 font-mono text-xs text-white"
                 />
               </div>
             ) : (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
                   HTTPS Base URL
                 </label>
                 <input
@@ -1905,14 +1905,14 @@ export function UniversalProvidersPanel({
                   value={addBaseUrl}
                   onChange={(e) => setAddBaseUrl(e.target.value)}
                   placeholder="https://api.example.com/v1"
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 font-mono text-xs text-white"
                 />
               </div>
             )}
 
             {addTemplateType === "cloudflare" && (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
                   Cloudflare Account ID
                 </label>
                 <input
@@ -1920,14 +1920,14 @@ export function UniversalProvidersPanel({
                   value={addAccountId}
                   onChange={(e) => setAddAccountId(e.target.value)}
                   placeholder="32-char Cloudflare Account ID"
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 font-mono text-xs text-white"
                 />
               </div>
             )}
 
             {UNIVERSAL_PROVIDER_TEMPLATES[addTemplateType].requiresApiKey && (
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
                   API Key (Optional now — encrypted locally)
                 </label>
                 <input
@@ -1939,7 +1939,7 @@ export function UniversalProvidersPanel({
                     UNIVERSAL_PROVIDER_TEMPLATES[addTemplateType].keyPlaceholder ||
                     "Paste API key"
                   }
-                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 font-mono text-xs text-white"
+                  className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#0F1115] px-3 font-mono text-xs text-white"
                 />
               </div>
             )}
@@ -1958,7 +1958,7 @@ export function UniversalProvidersPanel({
                     setAddApiKey("");
                     openConfigureModal(target);
                   }}
-                  className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25"
+                  className="rounded-lg border border-[var(--jarvis-accent)]/35 bg-[var(--jarvis-accent-soft)] px-3 py-1.5 text-[11px] font-semibold text-[var(--jarvis-accent-text)] hover:bg-[var(--jarvis-accent-soft)]"
                 >
                   Open Configure ({existingDuplicateBuiltIn.displayName})
                 </button>
@@ -1968,7 +1968,7 @@ export function UniversalProvidersPanel({
             <button
               type="submit"
               disabled={addSaving || Boolean(existingDuplicateBuiltIn)}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-50"
             >
               {addSaving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />

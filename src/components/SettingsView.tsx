@@ -344,49 +344,20 @@ export function SettingsView({
     },
   ];
 
-  const isLightShellSection =
-    section === "main" ||
-    section === "appearance" ||
-    section === "ai_provider" ||
-    section === "history" ||
-    section === "privacy";
-
   return (
-    <div
-      className={`flex h-full w-full flex-col overflow-hidden ${
-        isLightShellSection
-          ? "bg-[#F6F8FC] text-[#111827] dark:bg-[#0B1120] dark:text-[#F1F5F9]"
-          : "bg-[#0F172A] text-slate-100"
-      }`}
-    >
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#F9FAFB] text-zinc-900 dark:bg-[#0F1115] dark:text-zinc-100">
       {/* Mobile Settings Top Bar */}
-      <header
-        className={`flex shrink-0 items-center justify-between border-b px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))] ${
-          isLightShellSection
-            ? "border-zinc-200 bg-white dark:border-white/8 dark:bg-[#111215]"
-            : "border-white/8 bg-[#030914]"
-        }`}
-      >
+      <header className="flex shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-2 pt-[var(--jarvis-safe-top)] min-h-[calc(3.5rem+var(--jarvis-safe-top))] dark:border-white/8 dark:bg-[#0F1115]">
         <button
           type="button"
           onClick={handleBack}
           aria-label="Go back"
-          className={`flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl transition-colors ${
-            isLightShellSection
-              ? "text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/5"
-              : "text-slate-200 hover:bg-white/5"
-          }`}
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-zinc-700 transition-colors hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-white/6"
         >
           <ArrowLeft className="h-5 w-5" />
         </button>
 
-        <h1
-          className={`font-display text-base font-semibold truncate px-2 ${
-            isLightShellSection
-              ? "text-zinc-950 dark:text-white"
-              : "text-white"
-          }`}
-        >
+        <h1 className="font-display text-base font-semibold text-zinc-950 truncate px-2 dark:text-white">
           {sectionTitle[section]}
         </h1>
 
@@ -399,7 +370,7 @@ export function SettingsView({
         {section === "main" && (
           <div className="space-y-4">
             {user.isAnonymous && (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/10 dark:bg-[#191b20]">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-white p-4 dark:border-white/10 dark:bg-[#171a22]">
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-zinc-950 dark:text-white">
                     Guest Session Active
@@ -419,7 +390,7 @@ export function SettingsView({
               </div>
             )}
 
-            <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white dark:divide-white/8 dark:border-white/10 dark:bg-[#17191e]">
+            <div className="divide-y divide-zinc-200 rounded-2xl border border-zinc-200 bg-white dark:divide-white/8 dark:border-white/10 dark:bg-[#171a22]">
               {mainRows.map((row) => {
                 const Icon = row.icon;
                 return (
@@ -475,15 +446,15 @@ export function SettingsView({
                 keystoreDiagnostics.keyInvalidatedKeys.length > 0) && (
                 <div
                   role="alert"
-                  className="rounded-2xl border border-amber-400/35 bg-amber-500/10 p-3.5 space-y-2 text-xs text-amber-100"
+                  className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 space-y-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100"
                 >
                   <div className="flex items-start gap-2">
-                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300 mt-0.5" />
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-300 mt-0.5" />
                     <div className="min-w-0 space-y-1">
                       <p className="font-semibold">
                         Keystore Decryption Notice (Ciphertext Preserved)
                       </p>
-                      <p className="text-amber-200/90 leading-relaxed">
+                      <p className="text-amber-800/90 dark:text-amber-200/90 leading-relaxed">
                         One or more encrypted keys could not be decrypted after an Android security/Keystore change. Existing encrypted entries were preserved for safety. Re-save the key or clear an invalid slot explicitly:
                       </p>
                     </div>
@@ -509,7 +480,7 @@ export function SettingsView({
                             })
                             .finally(() => setClearingSlotKey(null));
                         }}
-                        className="rounded-lg border border-amber-300/30 bg-amber-500/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 disabled:opacity-50"
+                        className="rounded-lg border border-amber-300 bg-amber-100 px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-200 disabled:opacity-50 dark:border-amber-300/30 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
                       >
                         Clear {slotKey}
                       </button>
@@ -578,8 +549,8 @@ export function SettingsView({
 
         {section === "appearance" && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#1E293B]">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#171a22]">
+              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                 Theme Mode
               </p>
               <div className="grid grid-cols-3 gap-2">
@@ -600,7 +571,7 @@ export function SettingsView({
                     className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
                       colorMode === mode
                         ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)] text-white"
-                        : "border-[#E5E7EB] bg-[#F8FAFC] text-slate-700 hover:bg-slate-100 dark:border-white/10 dark:bg-[#0F172A] dark:text-slate-300"
+                        : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#0F1115] dark:text-zinc-300 dark:hover:bg-white/6"
                     }`}
                   >
                     {label}
@@ -609,8 +580,8 @@ export function SettingsView({
               </div>
             </div>
 
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#1E293B]">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#171a22]">
+              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                 Accent Color
               </p>
               <div className="grid grid-cols-5 gap-2">
@@ -632,8 +603,8 @@ export function SettingsView({
                     }}
                     className={`flex flex-col items-center gap-1.5 rounded-xl border p-2 text-[11px] font-medium transition-colors ${
                       accentColor === preset.id
-                        ? "border-[var(--jarvis-accent)] bg-indigo-50/70 text-slate-900 dark:bg-indigo-500/15 dark:text-white"
-                        : "border-[#E5E7EB] bg-[#F8FAFC] text-slate-600 dark:border-white/10 dark:bg-[#0F172A] dark:text-slate-400"
+                        ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent-soft)] text-zinc-900 dark:text-white"
+                        : "border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-white/10 dark:bg-[#0F1115] dark:text-zinc-400"
                     }`}
                   >
                     <span
@@ -646,7 +617,7 @@ export function SettingsView({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 dark:border-white/10 dark:bg-[#17191e]">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-white p-4 dark:border-white/10 dark:bg-[#171a22]">
               <div>
                 <p className="text-sm font-medium text-zinc-950 dark:text-white">
                   Classic Voice Ring Emblem
@@ -668,12 +639,12 @@ export function SettingsView({
 
         {section === "history" && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-white p-4 dark:border-white/10 dark:bg-[#1E293B]">
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-white p-4 dark:border-white/10 dark:bg-[#171a22]">
               <div>
-                <p className="text-sm font-medium text-slate-900 dark:text-white">
+                <p className="text-sm font-medium text-zinc-900 dark:text-white">
                   Save Chat History
                 </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
                   Store conversations locally (and sync if Cloud Sync is enabled)
                 </p>
               </div>
@@ -688,9 +659,9 @@ export function SettingsView({
               />
             </div>
 
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#1E293B]">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 dark:border-white/10 dark:bg-[#171a22]">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-medium text-slate-700 dark:text-slate-300">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
                   Context Window Length
                 </span>
                 <span className="font-mono font-semibold text-[var(--jarvis-accent)]">
@@ -724,13 +695,13 @@ export function SettingsView({
 
         {section === "privacy" && (
           <div className="space-y-4">
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 text-xs text-slate-600 leading-relaxed dark:border-white/10 dark:bg-[#1E293B] dark:text-slate-300">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 text-xs text-zinc-600 leading-relaxed dark:border-white/10 dark:bg-[#171a22] dark:text-zinc-300">
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                     Optional Cloud Sync (Firestore)
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     Off by default. Chats always save locally in{" "}
                     {durableStats?.backend === "capacitor_sqlite"
                       ? "SQLite"
@@ -752,8 +723,8 @@ export function SettingsView({
                 />
               </div>
               {cloudSyncOn && (
-                <div className="flex items-center justify-between gap-2 border-t border-[#E5E7EB] pt-2.5 dark:border-white/10">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-200 pt-2.5 dark:border-white/10">
+                  <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
                     {getLastCloudSyncMs(user.uid)
                       ? `Last synced ${new Date(getLastCloudSyncMs(user.uid)!).toLocaleTimeString([], {
                           hour: "2-digit",
@@ -790,32 +761,32 @@ export function SettingsView({
             </div>
 
             {durableStats && (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-1.5 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+              <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-1.5 text-xs dark:border-white/10 dark:bg-[#171a22]">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                     Local Database ({durableStats.backend === "capacitor_sqlite" ? "SQLite" : "IndexedDB"})
                   </p>
                   <span className="font-mono text-[11px] text-[var(--jarvis-accent)]">
                     {formatBytesCompact(durableStats.estimatedBytes)}
                   </span>
                 </div>
-                <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                <div className="flex justify-between text-zinc-500 dark:text-zinc-400">
                   <span>Saved Conversations</span>
                   <span className="font-mono tabular-nums">{durableStats.threadsCount}</span>
                 </div>
-                <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                <div className="flex justify-between text-zinc-500 dark:text-zinc-400">
                   <span>Saved Messages</span>
                   <span className="font-mono tabular-nums">{durableStats.messagesCount}</span>
                 </div>
-                <div className="flex justify-between text-slate-500 dark:text-slate-400">
+                <div className="flex justify-between text-zinc-500 dark:text-zinc-400">
                   <span>Pending Sync Queue</span>
                   <span className="font-mono tabular-nums">{durableStats.pendingSyncCount}</span>
                 </div>
               </div>
             )}
 
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-2 text-xs text-slate-600 leading-relaxed dark:border-white/10 dark:bg-[#1E293B] dark:text-slate-300">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2 text-xs text-zinc-600 leading-relaxed dark:border-white/10 dark:bg-[#171a22] dark:text-zinc-300">
+              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                 Account Isolation &amp; Credential Protection
               </p>
               <p>
@@ -823,11 +794,11 @@ export function SettingsView({
               </p>
             </div>
 
-            <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-3 text-xs dark:border-white/10 dark:bg-[#1E293B]">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3 text-xs dark:border-white/10 dark:bg-[#171a22]">
+              <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                 Sign-Out Data Retention Policy
               </p>
-              <p className="text-slate-500 dark:text-slate-400">
+              <p className="text-zinc-500 dark:text-zinc-400">
                 Choose how local UID-scoped data (memories, custom instructions, and stored keys) is handled when signing out.
               </p>
               <select
@@ -837,7 +808,7 @@ export function SettingsView({
                   setRetentionPolicy(val);
                   saveNeuralSettings(user.uid, { signOutRetentionPolicy: val });
                 }}
-                className="min-h-[44px] w-full rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] px-3 text-xs text-slate-900 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/15 dark:bg-[#0F172A] dark:text-white"
+                className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-xs text-zinc-900 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#0F1115] dark:text-white"
               >
                 <option value="preserve_uid_vault">
                   Preserve isolated vault for returning sign-in
@@ -849,9 +820,9 @@ export function SettingsView({
             </div>
 
             {keystoreDiagnostics && (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+              <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#171a22]">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                     Keystore &amp; Native Persistence Health
                   </p>
                   <span
@@ -872,17 +843,17 @@ export function SettingsView({
                         : "Session Memory (Web)"}
                   </span>
                 </div>
-                <div className="space-y-1 text-slate-500 dark:text-slate-400">
+                <div className="space-y-1 text-zinc-500 dark:text-zinc-400">
                   <div className="flex justify-between">
                     <span>Encrypted Key Entries</span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {keystoreDiagnostics.healthyCount} /{" "}
                       {keystoreDiagnostics.totalEntries}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>App Persistent Vault ({keystoreDiagnostics.storageLocation})</span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {formatBytesCompact(keystoreDiagnostics.persistentStateBytes)}
                     </span>
                   </div>
@@ -905,37 +876,37 @@ export function SettingsView({
             )}
 
             {storageUsage && (
-              <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+              <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2 text-xs dark:border-white/10 dark:bg-[#171a22]">
                 <div className="flex items-center justify-between">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-zinc-900 dark:text-white">
                     Local Device Storage Usage
                   </p>
                   <span className="font-mono font-medium text-[var(--jarvis-accent)]">
                     {formatBytesCompact(storageUsage.totalBytes)}
                   </span>
                 </div>
-                <div className="space-y-1 text-slate-500 dark:text-slate-400">
+                <div className="space-y-1 text-zinc-500 dark:text-zinc-400">
                   <div className="flex justify-between">
                     <span>Memories ({storageUsage.memoriesCount})</span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {formatBytesCompact(storageUsage.memoriesBytes)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Custom Instructions</span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {formatBytesCompact(storageUsage.instructionsBytes)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Preferences &amp; Quota Stats</span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {formatBytesCompact(storageUsage.preferencesAndQuotaBytes)}
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Discovered Model Cache</span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {formatBytesCompact(storageUsage.modelCacheBytes)}
                     </span>
                   </div>
@@ -943,7 +914,7 @@ export function SettingsView({
                     <span>
                       Temporary Generated Media ({storageUsage.tempMediaCount})
                     </span>
-                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                    <span className="font-mono text-zinc-700 dark:text-zinc-200">
                       {formatBytesCompact(storageUsage.tempMediaBytes)}
                     </span>
                   </div>
@@ -962,11 +933,11 @@ export function SettingsView({
           aria-modal="true"
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 dark:bg-black/70 backdrop-blur-sm p-4 pb-[max(1rem,var(--jarvis-safe-bottom))]"
         >
-          <div className="w-full max-w-[400px] max-h-[85vh] max-h-[85dvh] overflow-y-auto rounded-3xl border border-[#E5E7EB] bg-white p-5 space-y-4 shadow-xl dark:border-white/15 dark:bg-[#1E293B]">
-            <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+          <div className="w-full max-w-[400px] max-h-[85vh] max-h-[85dvh] overflow-y-auto rounded-3xl border border-zinc-200 bg-white p-5 space-y-4 shadow-xl dark:border-white/12 dark:bg-[#171a22]">
+            <h2 className="font-display text-lg font-semibold text-zinc-900 dark:text-white">
               Clear All Chat History?
             </h2>
-            <p className="text-sm text-slate-600 dark:text-slate-300">
+            <p className="text-sm text-zinc-600 dark:text-zinc-300">
               This permanently removes all saved conversations from this device{cloudSyncOn ? " and synced cloud storage" : ""}. This cannot be undone.
             </p>
             <div className="flex gap-3">
@@ -974,7 +945,7 @@ export function SettingsView({
                 type="button"
                 disabled={clearingHistory}
                 onClick={() => setConfirmClearOpen(false)}
-                className="min-h-[44px] flex-1 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-sm font-medium text-slate-700 hover:bg-slate-100 dark:border-white/15 dark:bg-white/5 dark:text-slate-200"
+                className="min-h-[44px] flex-1 rounded-xl border border-zinc-200 bg-zinc-100 text-sm font-medium text-zinc-800 hover:bg-zinc-200 dark:border-white/12 dark:bg-white/6 dark:text-zinc-200 dark:hover:bg-white/12"
               >
                 Cancel
               </button>
@@ -1021,7 +992,7 @@ function SwitchButton({
       className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
         checked
           ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)]"
-          : "border-slate-300 bg-slate-200 dark:border-white/15 dark:bg-zinc-700"
+          : "border-zinc-300 bg-zinc-200 dark:border-white/15 dark:bg-zinc-700"
       }`}
     >
       <span

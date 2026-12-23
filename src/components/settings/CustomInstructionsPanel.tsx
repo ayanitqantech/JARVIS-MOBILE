@@ -10,6 +10,18 @@ import type {
   AssistantSettings,
   CustomInstructionsProfile,
 } from "../../types/jarvis";
+import {
+  UI_ALERT_ERR,
+  UI_ALERT_OK,
+  UI_BTN_PRIMARY,
+  UI_BTN_SECONDARY,
+  UI_CARD,
+  UI_INPUT,
+  UI_INPUT_SM,
+  UI_LABEL,
+  UI_SELECT,
+  UI_TEXTAREA,
+} from "./uiTokens";
 
 interface CustomInstructionsPanelProps {
   uid: string;
@@ -54,13 +66,10 @@ export function CustomInstructionsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-4">
+      <div className={`${UI_CARD} space-y-4`}>
         <div className="grid grid-cols-1 gap-3">
           <div>
-            <label
-              htmlFor="ci-user-name"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
+            <label htmlFor="ci-user-name" className={`${UI_LABEL} mb-1.5`}>
               Your Display Name
             </label>
             <input
@@ -68,15 +77,12 @@ export function CustomInstructionsPanel({
               type="text"
               value={settings.userName}
               onChange={(e) => onUpdateSettings({ userName: e.target.value })}
-              className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-sm text-white focus:border-sky-400 focus:outline-none"
+              className={UI_INPUT}
             />
           </div>
 
           <div>
-            <label
-              htmlFor="ci-lang"
-              className="block text-xs font-medium text-slate-300 mb-1.5"
-            >
+            <label htmlFor="ci-lang" className={`${UI_LABEL} mb-1.5`}>
               Preferred Language
             </label>
             <select
@@ -87,7 +93,7 @@ export function CustomInstructionsPanel({
                   language: e.target.value as AssistantLanguage,
                 })
               }
-              className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-sm text-white focus:border-sky-400 focus:outline-none"
+              className={`${UI_SELECT} text-sm`}
             >
               <option value="bilingual">Bilingual (English &amp; বাংলা)</option>
               <option value="en">English</option>
@@ -97,15 +103,12 @@ export function CustomInstructionsPanel({
         </div>
       </div>
 
-      <form
-        onSubmit={handleSave}
-        className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3.5"
-      >
+      <form onSubmit={handleSave} className={`${UI_CARD} space-y-3.5`}>
         <div>
-          <h2 className="font-display text-sm font-semibold text-white">
+          <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-white">
             Local Custom Instructions Profile
           </h2>
-          <p className="mt-0.5 text-xs text-slate-400">
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
             Stored locally under your Firebase UID. Secrets or API keys placed here are blocked automatically.
           </p>
         </div>
@@ -113,9 +116,7 @@ export function CustomInstructionsPanel({
         {feedback && (
           <div
             className={`rounded-xl border px-3 py-2 text-xs ${
-              feedback.ok
-                ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
-                : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+              feedback.ok ? UI_ALERT_OK : UI_ALERT_ERR
             }`}
           >
             {feedback.text}
@@ -123,10 +124,7 @@ export function CustomInstructionsPanel({
         )}
 
         <div>
-          <label
-            htmlFor="ci-tone"
-            className="block text-xs font-medium text-slate-300 mb-1"
-          >
+          <label htmlFor="ci-tone" className={`${UI_LABEL} mb-1`}>
             Assistant Persona &amp; Tone
           </label>
           <input
@@ -136,15 +134,12 @@ export function CustomInstructionsPanel({
             onChange={(e) =>
               setProfile((prev) => ({ ...prev, personaTone: e.target.value }))
             }
-            className="min-h-[42px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            className={`${UI_INPUT_SM} min-h-[42px]`}
           />
         </div>
 
         <div>
-          <label
-            htmlFor="ci-style"
-            className="block text-xs font-medium text-slate-300 mb-1"
-          >
+          <label htmlFor="ci-style" className={`${UI_LABEL} mb-1`}>
             Response Style &amp; Formatting
           </label>
           <textarea
@@ -154,15 +149,12 @@ export function CustomInstructionsPanel({
             onChange={(e) =>
               setProfile((prev) => ({ ...prev, responseStyle: e.target.value }))
             }
-            className="w-full rounded-xl border border-white/15 bg-[#040B18] p-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            className={UI_TEXTAREA}
           />
         </div>
 
         <div>
-          <label
-            htmlFor="ci-always"
-            className="block text-xs font-medium text-slate-300 mb-1"
-          >
+          <label htmlFor="ci-always" className={`${UI_LABEL} mb-1`}>
             Always Follow Rules
           </label>
           <textarea
@@ -176,15 +168,12 @@ export function CustomInstructionsPanel({
               }))
             }
             placeholder="e.g., Prefer TypeScript examples, summarize key takeaways first."
-            className="w-full rounded-xl border border-white/15 bg-[#040B18] p-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            className={UI_TEXTAREA}
           />
         </div>
 
         <div>
-          <label
-            htmlFor="ci-avoid"
-            className="block text-xs font-medium text-slate-300 mb-1"
-          >
+          <label htmlFor="ci-avoid" className={`${UI_LABEL} mb-1`}>
             Rules to Avoid
           </label>
           <textarea
@@ -195,11 +184,11 @@ export function CustomInstructionsPanel({
               setProfile((prev) => ({ ...prev, avoidRules: e.target.value }))
             }
             placeholder="e.g., Avoid unnecessary filler intros or emojis."
-            className="w-full rounded-xl border border-white/15 bg-[#040B18] p-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            className={UI_TEXTAREA}
           />
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-700 dark:text-zinc-300">
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -207,7 +196,7 @@ export function CustomInstructionsPanel({
               onChange={(e) =>
                 setProfile((prev) => ({ ...prev, includeInChat: e.target.checked }))
               }
-              className="accent-sky-400"
+              className="accent-[var(--jarvis-accent)]"
             />
             <span>Apply in Chat</span>
           </label>
@@ -218,7 +207,7 @@ export function CustomInstructionsPanel({
               onChange={(e) =>
                 setProfile((prev) => ({ ...prev, includeInVoice: e.target.checked }))
               }
-              className="accent-sky-400"
+              className="accent-[var(--jarvis-accent)]"
             />
             <span>Apply in Voice Mode</span>
           </label>
@@ -232,15 +221,12 @@ export function CustomInstructionsPanel({
               setProfile(reset);
               setFeedback({ ok: true, text: "Custom instructions reset." });
             }}
-            className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/5 px-3.5 text-xs font-medium text-slate-200"
+            className={`${UI_BTN_SECONDARY} min-h-[42px] px-3.5`}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset</span>
           </button>
-          <button
-            type="submit"
-            className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-sky-500 px-4 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-          >
+          <button type="submit" className={`${UI_BTN_PRIMARY} flex-1`}>
             <Check className="h-3.5 w-3.5" />
             <span>Save Instructions</span>
           </button>

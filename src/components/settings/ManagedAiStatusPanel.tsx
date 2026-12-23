@@ -87,20 +87,20 @@ export function ManagedAiStatusPanel({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#0F172A]">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#0F1115]">
               <Sparkles className="h-4 w-4" />
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-2">
-                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
                   JARVIS Managed AI
                 </h3>
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
                   <StatusIcon className={`h-3.5 w-3.5 ${statusTone.iconClass}`} />
                   {statusTone.label}
                 </span>
               </div>
-              <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
                 {status.statusMessage}
               </p>
             </div>
@@ -127,7 +127,7 @@ export function ManagedAiStatusPanel({
           <button
             type="button"
             onClick={() => onSelectMode("personal")}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:bg-[#0F172A] dark:text-slate-200 dark:hover:bg-white/5 transition-colors"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 dark:border-white/12 dark:bg-[#0F1115] dark:text-zinc-200 dark:hover:bg-white/6 transition-colors"
           >
             <KeyRound className="h-4 w-4" />
             <span>{isManagedActive ? "Switch to Personal AI" : "Open Personal AI"}</span>
@@ -136,87 +136,87 @@ export function ManagedAiStatusPanel({
       </div>
 
       {/* Daily Usage Bars */}
-      <div className="rounded-2xl border border-[#E5E7EB] bg-white p-4 space-y-4 dark:border-white/10 dark:bg-[#1E293B]">
+      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-4 dark:border-white/10 dark:bg-[#171a22]">
         <div className="flex items-center justify-between gap-2">
-          <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
+          <h4 className="text-sm font-semibold text-zinc-900 dark:text-white">
             Daily Allowance
           </h4>
-          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
             Resets at midnight local time
           </span>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-600 dark:text-slate-300">
+            <span className="text-zinc-600 dark:text-zinc-300">
               Requests Used
             </span>
-            <span className="font-mono font-medium tabular-nums text-slate-900 dark:text-white">
+            <span className="font-mono font-medium tabular-nums text-zinc-900 dark:text-white">
               {status.usage.totalRequests} / {status.limits.dailyRequests}
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-white/10">
             <div
               className="h-full rounded-full bg-[var(--jarvis-accent)] transition-all"
               style={{ width: `${requestsPct}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             {status.remainingDailyRequests} remaining today
           </p>
         </div>
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-600 dark:text-slate-300">
+            <span className="text-zinc-600 dark:text-zinc-300">
               Characters Used
             </span>
-            <span className="font-mono font-medium tabular-nums text-slate-900 dark:text-white">
+            <span className="font-mono font-medium tabular-nums text-zinc-900 dark:text-white">
               {status.usage.totalChars.toLocaleString()} /{" "}
               {status.limits.dailyTotalChars.toLocaleString()}
             </span>
           </div>
-          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-white/10">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-white/10">
             <div
               className="h-full rounded-full bg-[var(--jarvis-accent)] transition-all"
               style={{ width: `${charsPct}%` }}
             />
           </div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             {status.remainingDailyChars.toLocaleString()} characters remaining today
           </p>
         </div>
 
-        <div className="divide-y divide-[#E5E7EB] border-t border-[#E5E7EB] pt-1 text-xs dark:divide-white/10 dark:border-white/10">
+        <div className="divide-y divide-zinc-200 border-t border-zinc-200 pt-1 text-xs dark:divide-white/8 dark:border-white/8">
           <div className="flex items-center justify-between py-2">
-            <span className="text-slate-500 dark:text-slate-400">
+            <span className="text-zinc-500 dark:text-zinc-400">
               Per-conversation limit
             </span>
-            <span className="font-mono tabular-nums text-slate-900 dark:text-white">
+            <span className="font-mono tabular-nums text-zinc-900 dark:text-white">
               {status.limits.perChatRequests} requests
             </span>
           </div>
           <div className="flex items-center justify-between py-2">
-            <span className="text-slate-500 dark:text-slate-400">
+            <span className="text-zinc-500 dark:text-zinc-400">
               Max input per request
             </span>
-            <span className="font-mono tabular-nums text-slate-900 dark:text-white">
+            <span className="font-mono tabular-nums text-zinc-900 dark:text-white">
               {status.limits.maxInputChars.toLocaleString()} chars
             </span>
           </div>
           <div className="flex items-center justify-between py-2">
-            <span className="text-slate-500 dark:text-slate-400">
+            <span className="text-zinc-500 dark:text-zinc-400">
               Max output per response
             </span>
-            <span className="font-mono tabular-nums text-slate-900 dark:text-white">
+            <span className="font-mono tabular-nums text-zinc-900 dark:text-white">
               {status.limits.maxOutputChars.toLocaleString()} chars
             </span>
           </div>
           <div className="flex items-center justify-between py-2">
-            <span className="text-slate-500 dark:text-slate-400">
+            <span className="text-zinc-500 dark:text-zinc-400">
               Request cooldown
             </span>
-            <span className="font-mono tabular-nums text-slate-900 dark:text-white">
+            <span className="font-mono tabular-nums text-zinc-900 dark:text-white">
               {status.limits.cooldownMs > 0
                 ? `${(status.limits.cooldownMs / 1000).toFixed(1)}s`
                 : "None"}
@@ -226,28 +226,28 @@ export function ManagedAiStatusPanel({
       </div>
 
       {/* Separate Personal AI Tracking Summary */}
-      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 text-xs dark:border-white/10 dark:bg-[#1E293B]">
+      <div className="flex items-center justify-between gap-3 rounded-2xl border border-zinc-200 bg-white px-4 py-3 text-xs dark:border-white/10 dark:bg-[#171a22]">
         <div className="min-w-0">
-          <p className="font-semibold text-slate-900 dark:text-white">
+          <p className="font-semibold text-zinc-900 dark:text-white">
             Personal AI (BYOK) Today
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             Tracked separately — does not count toward JARVIS AI limits
           </p>
         </div>
-        <span className="shrink-0 font-mono font-medium tabular-nums text-slate-700 dark:text-slate-200">
+        <span className="shrink-0 font-mono font-medium tabular-nums text-zinc-700 dark:text-zinc-200">
           {personalUsage.totalRequests} req
         </span>
       </div>
 
       {/* Honest Security & Enforcement Note */}
-      <div className="flex items-start gap-2.5 rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-3.5 text-xs leading-relaxed text-slate-600 dark:border-white/10 dark:bg-[#1E293B]/60 dark:text-slate-300">
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+      <div className="flex items-start gap-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 text-xs leading-relaxed text-zinc-600 dark:border-white/10 dark:bg-[#171a22]/80 dark:text-zinc-300">
+        <Info className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
         <div className="space-y-1">
           <p>
             JARVIS Managed AI automatically routes your task across app-managed services without requiring your own API keys.
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
             {status.note} When backed by the JARVIS remote Worker, upstream provider credentials remain strictly server-side and are never stored on your device. Built-in device usage limits remain best-effort allowances.
           </p>
         </div>

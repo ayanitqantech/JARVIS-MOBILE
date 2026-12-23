@@ -33,23 +33,23 @@ export function JarvisOrb({
       type="button"
       onClick={onClick}
       aria-label="JARVIS core visual"
-      className={`relative flex ${dimensions} items-center justify-center rounded-full transition-transform duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${scaleClass}`}
+      className={`relative flex ${dimensions} items-center justify-center rounded-full transition-transform duration-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--jarvis-accent)] ${scaleClass}`}
     >
       <span
         aria-hidden="true"
-        className={`pointer-events-none absolute -inset-4 rounded-full blur-2xl transition-opacity duration-300 ${
+        className={`pointer-events-none absolute -inset-4 rounded-full blur-2xl transition-opacity duration-300 bg-[var(--jarvis-accent)] ${
           mode === "listening"
-            ? "bg-sky-400/40 opacity-100"
+            ? "opacity-28"
             : mode === "speaking"
-              ? "bg-blue-500/35 opacity-95"
+              ? "opacity-24"
               : mode === "thinking"
-                ? "bg-cyan-400/30 opacity-90"
-                : "bg-sky-500/20 opacity-75"
+                ? "opacity-20"
+                : "opacity-10"
         }`}
       />
 
       {useRingEmblem && !imgError ? (
-        <div className="relative h-full w-full overflow-hidden rounded-full border border-sky-400/35 bg-[#030914] shadow-[0_0_36px_rgba(14,165,233,0.28)]">
+        <div className="relative h-full w-full overflow-hidden rounded-full border border-zinc-200 bg-zinc-900 shadow-lg dark:border-white/15 dark:bg-[#111318]">
           <img
             src={JARVIS_RING_EMBLEM}
             alt="JARVIS emblem"
@@ -59,18 +59,18 @@ export function JarvisOrb({
           />
         </div>
       ) : (
-        <div className="relative h-full w-full rounded-full border border-sky-300/30 bg-[#051226] shadow-[0_0_40px_rgba(37,99,235,0.35),inset_0_0_24px_rgba(56,189,248,0.35)] overflow-hidden">
+        <div className="relative h-full w-full rounded-full border border-zinc-300/60 bg-[#171a22] shadow-xl overflow-hidden dark:border-white/15 dark:bg-[#111318]">
           <div
             aria-hidden="true"
-            className="orb-spin absolute -inset-2 rounded-full bg-[conic-gradient(from_45deg,rgba(56,189,248,0.85),rgba(15,23,42,0.1)_30%,rgba(37,99,235,0.9)_58%,rgba(15,23,42,0.1)_85%,rgba(125,211,252,0.85))] blur-[6px] opacity-85"
+            className="orb-spin absolute -inset-2 rounded-full bg-[conic-gradient(from_45deg,var(--jarvis-accent),rgba(24,24,27,0.12)_35%,rgba(161,161,170,0.45)_62%,rgba(24,24,27,0.12)_85%,var(--jarvis-accent))] blur-[8px] opacity-65"
           />
           <div
             aria-hidden="true"
-            className="orb-breathe absolute inset-2 rounded-full bg-[radial-gradient(circle_at_35%_30%,rgba(186,230,253,0.65),rgba(14,165,233,0.28)_45%,rgba(3,9,20,0.94)_78%)]"
+            className="orb-breathe absolute inset-2 rounded-full bg-[radial-gradient(circle_at_35%_30%,rgba(244,244,245,0.42),rgba(113,113,122,0.22)_46%,rgba(15,17,21,0.95)_80%)]"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 rounded-full ring-1 ring-inset ring-sky-200/35"
+            className="absolute inset-0 rounded-full ring-1 ring-inset ring-white/15"
           />
         </div>
       )}

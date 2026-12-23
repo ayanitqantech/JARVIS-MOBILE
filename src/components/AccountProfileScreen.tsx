@@ -100,7 +100,7 @@ export function AccountProfileScreen({
             </div>
 
             {user.isAnonymous && (
-              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3 dark:border-indigo-400/25 dark:bg-indigo-500/10">
+              <div className="rounded-2xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] p-4 space-y-3">
                 <div>
                   <h2 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
                     Save Your Guest Account

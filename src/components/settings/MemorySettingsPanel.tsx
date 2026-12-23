@@ -28,6 +28,18 @@ import type {
   MemoryCategory,
   MemoryLimitsConfig,
 } from "../../types/jarvis";
+import {
+  UI_ALERT_ERR,
+  UI_ALERT_OK,
+  UI_BTN_DANGER_SOFT,
+  UI_BTN_PRIMARY,
+  UI_BTN_SECONDARY,
+  UI_CARD,
+  UI_CARD_COMPACT,
+  UI_INPUT_SM,
+  UI_SELECT_SM,
+  UI_TEXTAREA,
+} from "./uiTokens";
 
 interface MemorySettingsPanelProps {
   uid: string;
@@ -131,33 +143,30 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
 
   return (
     <div className="space-y-4">
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-sm font-semibold text-white">
+      <div className={`${UI_CARD} space-y-2`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-white">
             Local Personal Memory Vault
           </h2>
-          <span className="font-mono text-[11px] text-sky-300">{usageLabel}</span>
+          <span className="font-mono text-[11px] text-[var(--jarvis-accent-text)]">
+            {usageLabel}
+          </span>
         </div>
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-zinc-500 dark:text-zinc-400">
           Scoped strictly to your Firebase UID on this device. Only relevant memories are attached to AI prompts; sensitive secrets are automatically rejected.
         </p>
       </div>
 
       {/* Add / Edit Memory Form */}
-      <form
-        onSubmit={handleSave}
-        className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3"
-      >
-        <p className="text-xs font-semibold text-white">
+      <form onSubmit={handleSave} className={`${UI_CARD} space-y-3`}>
+        <p className="text-xs font-semibold text-zinc-900 dark:text-white">
           {editingId ? "Edit Memory Entry" : "Add Memory"}
         </p>
 
         {formFeedback && (
           <div
             className={`rounded-xl border px-3 py-2 text-xs ${
-              formFeedback.ok
-                ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
-                : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+              formFeedback.ok ? UI_ALERT_OK : UI_ALERT_ERR
             }`}
           >
             {formFeedback.text}
@@ -169,14 +178,14 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
           value={draftContent}
           onChange={(e) => setDraftContent(e.target.value)}
           placeholder="e.g., I work as an Android engineer building Kotlin apps."
-          className="w-full rounded-xl border border-white/15 bg-[#040B18] p-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+          className={UI_TEXTAREA}
         />
 
         <div className="grid grid-cols-2 gap-2">
           <select
             value={draftCategory}
             onChange={(e) => setDraftCategory(e.target.value as MemoryCategory)}
-            className="min-h-[40px] rounded-xl border border-white/15 bg-[#040B18] px-2.5 text-xs text-white"
+            className={UI_SELECT_SM}
           >
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
@@ -192,17 +201,17 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
             value={draftTtlDays}
             onChange={(e) => setDraftTtlDays(e.target.value)}
             placeholder="TTL days (optional)"
-            className="min-h-[40px] rounded-xl border border-white/15 bg-[#040B18] px-2.5 text-xs text-white placeholder:text-slate-500"
+            className={`${UI_INPUT_SM} px-2.5`}
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer">
             <input
               type="checkbox"
               checked={draftPinned}
               onChange={(e) => setDraftPinned(e.target.checked)}
-              className="accent-sky-400"
+              className="accent-[var(--jarvis-accent)]"
             />
             <span>Pin memory (keep from eviction)</span>
           </label>
@@ -212,7 +221,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
               <button
                 type="button"
                 onClick={resetForm}
-                className="min-h-[38px] rounded-xl border border-white/15 px-3 text-xs text-slate-300"
+                className={`${UI_BTN_SECONDARY} min-h-[38px]`}
               >
                 Cancel
               </button>
@@ -220,7 +229,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
             <button
               type="submit"
               disabled={!draftContent.trim()}
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 disabled:opacity-45"
+              className={`${UI_BTN_PRIMARY} min-h-[38px] px-3.5`}
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{editingId ? "Update" : "Save"}</span>
@@ -232,13 +241,13 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
       {/* Search & Filter */}
       <div className="flex gap-2">
         <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-500" />
+          <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-zinc-400 dark:text-zinc-500" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search memories..."
-            className="min-h-[40px] w-full rounded-xl border border-white/15 bg-[#081326] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+            className="min-h-[40px] w-full rounded-xl border border-zinc-200 bg-white pl-9 pr-3 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-zinc-100 dark:placeholder:text-zinc-500"
           />
         </div>
         <select
@@ -246,7 +255,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
           onChange={(e) =>
             setCategoryFilter(e.target.value as MemoryCategory | "all")
           }
-          className="min-h-[40px] rounded-xl border border-white/15 bg-[#081326] px-2.5 text-xs text-white"
+          className="min-h-[40px] rounded-xl border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-zinc-100"
         >
           <option value="all">All</option>
           {CATEGORIES.map((c) => (
@@ -260,17 +269,14 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
       {/* Memory Items */}
       <div className="space-y-2.5">
         {memories.length === 0 ? (
-          <div className="rounded-2xl border border-white/10 bg-[#081326] p-5 text-center text-xs text-slate-400">
+          <div className={`${UI_CARD} p-5 text-center text-xs text-zinc-500 dark:text-zinc-400`}>
             No local memories match your current filter.
           </div>
         ) : (
           memories.map((item) => (
-            <div
-              key={item.id}
-              className="rounded-2xl border border-white/10 bg-[#081326] p-3.5 space-y-2"
-            >
+            <div key={item.id} className={`${UI_CARD_COMPACT} space-y-2`}>
               <div className="flex items-start justify-between gap-2">
-                <p className="text-xs text-slate-100 leading-relaxed break-words">
+                <p className="text-xs text-zinc-800 dark:text-zinc-100 leading-relaxed break-words min-w-0">
                   {item.content}
                 </p>
                 <div className="flex shrink-0 items-center gap-1">
@@ -281,10 +287,10 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
                       updateMemory(uid, item.id, { pinned: !item.pinned });
                       reload();
                     }}
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                    className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
                       item.pinned
-                        ? "bg-sky-500/20 text-sky-300"
-                        : "text-slate-400 hover:bg-white/5"
+                        ? "bg-[var(--jarvis-accent-soft)] text-[var(--jarvis-accent-text)]"
+                        : "text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/8"
                     }`}
                   >
                     {item.pinned ? (
@@ -302,7 +308,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
                       setDraftCategory(item.category);
                       setDraftPinned(item.pinned);
                     }}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/5 hover:text-white"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/8 dark:hover:text-white transition-colors"
                   >
                     <Edit3 className="h-3.5 w-3.5" />
                   </button>
@@ -313,13 +319,13 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
                       deleteMemory(uid, item.id);
                       reload();
                     }}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-300 hover:bg-rose-500/15"
+                    className="flex h-8 w-8 items-center justify-center rounded-lg text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-500/15 transition-colors"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
                 <span>
                   {item.category} ·{" "}
                   {item.source === "auto_suggested" ? "explicit cue" : "manual"}
@@ -336,11 +342,13 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
       </div>
 
       {/* Memory Limits & Actions */}
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3">
-        <p className="text-xs font-semibold text-white">Memory Policy &amp; Bounds</p>
+      <div className={`${UI_CARD} space-y-3`}>
+        <p className="text-xs font-semibold text-zinc-900 dark:text-white">
+          Memory Policy &amp; Bounds
+        </p>
 
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="text-slate-300">
+          <span className="text-zinc-700 dark:text-zinc-300">
             Save explicit &ldquo;remember that...&rdquo; cues automatically
           </span>
           <input
@@ -352,19 +360,19 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
               });
               reload();
             }}
-            className="h-4 w-4 accent-sky-400"
+            className="h-4 w-4 accent-[var(--jarvis-accent)]"
           />
         </div>
 
         <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="text-slate-300">Max stored memories</span>
+          <span className="text-zinc-700 dark:text-zinc-300">Max stored memories</span>
           <select
             value={limits.maxItems}
             onChange={(e) => {
               saveMemoryLimitsConfig(uid, { maxItems: Number(e.target.value) });
               reload();
             }}
-            className="rounded-lg border border-white/15 bg-[#040B18] px-2.5 py-1.5 text-white"
+            className="rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 text-zinc-900 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#0F1115] dark:text-white"
           >
             <option value={50}>50 items</option>
             <option value={100}>100 items</option>
@@ -383,7 +391,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
               });
               reload();
             }}
-            className="min-h-[40px] flex-1 rounded-xl border border-white/12 bg-white/5 px-3 text-xs font-medium text-slate-200"
+            className={`${UI_BTN_SECONDARY} flex-1`}
           >
             Purge Expired
           </button>
@@ -392,7 +400,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
             <button
               type="button"
               onClick={() => setConfirmClearAll(true)}
-              className="min-h-[40px] flex-1 rounded-xl border border-rose-400/25 bg-rose-500/10 px-3 text-xs font-medium text-rose-200"
+              className={`${UI_BTN_DANGER_SOFT} flex-1`}
             >
               Clear All Memory
             </button>
@@ -404,7 +412,7 @@ export function MemorySettingsPanel({ uid }: MemorySettingsPanelProps) {
                 setConfirmClearAll(false);
                 reload();
               }}
-              className="min-h-[40px] flex-1 rounded-xl bg-rose-500 px-3 text-xs font-semibold text-white"
+              className="min-h-[40px] flex-1 rounded-xl bg-rose-600 hover:bg-rose-500 px-3 text-xs font-semibold text-white transition-colors"
             >
               Confirm Clear
             </button>

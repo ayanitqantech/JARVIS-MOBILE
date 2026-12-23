@@ -162,27 +162,29 @@ export function AuthFlowScreens({
   };
 
   return (
-    <div className="h-full w-full overflow-y-auto overscroll-contain bg-[radial-gradient(ellipse_at_top,rgba(14,165,233,0.16)_0%,rgba(3,9,20,1)_62%)] px-5 sm:px-6 pt-[max(1.25rem,calc(0.5rem+var(--jarvis-safe-top)))] pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
-      <div className="flex min-h-full w-full flex-col justify-between gap-4">
+    <div className="h-full w-full overflow-y-auto overscroll-contain bg-[#F9FAFB] dark:bg-[#0F1115] px-5 sm:px-6 pt-[max(1.25rem,calc(0.5rem+var(--jarvis-safe-top)))] pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))] transition-colors">
+      <div className="mx-auto flex min-h-full w-full max-w-[420px] flex-col justify-between gap-4">
       {screen === "welcome" && (
         <>
           <div className="pt-4 text-center">
-            <h1 className="font-display text-4xl font-bold tracking-tight text-white">
+            <h1 className="font-display text-4xl font-bold tracking-tight text-zinc-900 dark:text-white">
               {APP_NAME}
             </h1>
-            <p className="mt-1.5 text-sm text-slate-300">{APP_SUBTITLE}</p>
+            <p className="mt-1.5 text-sm text-zinc-500 dark:text-zinc-400">
+              {APP_SUBTITLE}
+            </p>
           </div>
 
           <div className="my-6 flex flex-col items-center justify-center">
             <JarvisOrb mode="idle" size="lg" />
-            <p className="mt-7 max-w-xs text-center text-sm leading-relaxed text-slate-300">
+            <p className="mt-7 max-w-xs text-center text-sm leading-relaxed text-zinc-600 dark:text-zinc-300">
               Private conversations, personalized voice interaction, and secure multi-provider intelligence synced to your account.
             </p>
           </div>
 
           <div className="space-y-2.5">
             {(error || sessionNotice) && (
-              <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200">
                 {error || sessionNotice}
               </div>
             )}
@@ -194,7 +196,7 @@ export function AuthFlowScreens({
                 resetMessages();
                 onNavigate("signup");
               }}
-              className="min-h-[48px] w-full rounded-2xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+              className="min-h-[48px] w-full rounded-2xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-60 transition-colors"
             >
               Create Account
             </button>
@@ -206,7 +208,7 @@ export function AuthFlowScreens({
                 resetMessages();
                 onNavigate("login");
               }}
-              className="min-h-[48px] w-full rounded-2xl border border-white/15 bg-white/5 text-sm font-medium text-white hover:bg-white/10 disabled:opacity-60 transition-colors"
+              className="min-h-[48px] w-full rounded-2xl border border-zinc-200 bg-white text-sm font-medium text-zinc-900 hover:bg-zinc-100 disabled:opacity-60 dark:border-white/15 dark:bg-white/6 dark:text-white dark:hover:bg-white/12 transition-colors"
             >
               Log In
             </button>
@@ -215,7 +217,7 @@ export function AuthFlowScreens({
               type="button"
               disabled={guestBusy}
               onClick={handleContinueAsGuest}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-sky-400/25 bg-sky-500/10 text-sm font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-60 transition-colors"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] text-sm font-medium text-[var(--jarvis-accent-text)] hover:opacity-90 disabled:opacity-60 transition-opacity"
             >
               {guestBusy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -227,7 +229,7 @@ export function AuthFlowScreens({
               </span>
             </button>
 
-            <p className="pt-2 text-center text-xs text-slate-500">
+            <p className="pt-2 text-center text-xs text-zinc-500">
               {COMPANY_ATTRIBUTION}
             </p>
           </div>
@@ -253,19 +255,21 @@ export function AuthFlowScreens({
                 }
               }}
               aria-label="Back"
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center -ml-2 rounded-xl text-slate-300 hover:bg-white/5 hover:text-white"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center -ml-2 rounded-xl text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-300 dark:hover:bg-white/8 dark:hover:text-white transition-colors"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
 
             <div className="mt-3">
-              <h1 className="font-display text-3xl font-bold tracking-tight text-white">
+              <h1 className="font-display text-3xl font-bold tracking-tight text-zinc-900 dark:text-white">
                 {APP_NAME}
               </h1>
-              <p className="mt-1 text-xs text-slate-400">{APP_SUBTITLE}</p>
+              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                {APP_SUBTITLE}
+              </p>
             </div>
 
-            <h2 className="mt-7 font-display text-xl font-semibold text-white">
+            <h2 className="mt-7 font-display text-xl font-semibold text-zinc-900 dark:text-white">
               {screen === "upgrade"
                 ? "Save your guest account"
                 : screen === "signup"
@@ -274,7 +278,7 @@ export function AuthFlowScreens({
                     ? "Welcome back"
                     : "Reset your password"}
             </h2>
-            <p className="mt-1 text-sm text-slate-400">
+            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
               {screen === "upgrade"
                 ? "Link an email and password to keep all your guest chat history, personalization, and preferences."
                 : screen === "signup"
@@ -296,19 +300,19 @@ export function AuthFlowScreens({
             className="my-6 space-y-3.5"
           >
             {screen === "upgrade" && (
-              <div className="rounded-2xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-200">
+              <div className="rounded-2xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] px-3.5 py-2.5 text-xs text-[var(--jarvis-accent-text)]">
                 Your existing guest conversations, personalization, and preferences will remain intact under your account.
               </div>
             )}
 
             {error && (
-              <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+              <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200">
                 {error}
               </div>
             )}
 
             {notice && (
-              <div className="flex items-start gap-2 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+              <div className="flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-200">
                 <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{notice}</span>
               </div>
@@ -318,7 +322,7 @@ export function AuthFlowScreens({
               <div>
                 <label
                   htmlFor="auth-name"
-                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                 >
                   Full Name
                 </label>
@@ -329,7 +333,7 @@ export function AuthFlowScreens({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Your name"
-                  className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                  className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
                 />
               </div>
             )}
@@ -337,7 +341,7 @@ export function AuthFlowScreens({
             <div>
               <label
                 htmlFor="auth-email"
-                className="block text-xs font-medium text-slate-300 mb-1.5"
+                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
               >
                 Email Address
               </label>
@@ -348,7 +352,7 @@ export function AuthFlowScreens({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
               />
             </div>
 
@@ -356,7 +360,7 @@ export function AuthFlowScreens({
               <div>
                 <label
                   htmlFor="auth-password"
-                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                 >
                   Password
                 </label>
@@ -368,7 +372,7 @@ export function AuthFlowScreens({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Minimum 6 characters"
-                  className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                  className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
                 />
               </div>
             )}
@@ -377,7 +381,7 @@ export function AuthFlowScreens({
               <div>
                 <label
                   htmlFor="auth-confirm-password"
-                  className="block text-xs font-medium text-slate-300 mb-1.5"
+                  className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5"
                 >
                   Confirm Password
                 </label>
@@ -389,7 +393,7 @@ export function AuthFlowScreens({
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter password"
-                  className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-[#081326] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                  className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
                 />
               </div>
             )}
@@ -402,7 +406,7 @@ export function AuthFlowScreens({
                     resetMessages();
                     onNavigate("forgot_password");
                   }}
-                  className="text-xs font-medium text-sky-300 hover:text-sky-200"
+                  className="text-xs font-medium text-[var(--jarvis-accent-text)] hover:opacity-80"
                 >
                   Forgot Password?
                 </button>
@@ -412,7 +416,7 @@ export function AuthFlowScreens({
             <button
               type="submit"
               disabled={busy}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60 transition-colors"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-60 transition-colors"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>
@@ -429,7 +433,7 @@ export function AuthFlowScreens({
 
           <div className="space-y-3 text-center">
             {screen === "login" && (
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 New to {APP_NAME}?{" "}
                 <button
                   type="button"
@@ -437,7 +441,7 @@ export function AuthFlowScreens({
                     resetMessages();
                     onNavigate("signup");
                   }}
-                  className="font-semibold text-sky-300 hover:text-sky-200"
+                  className="font-semibold text-[var(--jarvis-accent-text)] hover:opacity-80"
                 >
                   Create Account
                 </button>
@@ -445,7 +449,7 @@ export function AuthFlowScreens({
             )}
 
             {screen === "signup" && (
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Already have an account?{" "}
                 <button
                   type="button"
@@ -453,14 +457,14 @@ export function AuthFlowScreens({
                     resetMessages();
                     onNavigate("login");
                   }}
-                  className="font-semibold text-sky-300 hover:text-sky-200"
+                  className="font-semibold text-[var(--jarvis-accent-text)] hover:opacity-80"
                 >
                   Log In
                 </button>
               </p>
             )}
 
-            <p className="text-xs text-slate-500">{COMPANY_ATTRIBUTION}</p>
+            <p className="text-xs text-zinc-500">{COMPANY_ATTRIBUTION}</p>
           </div>
         </>
       )}
@@ -468,36 +472,38 @@ export function AuthFlowScreens({
       {screen === "verify_email" && (
         <>
           <div className="pt-4 text-center">
-            <h1 className="font-display text-2xl font-bold text-white">
+            <h1 className="font-display text-2xl font-bold text-zinc-900 dark:text-white">
               {APP_NAME}
             </h1>
-            <p className="mt-1 text-xs text-slate-400">{APP_SUBTITLE}</p>
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              {APP_SUBTITLE}
+            </p>
           </div>
 
           <div className="my-6 flex flex-col items-center text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-3xl border border-sky-400/25 bg-sky-500/15 text-sky-300">
+            <div className="flex h-16 w-16 items-center justify-center rounded-3xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] text-[var(--jarvis-accent-text)]">
               <MailCheck className="h-8 w-8" />
             </div>
 
-            <h2 className="mt-5 font-display text-xl font-semibold text-white">
+            <h2 className="mt-5 font-display text-xl font-semibold text-zinc-900 dark:text-white">
               Verify your email
             </h2>
-            <p className="mt-2 max-w-xs text-sm text-slate-300 leading-relaxed">
+            <p className="mt-2 max-w-xs text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
               We sent a verification link to{" "}
-              <span className="font-medium text-white">
+              <span className="font-medium text-zinc-900 dark:text-white">
                 {pendingUser?.email || "your email"}
               </span>
               . Verify your address to protect your private data.
             </p>
 
             {error && (
-              <div className="mt-4 w-full rounded-2xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+              <div className="mt-4 w-full rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200">
                 {error}
               </div>
             )}
 
             {notice && (
-              <div className="mt-4 w-full rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-200">
+              <div className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-200">
                 {notice}
               </div>
             )}
@@ -508,7 +514,7 @@ export function AuthFlowScreens({
               type="button"
               disabled={busy}
               onClick={handleCheckVerification}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-sky-500 text-sm font-semibold text-slate-950 hover:bg-sky-400 disabled:opacity-60"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-60 transition-colors"
             >
               {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               <span>I&apos;ve Verified — Continue</span>
@@ -518,7 +524,7 @@ export function AuthFlowScreens({
               type="button"
               disabled={busy}
               onClick={handleResend}
-              className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-white/5 text-sm font-medium text-white hover:bg-white/10"
+              className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white text-sm font-medium text-zinc-900 hover:bg-zinc-100 dark:border-white/15 dark:bg-white/6 dark:text-white dark:hover:bg-white/12 transition-colors"
             >
               Resend Verification Email
             </button>
@@ -526,12 +532,12 @@ export function AuthFlowScreens({
             <button
               type="button"
               onClick={onLogout}
-              className="min-h-[44px] w-full text-xs font-medium text-slate-400 hover:text-slate-200"
+              className="min-h-[44px] w-full text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors"
             >
               Sign Out
             </button>
 
-            <p className="pt-2 text-center text-xs text-slate-500">
+            <p className="pt-2 text-center text-xs text-zinc-500">
               {COMPANY_ATTRIBUTION}
             </p>
           </div>

@@ -34,6 +34,16 @@ import type {
   VoiceProfile,
   VoiceProviderId,
 } from "../../types/jarvis";
+import {
+  UI_ALERT_ERR,
+  UI_ALERT_OK,
+  UI_ALERT_WARN,
+  UI_BTN_ACCENT_SOFT,
+  UI_BTN_PRIMARY,
+  UI_CARD,
+  UI_LABEL,
+  UI_SELECT,
+} from "./uiTokens";
 
 interface VoiceApiSettingsPanelProps {
   uid: string;
@@ -348,11 +358,13 @@ export function VoiceApiSettingsPanel({
   return (
     <div className="space-y-4">
       {/* Playback & Input Routing */}
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-4">
+      <div className={`${UI_CARD} space-y-4`}>
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-medium text-white">Auto-Read Chat Replies</p>
-            <p className="text-xs text-slate-400">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-zinc-900 dark:text-white">
+              Auto-Read Chat Replies
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Speak responses automatically in chat mode
             </p>
           </div>
@@ -366,9 +378,11 @@ export function VoiceApiSettingsPanel({
         </div>
 
         <div className="flex items-center justify-between gap-3">
-          <div>
-            <p className="text-sm font-medium text-white">Fallback to Device Speech</p>
-            <p className="text-xs text-slate-400">
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-zinc-900 dark:text-white">
+              Fallback to Device Speech
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Use local Android/Device TTS if cloud speech fails
             </p>
           </div>
@@ -381,8 +395,10 @@ export function VoiceApiSettingsPanel({
 
         <div>
           <div className="flex items-center justify-between text-xs mb-1.5">
-            <span className="font-medium text-slate-300">Speech Speed</span>
-            <span className="font-mono text-sky-300">
+            <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              Speech Speed
+            </span>
+            <span className="font-mono text-[var(--jarvis-accent-text)]">
               {voiceSettings.speechRate.toFixed(2)}x
             </span>
           </div>
@@ -395,22 +411,19 @@ export function VoiceApiSettingsPanel({
             onChange={(e) =>
               updateVoicePrefs({ speechRate: Number(e.target.value) })
             }
-            className="w-full accent-sky-400"
+            className="w-full accent-[var(--jarvis-accent)]"
           />
         </div>
 
         <div className="space-y-2">
-          <label
-            htmlFor="voice-stt-engine-select"
-            className="block text-xs font-medium text-slate-300"
-          >
+          <label htmlFor="voice-stt-engine-select" className={UI_LABEL}>
             Voice Input (Speech-to-Text Engine)
           </label>
           <select
             id="voice-stt-engine-select"
             value={sttProviderId}
             onChange={(e) => void handleSttChange(e.target.value)}
-            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            className={UI_SELECT}
           >
             <option value="device">Android / Device Speech Recognition</option>
             {sttCapableInstances.map((inst) => (
@@ -421,7 +434,7 @@ export function VoiceApiSettingsPanel({
           </select>
 
           {selectedSttNeedsKey && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+            <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${UI_ALERT_WARN}`}>
               <span className="flex items-center gap-1.5 min-w-0">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">
@@ -432,7 +445,7 @@ export function VoiceApiSettingsPanel({
                 <button
                   type="button"
                   onClick={onOpenAiProviders}
-                  className="shrink-0 rounded-lg border border-sky-400/35 bg-sky-500/20 px-2.5 py-1 font-semibold text-sky-200"
+                  className="shrink-0 rounded-lg border border-[var(--jarvis-accent)]/30 bg-[var(--jarvis-accent-soft)] px-2.5 py-1 font-semibold text-[var(--jarvis-accent-text)]"
                 >
                   Manage Key
                 </button>
@@ -443,7 +456,7 @@ export function VoiceApiSettingsPanel({
       </div>
 
       {voiceError && (
-        <div className="rounded-2xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+        <div className={`rounded-2xl border px-3.5 py-2.5 text-xs ${UI_ALERT_WARN}`}>
           {voiceError}
         </div>
       )}
@@ -451,9 +464,7 @@ export function VoiceApiSettingsPanel({
       {feedback && (
         <div
           className={`flex items-start gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
-            feedback.ok
-              ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
-              : "border-rose-400/30 bg-rose-500/10 text-rose-200"
+            feedback.ok ? UI_ALERT_OK : UI_ALERT_ERR
           }`}
         >
           {feedback.ok ? (
@@ -466,31 +477,30 @@ export function VoiceApiSettingsPanel({
       )}
 
       {/* Unified Voice Output Engine & Persona Selection */}
-      <div className="rounded-2xl border border-white/10 bg-[#081326] p-4 space-y-3.5">
+      <div className={`${UI_CARD} space-y-3.5`}>
         <div className="flex items-start justify-between gap-2">
-          <div>
-            <h2 className="font-display text-sm font-semibold text-white">
+          <div className="min-w-0">
+            <h2 className="font-display text-sm font-semibold text-zinc-900 dark:text-white">
               Voice Output (Text-to-Speech)
             </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
+            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
               Select your speech engine and voice profile. API keys are managed centrally in AI Providers &amp; Models.
             </p>
           </div>
-          {loading && <Loader2 className="h-4 w-4 animate-spin text-sky-400 shrink-0" />}
+          {loading && (
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--jarvis-accent)] shrink-0" />
+          )}
         </div>
 
         <div>
-          <label
-            htmlFor="voice-tts-engine-select"
-            className="block text-xs font-medium text-slate-300 mb-1.5"
-          >
+          <label htmlFor="voice-tts-engine-select" className={`${UI_LABEL} mb-1.5`}>
             Speech Output Engine
           </label>
           <select
             id="voice-tts-engine-select"
             value={ttsProviderId}
             onChange={(e) => void handleTtsEngineChange(e.target.value)}
-            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            className={UI_SELECT}
           >
             <option value="device">Android / Device Speech (Built-in)</option>
             {ttsCapableInstances.map((inst) => {
@@ -509,7 +519,7 @@ export function VoiceApiSettingsPanel({
         </div>
 
         {selectedTtsNeedsKey && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200">
+          <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs ${UI_ALERT_WARN}`}>
             <span className="min-w-0">
               {selectedTtsInstance?.displayName} requires an API key in AI Providers &amp; Models.
             </span>
@@ -517,7 +527,7 @@ export function VoiceApiSettingsPanel({
               <button
                 type="button"
                 onClick={onOpenAiProviders}
-                className="shrink-0 rounded-lg border border-sky-400/35 bg-sky-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/30"
+                className="shrink-0 rounded-lg border border-[var(--jarvis-accent)]/30 bg-[var(--jarvis-accent-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--jarvis-accent-text)] hover:opacity-90"
               >
                 Manage Key in AI Providers &amp; Models
               </button>
@@ -530,7 +540,7 @@ export function VoiceApiSettingsPanel({
             type="button"
             disabled={testingTts || selectedTtsNeedsKey}
             onClick={() => void handleVerifyTtsEngine()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-45"
+            className={UI_BTN_ACCENT_SOFT}
           >
             {testingTts ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -550,7 +560,7 @@ export function VoiceApiSettingsPanel({
                 onPreviewVoice(activeDeviceProfile, voiceSettings);
               }
             }}
-            className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-xl bg-sky-500 px-3.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+            className={`${UI_BTN_PRIMARY} min-h-[40px] shrink-0 px-3.5`}
           >
             {isSpeaking ? (
               <>
@@ -568,7 +578,7 @@ export function VoiceApiSettingsPanel({
 
         {ttsVoiceOptions.length > 0 && (
           <div className="space-y-2 pt-1">
-            <p className="text-xs font-medium text-slate-300">
+            <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
               Voice Profile ({selectedTtsInstance?.displayName || "Device Speech"})
             </p>
             {ttsVoiceOptions.map((voice) => {
@@ -586,13 +596,13 @@ export function VoiceApiSettingsPanel({
                   onClick={() => void handleSelectVoiceOption(voice.id)}
                   className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3.5 py-2 text-left text-xs transition-colors ${
                     selected
-                      ? "border-sky-400 bg-sky-500/15 text-white"
-                      : "border-white/10 bg-[#040B18] text-slate-300"
+                      ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent-soft)] text-zinc-900 dark:text-white"
+                      : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#0F1115] dark:text-zinc-300 dark:hover:bg-white/6"
                   }`}
                 >
                   <span className="font-medium truncate pr-2">{voice.label}</span>
                   {selected && (
-                    <span className="text-[11px] font-semibold text-sky-300 shrink-0">
+                    <span className="text-[11px] font-semibold text-[var(--jarvis-accent-text)] shrink-0">
                       Selected
                     </span>
                   )}
@@ -623,11 +633,13 @@ function ToggleBtn({
       aria-label={label}
       onClick={onClick}
       className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-        checked ? "border-sky-400/40 bg-sky-500" : "border-white/15 bg-[#040B18]"
+        checked
+          ? "border-[var(--jarvis-accent)]/40 bg-[var(--jarvis-accent)]"
+          : "border-zinc-300 bg-zinc-200 dark:border-white/15 dark:bg-[#0F1115]"
       }`}
     >
       <span
-        className={`inline-block h-6 w-6 transform rounded-full bg-white transition-transform ${
+        className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-xs transition-transform ${
           checked ? "translate-x-7" : "translate-x-1"
         }`}
       />
