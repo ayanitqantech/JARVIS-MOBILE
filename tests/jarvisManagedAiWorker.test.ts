@@ -129,6 +129,8 @@ test("Worker CORS allows Android, iOS, and web origins and blocks untrusted orig
     "capacitor://localhost",
     "https://gen-lang-client-0699154599.web.app",
     "http://localhost:3000",
+    "https://ais-dev-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
+    "https://ais-pre-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
   ];
 
   for (const origin of allowedOrigins) {
@@ -150,15 +152,20 @@ test("Worker CORS allows Android, iOS, and web origins and blocks untrusted orig
     assert.match(res.headers.get("Access-Control-Expose-Headers") || "", /Retry-After/);
   }
 
-  const blocked = await handleWorkerRequest(
-    new Request(`${WORKER_ORIGIN}/models`, {
-      method: "OPTIONS",
-      headers: { Origin: "https://evil.example.com" },
-    }),
-    makeEnv()
-  );
-  assert.equal(blocked.status, 403);
-  assert.equal(blocked.headers.get("Access-Control-Allow-Origin"), null);
+  for (const untrustedOrigin of [
+    "https://evil.example.com",
+    "https://untrusted-other-service.asia-east1.run.app",
+  ]) {
+    const blocked = await handleWorkerRequest(
+      new Request(`${WORKER_ORIGIN}/models`, {
+        method: "OPTIONS",
+        headers: { Origin: untrustedOrigin },
+      }),
+      makeEnv()
+    );
+    assert.equal(blocked.status, 403, `Expected 403 for ${untrustedOrigin}`);
+    assert.equal(blocked.headers.get("Access-Control-Allow-Origin"), null);
+  }
 
   const customAllowed = await handleWorkerRequest(
     new Request(`${WORKER_ORIGIN}/models`, {

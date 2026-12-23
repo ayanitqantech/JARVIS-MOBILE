@@ -14,6 +14,9 @@ const DEFAULT_ALLOWED_ORIGINS = [
   // Firebase Hosting origins for project gen-lang-client-0699154599
   "https://gen-lang-client-0699154599.web.app",
   "https://gen-lang-client-0699154599.firebaseapp.com",
+  // Google AI Studio Dev and Preview origins for this app
+  "https://ais-dev-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
+  "https://ais-pre-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
 ] as const;
 
 const EXPOSED_HEADERS = [

@@ -945,3 +945,68 @@ test("Worker 429 honors Retry-After temporary cooldown without permanently disab
   assert.notEqual(getManagedSlotStatusForTests("groq", "worker"), "forbidden");
 });
 
+test("Worker surfaces safe CORS/network, origin-403, and 503 diagnostics instead of generic fallback", async () => {
+  const workerBase = "https://jarvis-worker.example.test";
+  setManagedConfigOverridesForTests({
+    workerUrl: workerBase,
+    limits: { cooldownMs: 0 },
+  });
+  setApiClientTokenProviderForTests(async () => "firebase_token_diag");
+
+  // 1. Browser CORS / network rejection on /models
+  setApiClientFetchForTests(async () => {
+    throw new TypeError("Failed to fetch");
+  });
+  await assert.rejects(
+    () =>
+      executeManagedTextCapability({
+        uid: TEST_UID,
+        threadId: "thr_worker_cors_net",
+        capability: "chat",
+        messages: [{ role: "user", content: "Hello" }],
+        systemInstruction: "You are JARVIS.",
+      }),
+    /network or CORS blocked/i
+  );
+
+  // 2. Explicit 403 Origin not allowed is reported as an origin error, not email verification
+  setApiClientFetchForTests(async () => {
+    return new Response(
+      JSON.stringify({ error: "Origin not allowed.", errorType: "auth" }),
+      { status: 403, headers: { "Content-Type": "application/json" } }
+    );
+  });
+  await assert.rejects(
+    () =>
+      executeManagedTextCapability({
+        uid: TEST_UID,
+        threadId: "thr_worker_origin_403",
+        capability: "chat",
+        messages: [{ role: "user", content: "Hello" }],
+        systemInstruction: "You are JARVIS.",
+      }),
+    /origin is not allowed/i
+  );
+
+  // 3. 503 preserves Worker error message and status without leaking secrets
+  setApiClientFetchForTests(async () => {
+    return new Response(
+      JSON.stringify({
+        error: "JARVIS AI is temporarily unavailable.",
+        errorType: "other",
+      }),
+      { status: 503, headers: { "Content-Type": "application/json" } }
+    );
+  });
+  await assert.rejects(
+    () =>
+      executeManagedTextCapability({
+        uid: TEST_UID,
+        threadId: "thr_worker_503",
+        capability: "chat",
+        messages: [{ role: "user", content: "Hello" }],
+        systemInstruction: "You are JARVIS.",
+      }),
+    /HTTP 503/
+  );
+});

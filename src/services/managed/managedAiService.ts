@@ -40,7 +40,6 @@ import {
   type ProviderChatMessage,
 } from "../providers/types";
 import {
-  buildProviderError,
   consumeSseStream,
   withTimeoutSignal,
 } from "../providers/universalHttp";
@@ -321,6 +320,111 @@ function buildOrderedManagedCandidates(
   });
 }
 
+function logManagedDiagnostic(
+  stage: "models" | "chat" | "catalog",
+  details: {
+    category: string;
+    statusCode?: number;
+    reason: string;
+  }
+): void {
+  const origin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "non-browser";
+  console.warn("[JARVIS Managed AI]", {
+    stage,
+    category: details.category,
+    statusCode: details.statusCode ?? null,
+    origin,
+    reason: redactManagedSecrets(details.reason).slice(0, 220),
+  });
+}
+
+function buildWorkerResponseError(
+  status: number,
+  rawPayload: unknown,
+  fallbackMessage: string,
+  headers?: Headers | null
+): ProviderRequestError {
+  let apiMessage = "";
+  let declaredErrorType = "";
+  if (typeof rawPayload === "string") {
+    apiMessage = rawPayload;
+  } else if (rawPayload && typeof rawPayload === "object") {
+    const obj = rawPayload as Record<string, unknown>;
+    if (typeof obj.errorType === "string") {
+      declaredErrorType = obj.errorType;
+    }
+    const nestedErr = obj.error as Record<string, unknown> | string | undefined;
+    if (typeof nestedErr === "string") {
+      apiMessage = nestedErr;
+    } else if (nestedErr && typeof nestedErr === "object") {
+      apiMessage = String(nestedErr.message || nestedErr.error || "");
+    } else if (typeof obj.message === "string") {
+      apiMessage = obj.message;
+    }
+  }
+
+  const sanitized = redactManagedSecrets(apiMessage || fallbackMessage);
+  const errorType: ProviderRequestError["errorType"] =
+    declaredErrorType === "auth" ||
+    declaredErrorType === "quota" ||
+    declaredErrorType === "model" ||
+    declaredErrorType === "network" ||
+    declaredErrorType === "unsupported" ||
+    declaredErrorType === "other"
+      ? declaredErrorType
+      : status === 401 || status === 403
+        ? "auth"
+        : status === 429
+          ? "quota"
+          : status === 404
+            ? "model"
+            : status === 400 || status === 413 || status === 415 || status === 422
+              ? "unsupported"
+              : "other";
+
+  return new ProviderRequestError(sanitized, {
+    errorType,
+    statusCode: status,
+    retryAfterHeader: headers?.get("retry-after") ?? null,
+    rateLimitHeaders: extractDocumentedRateLimitHeaders(headers),
+  });
+}
+
+function formatWorkerAuthError(
+  classified: ReturnType<typeof classifyRoutingFailure>
+): string {
+  if (classified.category === "invalid_credentials") {
+    return "Your sign-in session expired or could not be verified. Please sign in again and retry.";
+  }
+  if (/origin not allowed/i.test(classified.message)) {
+    return "This app origin is not allowed by JARVIS AI (HTTP 403). Add this origin to the Worker CORS allowlist and redeploy.";
+  }
+  return "JARVIS AI denied access for this account. Please verify your email or switch to Personal AI (BYOK) in Settings.";
+}
+
+function formatWorkerFailureDetail(
+  classified: ReturnType<typeof classifyRoutingFailure>,
+  stage: "models" | "chat"
+): string {
+  const cleanMsg = redactManagedSecrets(classified.message || "");
+  if (classified.category === "rate_limited") {
+    return "JARVIS AI is temporarily busy (rate limited). Please retry shortly or switch to Personal AI (BYOK) in Settings.";
+  }
+  if (classified.category === "network") {
+    return `Unable to reach JARVIS AI during ${stage === "models" ? "model discovery" : "chat request"} (network or CORS blocked). Ensure this app origin is allowed on the deployed Worker and retry.`;
+  }
+  if (classified.category === "timeout") {
+    return `JARVIS AI timed out during ${stage === "models" ? "model discovery" : "chat request"}. Please retry shortly.`;
+  }
+  if (classified.statusCode && cleanMsg) {
+    return `${cleanMsg} (HTTP ${classified.statusCode})`;
+  }
+  return cleanMsg || "JARVIS AI is temporarily unavailable. Please retry shortly.";
+}
+
 async function discoverManagedWorkerModels(params: {
   cfg: ManagedProviderConfig;
   signal?: AbortSignal;
@@ -337,11 +441,10 @@ async function discoverManagedWorkerModels(params: {
     });
     const payload = (await res.json().catch(() => ({}))) as OpenAIModelsPayload;
     if (!res.ok) {
-      throw buildProviderError(
+      throw buildWorkerResponseError(
         res.status,
         payload,
         "Failed to discover JARVIS models.",
-        "JARVIS",
         res.headers
       );
     }
@@ -398,11 +501,10 @@ async function executeManagedWorkerChat(params: {
 
     if (!res.ok) {
       const errBody = await res.json().catch(async () => await res.text().catch(() => ""));
-      throw buildProviderError(
+      throw buildWorkerResponseError(
         res.status,
         errBody,
         "JARVIS AI request failed.",
-        "JARVIS",
         res.headers
       );
     }
@@ -607,6 +709,7 @@ export async function executeManagedTextCapability(params: {
   const requiredContextTokens = estimateRequiredContextTokens(messages, systemInstruction);
   let lastErrorWasPartialStream = false;
   let lastWorkerAuthError: string | null = null;
+  let lastWorkerFailureDetail: string | null = null;
 
   for (let pIdx = 0; pIdx < candidates.length; pIdx += 1) {
     const cfg = candidates[pIdx];
@@ -625,6 +728,13 @@ export async function executeManagedTextCapability(params: {
       } catch (discErr) {
         const discClassified = classifyRoutingFailure(discErr);
         if (discClassified.category === "cancelled") throw discErr;
+        if (isWorker) {
+          logManagedDiagnostic("models", {
+            category: discClassified.category,
+            statusCode: discClassified.statusCode,
+            reason: discClassified.message,
+          });
+        }
         if (isWorker && isMissingSessionError(discErr)) {
           lastWorkerAuthError = (discErr as Error).message;
           continue;
@@ -632,17 +742,17 @@ export async function executeManagedTextCapability(params: {
         if (discClassified.category === "invalid_credentials" || discClassified.category === "forbidden") {
           if (isWorker) {
             // One user's Firebase 401/403 must never disable the shared Worker backend.
-            lastWorkerAuthError =
-              discClassified.category === "invalid_credentials"
-                ? "Your sign-in session expired or could not be verified. Please sign in again and retry."
-                : "JARVIS AI denied access for this account. Please verify your email or switch to Personal AI (BYOK) in Settings.";
+            lastWorkerAuthError = formatWorkerAuthError(discClassified);
           } else {
             recordManagedSlotFailure(cfg.providerId, slot.slotId, discClassified);
           }
           continue;
         }
-        if (isWorker && discClassified.category === "rate_limited") {
-          recordManagedWorkerRateLimit(cfg.providerId, discClassified.retryAfterMs);
+        if (isWorker) {
+          lastWorkerFailureDetail = formatWorkerFailureDetail(discClassified, "models");
+          if (discClassified.category === "rate_limited") {
+            recordManagedWorkerRateLimit(cfg.providerId, discClassified.retryAfterMs);
+          }
         }
         // Keep trying with any cached catalog
         const cached = managedCatalogCache.get(catalogKey(cfg.providerId, credFp));
@@ -662,6 +772,14 @@ export async function executeManagedTextCapability(params: {
       });
       const candidateModels = ranked.map((m) => m.id).slice(0, 5);
       if (candidateModels.length === 0) {
+        if (isWorker && !lastWorkerAuthError && !lastWorkerFailureDetail) {
+          logManagedDiagnostic("catalog", {
+            category: "empty_catalog",
+            reason: `Worker returned ${models.length} models but none matched capability=${capability}`,
+          });
+          lastWorkerFailureDetail =
+            "No compatible JARVIS AI models were returned for this request. Please retry shortly.";
+        }
         continue;
       }
 
@@ -854,6 +972,11 @@ export async function executeManagedTextCapability(params: {
           }
 
           if (isWorker) {
+            logManagedDiagnostic("chat", {
+              category: classified.category,
+              statusCode: classified.statusCode,
+              reason: classified.message,
+            });
             if (isMissingSessionError(err)) {
               lastWorkerAuthError = (err as Error).message;
               break;
@@ -863,12 +986,10 @@ export async function executeManagedTextCapability(params: {
               classified.category === "forbidden"
             ) {
               // One user's Firebase 401/403 must never disable the shared Worker backend.
-              lastWorkerAuthError =
-                classified.category === "invalid_credentials"
-                  ? "Your sign-in session expired or could not be verified. Please sign in again and retry."
-                  : "JARVIS AI denied access for this account. Please verify your email or switch to Personal AI (BYOK) in Settings.";
+              lastWorkerAuthError = formatWorkerAuthError(classified);
               break;
             }
+            lastWorkerFailureDetail = formatWorkerFailureDetail(classified, "chat");
             if (classified.category === "rate_limited") {
               recordManagedWorkerRateLimit(cfg.providerId, classified.retryAfterMs);
               break;
@@ -905,6 +1026,10 @@ export async function executeManagedTextCapability(params: {
 
   if (lastWorkerAuthError) {
     throw new Error(redactManagedSecrets(lastWorkerAuthError));
+  }
+
+  if (lastWorkerFailureDetail) {
+    throw new Error(redactManagedSecrets(lastWorkerFailureDetail));
   }
 
   throw new Error(

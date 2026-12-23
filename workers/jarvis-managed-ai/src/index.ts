@@ -12,6 +12,7 @@ import { checkSlidingWindowRateLimit } from "./rateLimit";
 import {
   copySafeRateLimitHeaders,
   mapUpstreamErrorStatus,
+  sanitizeErrorText,
   safeUpstreamErrorMessage,
 } from "./sanitize";
 
@@ -258,7 +259,14 @@ export async function handleWorkerRequest(
   fetcher: typeof fetch = fetch
 ): Promise<Response> {
   if (request.method === "OPTIONS") {
-    return handleCorsPreflight(request, env.ALLOWED_CORS_ORIGINS);
+    const preflightRes = handleCorsPreflight(request, env.ALLOWED_CORS_ORIGINS);
+    if (preflightRes.status === 403) {
+      const origin = sanitizeErrorText(request.headers.get("Origin") || "unknown");
+      console.warn(
+        `[jarvis-managed-ai] CORS preflight rejected origin=${origin} path=${new URL(request.url).pathname}`
+      );
+    }
+    return preflightRes;
   }
 
   const cors = resolveCorsOrigin(request, env.ALLOWED_CORS_ORIGINS);
@@ -299,6 +307,9 @@ export async function handleWorkerRequest(
   }
 
   if (cors.origin && !cors.allowed) {
+    console.warn(
+      `[jarvis-managed-ai] CORS rejected origin=${sanitizeErrorText(cors.origin)} method=${request.method} path=${pathname}`
+    );
     return jsonResponse({
       status: 403,
       body: { error: "Origin not allowed.", errorType: "auth" },
@@ -320,12 +331,18 @@ export async function handleWorkerRequest(
     });
   } catch (err) {
     if (err instanceof FirebaseAuthError) {
+      console.warn(
+        `[jarvis-managed-ai] auth rejected status=${err.status} path=${pathname} hasToken=${Boolean(token)} reason=${sanitizeErrorText(err.message)}`
+      );
       return jsonResponse({
         status: err.status,
         body: { error: err.message, errorType: "auth" },
         cors,
       });
     }
+    console.warn(
+      `[jarvis-managed-ai] auth verifier error path=${pathname} reason=${sanitizeErrorText(err instanceof Error ? err.message : "unknown")}`
+    );
     return jsonResponse({
       status: 503,
       body: {
@@ -338,6 +355,9 @@ export async function handleWorkerRequest(
 
   const groqApiKey = (env.GROQ_API_KEY || "").trim();
   if (!groqApiKey) {
+    console.warn(
+      `[jarvis-managed-ai] upstream credential missing path=${pathname} status=503`
+    );
     return jsonResponse({
       status: 503,
       body: {
@@ -386,10 +406,15 @@ export async function handleWorkerRequest(
 
       const rawPayload = await upstream.json().catch(() => ({}));
       if (!upstream.ok) {
+        const mappedStatus = mapUpstreamErrorStatus(upstream.status);
+        const safeMsg = safeUpstreamErrorMessage(upstream.status, rawPayload, [groqApiKey]);
+        console.warn(
+          `[jarvis-managed-ai] upstream /models error upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} detail=${sanitizeErrorText(safeMsg, [groqApiKey])}`
+        );
         return jsonResponse({
-          status: mapUpstreamErrorStatus(upstream.status),
+          status: mappedStatus,
           body: {
-            error: safeUpstreamErrorMessage(upstream.status, rawPayload, [groqApiKey]),
+            error: safeMsg,
             errorType:
               upstream.status === 429
                 ? "quota"
@@ -410,6 +435,9 @@ export async function handleWorkerRequest(
       });
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === "AbortError";
+      console.warn(
+        `[jarvis-managed-ai] upstream /models fetch failed isTimeout=${isTimeout}`
+      );
       return jsonResponse({
         status: isTimeout ? 504 : 502,
         body: {
@@ -485,10 +513,15 @@ export async function handleWorkerRequest(
       const errPayload = await upstream
         .json()
         .catch(async () => await upstream.text().catch(() => ""));
+      const mappedStatus = mapUpstreamErrorStatus(upstream.status);
+      const safeMsg = safeUpstreamErrorMessage(upstream.status, errPayload, [groqApiKey]);
+      console.warn(
+        `[jarvis-managed-ai] upstream /chat/completions error upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} model=${validated.payload.model} detail=${sanitizeErrorText(safeMsg, [groqApiKey])}`
+      );
       return jsonResponse({
-        status: mapUpstreamErrorStatus(upstream.status),
+        status: mappedStatus,
         body: {
-          error: safeUpstreamErrorMessage(upstream.status, errPayload, [groqApiKey]),
+          error: safeMsg,
           errorType:
             upstream.status === 429
               ? "quota"
@@ -525,6 +558,9 @@ export async function handleWorkerRequest(
     });
   } catch (err) {
     const isTimeout = err instanceof Error && err.name === "AbortError";
+    console.warn(
+      `[jarvis-managed-ai] upstream /chat/completions fetch failed isTimeout=${isTimeout} model=${validated.payload.model}`
+    );
     return jsonResponse({
       status: isTimeout ? 504 : 502,
       body: {
