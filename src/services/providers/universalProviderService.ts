@@ -7,7 +7,6 @@ import type {
   BuiltInProviderId,
   CapabilityDefaultBinding,
   CapabilityDefaultsMap,
-  CredentialMigrationConflict,
   CustomHttpProtocolConfig,
   ImageAspectRatio,
   ImageFileSettings,

@@ -558,16 +558,3 @@ export async function synthesizeTtsForCapabilityOrSettings(params: {
 
   return null;
 }
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const url = String(reader.result || "");
-      const idx = url.indexOf(",");
-      resolve(idx !== -1 ? url.slice(idx + 1) : url);
-    };
-    reader.onerror = () => reject(new Error("Failed to read synthesized audio."));
-    reader.readAsDataURL(blob);
-  });
-}
