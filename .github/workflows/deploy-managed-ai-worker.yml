@@ -1,0 +1,128 @@
+name: Deploy JARVIS Managed AI Worker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "workers/jarvis-managed-ai/**"
+      - ".github/workflows/deploy-managed-ai-worker.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-jarvis-managed-ai-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy-worker:
+    name: Deploy jarvis-managed-ai to Cloudflare Workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Worker config and secret guardrails
+        shell: bash
+        run: |
+          set -euo pipefail
+          CONFIG="workers/jarvis-managed-ai/wrangler.toml"
+          ENTRY="workers/jarvis-managed-ai/src/index.ts"
+
+          test -s "$CONFIG"
+          test -s "$ENTRY"
+
+          if ! grep -Eq '^[[:space:]]*name[[:space:]]*=[[:space:]]*"jarvis-managed-ai"[[:space:]]*$' "$CONFIG"; then
+            echo "::error::Refusing to deploy: expected name = \"jarvis-managed-ai\" in ${CONFIG}."
+            exit 1
+          fi
+
+          if grep -rnIE 'gsk_[A-Za-z0-9]{20,}|^[[:space:]]*GROQ_API_KEY[[:space:]]*=' workers/jarvis-managed-ai/; then
+            echo "::error::Refusing to deploy: found potential Groq API key or plaintext GROQ_API_KEY assignment in workers/jarvis-managed-ai/."
+            exit 1
+          fi
+
+          echo "Verified target Worker config: jarvis-managed-ai (${CONFIG})."
+
+      - name: Verify CLOUDFLARE_API_TOKEN secret is configured
+        shell: bash
+        env:
+          CF_TOKEN_PRESENT: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$CF_TOKEN_PRESENT" != "true" ]; then
+            echo "::error::Missing required GitHub Actions secret CLOUDFLARE_API_TOKEN. Add it under Repository Settings -> Secrets and variables -> Actions, then re-run this workflow."
+            exit 1
+          fi
+          echo "Required secret CLOUDFLARE_API_TOKEN is present (value hidden)."
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pinned Wrangler CLI (only required dependency)
+        shell: bash
+        env:
+          WRANGLER_VERSION: "4.177.0"
+        run: |
+          set -euo pipefail
+          WRANGLER_DIR="${RUNNER_TEMP}/wrangler-cli"
+          mkdir -p "$WRANGLER_DIR"
+          npm --prefix "$WRANGLER_DIR" install --no-save --no-audit --no-fund "wrangler@${WRANGLER_VERSION}"
+          echo "${WRANGLER_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
+          "${WRANGLER_DIR}/node_modules/.bin/wrangler" --version
+
+      - name: Deploy jarvis-managed-ai Worker via Wrangler
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "Deploying Worker 'jarvis-managed-ai' using workers/jarvis-managed-ai/wrangler.toml..."
+          echo "Existing Cloudflare Worker secrets (including GROQ_API_KEY) will not be modified."
+          npx wrangler deploy --config workers/jarvis-managed-ai/wrangler.toml
+          echo "Wrangler deploy command completed for 'jarvis-managed-ai'."
+
+      - name: Verify live Worker health and auth gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_URL="https://jarvis-managed-ai.ajmainadilyt.workers.dev"
+
+          HEALTH_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "${BASE_URL}/health")
+          echo "GET ${BASE_URL}/health -> HTTP ${HEALTH_STATUS}"
+          if [ "$HEALTH_STATUS" != "200" ]; then
+            echo "::error::Expected HTTP 200 from ${BASE_URL}/health, got HTTP ${HEALTH_STATUS}."
+            exit 1
+          fi
+
+          MODELS_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 "${BASE_URL}/models")
+          echo "GET ${BASE_URL}/models (unauthenticated) -> HTTP ${MODELS_STATUS}"
+          if [ "$MODELS_STATUS" != "401" ]; then
+            echo "::error::Expected HTTP 401 from unauthenticated ${BASE_URL}/models, got HTTP ${MODELS_STATUS}."
+            exit 1
+          fi
+
+          echo "Live Worker smoke check passed."
+
+      - name: Write deployment summary
+        if: success()
+        shell: bash
+        run: |
+          sed 's/^          //' <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## Cloudflare Worker Deployed — \`jarvis-managed-ai\`
+
+          | Property | Value |
+          | --- | --- |
+          | **Worker Name** | \`jarvis-managed-ai\` |
+          | **Config File** | \`workers/jarvis-managed-ai/wrangler.toml\` |
+          | **Endpoint** | \`https://jarvis-managed-ai.ajmainadilyt.workers.dev/\` |
+          | **Wrangler Version** | \`4.177.0\` |
+          | **Secrets Modified** | None (\`GROQ_API_KEY\` untouched in Cloudflare Worker Secrets) |
+          | **Smoke Check** | \`/health\` → \`200\`, \`/models\` (no token) → \`401\` |
+          EOF
