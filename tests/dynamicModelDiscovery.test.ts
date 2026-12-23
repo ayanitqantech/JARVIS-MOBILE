@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DEFAULT_CAPABILITY_DEFAULTS } from "../src/constants/jarvisDefaults";
 import {
+  DEFAULT_CAPABILITY_DEFAULTS,
+  DEFAULT_IMAGE_FILE_SETTINGS,
+} from "../src/constants/jarvisDefaults";
+import {
+  getStoredModelCatalogForScope,
   getStoredModelCatalogs,
   recordModelCatalogRefreshError,
   saveStoredModelCatalogForInstance,
@@ -12,6 +16,7 @@ import { generateOpenRouterImage } from "../src/services/providers/adapters/open
 import { executeCloudflareWorkersChat } from "../src/services/providers/adapters/pollinationsHfCustomAdapter";
 import { setUniversalFetchForTests } from "../src/services/providers/universalHttp";
 import {
+  filterModelsByCapability,
   getMergedModelsForInstance,
   getModelCatalogCacheStatus,
   selectDefaultModelForCapability,
@@ -488,3 +493,136 @@ test("runtime selection tracking exposes actual provider and model used", () => 
   assert.equal(latest?.modelId, "vendor/discovered-next");
   assert.equal(latest?.isAuto, true);
 });
+
+test("no hardcoded Cloudflare FLUX.1 Schnell execution default remains", () => {
+  assert.equal(DEFAULT_CAPABILITY_DEFAULTS.image_generation.modelId, "");
+  assert.equal(DEFAULT_IMAGE_FILE_SETTINGS.imageGenModelId, "");
+  assert.equal(DEFAULT_CAPABILITY_DEFAULTS.image_generation.strictFreeOnly, true);
+});
+
+test("static catalog templates are marked unavailable once live discovery omits them and caches isolate by credential+endpoint", () => {
+  const uid = "u_dyn_isolation";
+  const groqInst = makeInstance({
+    instanceId: "groq",
+    providerType: "groq",
+    protocol: "openai_chat",
+    baseUrl: "https://api.groq.com/openai/v1",
+  });
+  const fpA = computeCredentialFingerprint("gsk_key_A", groqInst.baseUrl);
+  const fpB = computeCredentialFingerprint("gsk_key_B", groqInst.baseUrl);
+  const otherEndpoint = "https://custom-groq.example.com/v1";
+  const fpEndpointB = computeCredentialFingerprint("gsk_key_A", otherEndpoint);
+
+  saveStoredModelCatalogForInstance(
+    uid,
+    "groq",
+    [makeModel("vendor/only-key-a-model", { providerType: "groq", providerInstanceId: "groq" })],
+    {
+      endpoint: groqInst.baseUrl,
+      credentialFingerprint: fpA,
+      ttlMs: 60_000,
+    }
+  );
+
+  // Scoped lookup returns catalog for Key A only, never Key B or Endpoint B
+  assert.equal(
+    getStoredModelCatalogForScope(uid, "groq", groqInst.baseUrl, fpA)?.models.length,
+    1
+  );
+  assert.equal(
+    getStoredModelCatalogForScope(uid, "groq", groqInst.baseUrl, fpB),
+    null
+  );
+  assert.equal(
+    getStoredModelCatalogForScope(uid, "groq", otherEndpoint, fpEndpointB),
+    null
+  );
+
+  // Static template model omitted from live catalog must be marked unavailable
+  const mergedForA = getMergedModelsForInstance(uid, groqInst, {
+    endpoint: groqInst.baseUrl,
+    credentialFingerprint: fpA,
+  });
+  const liveOnly = mergedForA.find((m) => m.id === "vendor/only-key-a-model");
+  const omittedTemplate = mergedForA.find((m) => m.source === "template");
+  assert.equal(liveOnly?.isAvailable, true);
+  if (omittedTemplate) {
+    assert.equal(omittedTemplate.isAvailable, false);
+  }
+});
+
+test("all 11 capabilities select independently and never pick text-only models for multimodal/audio/document tasks", () => {
+  const uid = "u_dyn_11_caps";
+  const inst = makeInstance();
+  const fp = computeCredentialFingerprint("k", inst.baseUrl);
+
+  const textOnly = makeModel("vendor/text-only", {
+    capabilities: {
+      chat: true,
+      reasoning: false,
+      image_generation: false,
+      image_understanding: false,
+      image_editing: false,
+      vision: false,
+      stt: false,
+      tts: false,
+      realtime_voice: false,
+      video: false,
+      embeddings: false,
+      document_analysis: false,
+      streaming: true,
+    },
+  });
+
+  // Text-only model must NEVER match document_analysis, image_understanding, image_generation, image_editing, stt, tts, realtime_voice, or embeddings
+  assert.equal(filterModelsByCapability([textOnly], "document_analysis").length, 0);
+  for (const cap of [
+    "reasoning",
+    "vision",
+    "image_understanding",
+    "image_generation",
+    "image_editing",
+    "document_analysis",
+    "stt",
+    "tts",
+    "realtime_voice",
+    "embeddings",
+  ] as const) {
+    const picked = rankAndSelectModelsForRequest({
+      uid,
+      instance: inst,
+      credentialFingerprint: fp,
+      models: [textOnly],
+      capability: cap,
+    });
+    assert.equal(picked.length, 0, `Text-only model must not match ${cap}`);
+  }
+  assert.equal(
+    rankAndSelectModelsForRequest({
+      uid,
+      instance: inst,
+      credentialFingerprint: fp,
+      models: [textOnly],
+      capability: "chat",
+    }).length,
+    1
+  );
+});
+
+test("discovery refresh errors sanitize API keys before persistence", () => {
+  const uid = "u_dyn_sanitize";
+  const secret = "sk-proj-supersecretkeyvalue99999";
+  saveStoredModelCatalogForInstance(uid, "test_gw", [makeModel("m/ok")], {
+    endpoint: "https://api.example.com/v1",
+    credentialFingerprint: "key_xyz",
+  });
+  recordModelCatalogRefreshError(
+    uid,
+    "test_gw",
+    `HTTP 401 rejected Bearer ${secret}`,
+    { endpoint: "https://api.example.com/v1", credentialFingerprint: "key_xyz" }
+  );
+  const storedErr = getModelCatalogCacheStatus(uid, "test_gw").lastError || "";
+  assert.equal(storedErr.includes(secret), false);
+});
+

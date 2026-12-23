@@ -113,28 +113,19 @@ describe("Universal AI Provider System & Verified Free Image Default", () => {
 
   it("initializes fresh accounts with Cloudflare FLUX.1 Schnell verified free image default and preserves customization across reloads and backup/restore", async () => {
     assert.equal(DEFAULT_IMAGE_FILE_SETTINGS.imageGenProvider, "cloudflare");
-    assert.equal(
-      DEFAULT_IMAGE_FILE_SETTINGS.imageGenModelId,
-      VERIFIED_FREE_IMAGE_DEFAULT.modelId
-    );
+    assert.equal(DEFAULT_IMAGE_FILE_SETTINGS.imageGenModelId, "");
     assert.equal(
       DEFAULT_CAPABILITY_DEFAULTS.image_generation.providerInstanceId,
       VERIFIED_FREE_IMAGE_DEFAULT.instanceId
     );
-    assert.equal(
-      DEFAULT_CAPABILITY_DEFAULTS.image_generation.modelId,
-      VERIFIED_FREE_IMAGE_DEFAULT.modelId
-    );
+    assert.equal(DEFAULT_CAPABILITY_DEFAULTS.image_generation.modelId, "");
     assert.equal(DEFAULT_CAPABILITY_DEFAULTS.image_generation.strictFreeOnly, true);
 
     const providers = await ensureUniversalProvidersInitialized(UID_1);
     assert.ok(providers.length >= 12);
     const freshDefaults = getCapabilityDefaults(UID_1);
     assert.equal(freshDefaults.image_generation.providerInstanceId, "cloudflare");
-    assert.equal(
-      freshDefaults.image_generation.modelId,
-      "@cf/black-forest-labs/flux-1-schnell"
-    );
+    assert.equal(freshDefaults.image_generation.modelId, "");
 
     // Customize to OpenAI + custom model and verify reload & backup/restore do NOT overwrite
     await setCapabilityDefaultBinding(UID_1, "image_generation", {

@@ -1467,7 +1467,7 @@ export async function deleteUniversalProviderInstance(
   if (caps.image_generation.providerInstanceId === instanceId) {
     patch.image_generation = {
       providerInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-      modelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+      modelId: "",
       protocol: "cloudflare_workers_ai",
       allowFallback: false,
       strictFreeOnly: true,
@@ -2275,13 +2275,22 @@ function validateAndResolveTextModel(params: {
     : requestedModelId!.trim();
   if (candidate) {
     const matchedRecord = models.find((m) => m.id === candidate);
+    if (matchedRecord && matchedRecord.isAvailable === false) {
+      if (explicitModelOverride) {
+        throw new ProviderRequestError(
+          `Model "${candidate}" is currently unavailable on ${inst.displayName}. Refresh models or switch to Auto (Recommended).`,
+          { errorType: "model", statusCode: 404 }
+        );
+      }
+      candidate = "";
+    }
     const isNonChatModel =
-      NON_CHAT_MODEL_PATTERNS.some((re) => re.test(candidate)) ||
-      (matchedRecord !== undefined &&
-        matchedRecord.isAvailable !== false &&
-        !matchedRecord.capabilities.chat &&
-        !matchedRecord.capabilities[capKey] &&
-        !(capability === "document_analysis" && matchedRecord.capabilities.document_analysis));
+      Boolean(candidate) &&
+      (NON_CHAT_MODEL_PATTERNS.some((re) => re.test(candidate)) ||
+        (matchedRecord !== undefined &&
+          !matchedRecord.capabilities.chat &&
+          !matchedRecord.capabilities[capKey] &&
+          !(capability === "document_analysis" && matchedRecord.capabilities.document_analysis)));
 
     if (isNonChatModel) {
       if (explicitModelOverride) {
@@ -3025,8 +3034,18 @@ export async function executeUniversalDirectImageGeneration(params: {
   }
 
   const models = getMergedModelsForInstance(params.uid, inst);
+  const requestedImgModel = (params.modelId || "").trim();
+  if (requestedImgModel) {
+    const matchedImg = models.find((m) => m.id === requestedImgModel);
+    if (matchedImg && matchedImg.isAvailable === false) {
+      throw new ProviderRequestError(
+        `Image model "${requestedImgModel}" is currently unavailable on ${inst.displayName}. Refresh models or choose Auto (Recommended).`,
+        { errorType: "model", statusCode: 404 }
+      );
+    }
+  }
   const modelId =
-    params.modelId?.trim() ||
+    requestedImgModel ||
     selectDefaultModelForCapability(models, "image_generation")?.id ||
     "";
 

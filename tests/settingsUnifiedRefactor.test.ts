@@ -590,10 +590,7 @@ describe("Settings Deduplication & Unified API Key Management Refactor", () => {
       defaults.image_generation.providerInstanceId,
       VERIFIED_FREE_IMAGE_DEFAULT.instanceId
     );
-    assert.equal(
-      defaults.image_generation.modelId,
-      VERIFIED_FREE_IMAGE_DEFAULT.modelId
-    );
+    assert.equal(defaults.image_generation.modelId, "");
   });
 
   // 11. Voice STT/TTS filtering and ElevenLabs TTS execution + multi-slot failover

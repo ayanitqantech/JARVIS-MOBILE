@@ -117,7 +117,7 @@ export const DEFAULT_IMAGE_FILE_SETTINGS: ImageFileSettings = {
   documentProviderPreference: "active_chat",
   imageGenProvider: VERIFIED_FREE_IMAGE_DEFAULT.providerId,
   imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-  imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+  imageGenModelId: "",
   imageGenQuality: "balanced",
   defaultAspectRatio: "1:1",
   allowExplicitImageFallback: false,
@@ -145,7 +145,7 @@ export const DEFAULT_CAPABILITY_DEFAULTS: CapabilityDefaultsMap = {
   },
   image_generation: {
     providerInstanceId: "cloudflare",
-    modelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+    modelId: "",
     protocol: "cloudflare_workers_ai",
     allowFallback: false,
     strictFreeOnly: true,

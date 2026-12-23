@@ -1206,7 +1206,7 @@ export async function generateImageWithSlots(params: {
       payload.modelId ||
       requestedModelId ||
       (activeProviderUsed === "cloudflare"
-        ? "@cf/black-forest-labs/flux-1-schnell"
+        ? "auto"
         : DEFAULT_LIGHTWEIGHT_IMAGE_MODEL);
     const resolvedMode = payload.mode || mode;
     const mediaId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;

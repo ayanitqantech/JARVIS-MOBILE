@@ -29,6 +29,7 @@ import {
   DEFAULT_ROUTING_PREFERENCES,
   type RoutingPreferences,
 } from "./routing/routingEngine";
+import { sanitizeSecretString } from "./secureKeyStorage";
 import {
   hydratePersistentEntriesFromNative,
   mirrorPersistentValue,
@@ -318,20 +319,7 @@ export function getImageFileSettings(uid: string): ImageFileSettings {
       ? stored.cloudflareAuthMode
       : "server_proxy";
 
-  const defaultModelForResolved =
-    imageGenProvider === "cloudflare"
-      ? "@cf/black-forest-labs/flux-1-schnell"
-      : imageGenProvider === "openrouter"
-        ? "google/gemini-3.1-flash-lite-image"
-        : imageGenProvider === "openai"
-          ? "gpt-image-1"
-          : imageGenProvider === "together"
-            ? "black-forest-labs/FLUX.1-schnell"
-            : imageGenProvider === "pollinations"
-              ? "flux"
-              : imageGenProvider === "huggingface"
-                ? "black-forest-labs/FLUX.1-schnell"
-                : DEFAULT_IMAGE_FILE_SETTINGS.imageGenModelId;
+  const defaultModelForResolved = "";
 
   return {
     ...DEFAULT_IMAGE_FILE_SETTINGS,
@@ -579,6 +567,46 @@ export function getStoredModelCatalogs(
   return raw && typeof raw === "object" ? raw : {};
 }
 
+export function buildModelCatalogScopeKey(
+  instanceId: string,
+  endpoint?: string,
+  credentialFingerprint?: string
+): string {
+  const normEp = (endpoint || "").trim().replace(/\/+$/, "").toLowerCase();
+  if (!normEp && !credentialFingerprint) return instanceId;
+  return `${instanceId}::${normEp}::${credentialFingerprint || "nokey"}`;
+}
+
+export function getStoredModelCatalogForScope(
+  uid: string,
+  instanceId: string,
+  endpoint?: string,
+  credentialFingerprint?: string
+): import("../types/jarvis").ModelCatalogCacheEntry | null {
+  const all = getStoredModelCatalogs(uid);
+  const normEp = (endpoint || "").trim().replace(/\/+$/, "").toLowerCase();
+  const scopedKey = buildModelCatalogScopeKey(
+    instanceId,
+    normEp,
+    credentialFingerprint
+  );
+  if (all[scopedKey]) return all[scopedKey];
+  const fallback = all[instanceId];
+  if (!fallback) return null;
+  // Strictly enforce endpoint + credential fingerprint isolation when caller supplies scope
+  if (normEp && fallback.endpoint && fallback.endpoint !== normEp) {
+    return null;
+  }
+  if (
+    credentialFingerprint &&
+    fallback.credentialFingerprint &&
+    fallback.credentialFingerprint !== credentialFingerprint
+  ) {
+    return null;
+  }
+  return fallback;
+}
+
 export function saveStoredModelCatalogForInstance(
   uid: string,
   instanceId: string,
@@ -594,7 +622,7 @@ export function saveStoredModelCatalogForInstance(
   const current = getStoredModelCatalogs(uid);
   const now = Date.now();
   const ttlMs = meta?.ttlMs ?? 10 * 60 * 1000;
-  current[instanceId] = {
+  const entry: import("../types/jarvis").ModelCatalogCacheEntry = {
     fetchedAtMs: now,
     expiresAtMs: now + ttlMs,
     endpoint: meta?.endpoint,
@@ -604,22 +632,60 @@ export function saveStoredModelCatalogForInstance(
     lastError: null,
     models: models.slice(0, 500),
   };
+  current[instanceId] = entry;
+  if (meta?.endpoint || meta?.credentialFingerprint) {
+    const scopeKey = buildModelCatalogScopeKey(
+      instanceId,
+      meta.endpoint,
+      meta.credentialFingerprint
+    );
+    current[scopeKey] = entry;
+  }
   writeAccountJson(uid, "universal_model_catalogs", current);
 }
 
 export function recordModelCatalogRefreshError(
   uid: string,
   instanceId: string,
-  errorMessage: string
+  errorMessage: string,
+  meta?: { endpoint?: string; credentialFingerprint?: string }
 ): void {
   const current = getStoredModelCatalogs(uid);
-  const existing = current[instanceId];
-  if (!existing) return;
-  current[instanceId] = {
-    ...existing,
-    lastError: errorMessage.slice(0, 240),
-  };
-  writeAccountJson(uid, "universal_model_catalogs", current);
+  const cleanError = sanitizeSecretString(errorMessage).slice(0, 240);
+  const keys = [instanceId];
+  if (meta?.endpoint || meta?.credentialFingerprint) {
+    keys.push(
+      buildModelCatalogScopeKey(
+        instanceId,
+        meta.endpoint,
+        meta.credentialFingerprint
+      )
+    );
+  }
+  let changed = false;
+  for (const key of keys) {
+    const existing = current[key];
+    if (!existing) continue;
+    if (
+      meta?.endpoint &&
+      existing.endpoint &&
+      existing.endpoint !== meta.endpoint
+    ) {
+      continue;
+    }
+    if (
+      meta?.credentialFingerprint &&
+      existing.credentialFingerprint &&
+      existing.credentialFingerprint !== meta.credentialFingerprint
+    ) {
+      continue;
+    }
+    current[key] = { ...existing, lastError: cleanError };
+    changed = true;
+  }
+  if (changed) {
+    writeAccountJson(uid, "universal_model_catalogs", current);
+  }
 }
 
 export function getCapabilityDefaults(uid: string): CapabilityDefaultsMap {
@@ -707,7 +773,7 @@ export function bootstrapDefaultCapabilities(uid: string): {
       {
         imageGenProvider: VERIFIED_FREE_IMAGE_DEFAULT.providerId,
         imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-        imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+        imageGenModelId: "",
         allowExplicitImageFallback: false,
         strictFreeImageProtection: true,
         userCustomizedImageDefault: false,
@@ -718,7 +784,7 @@ export function bootstrapDefaultCapabilities(uid: string): {
       ...capDefaults,
       image_generation: {
         providerInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-        modelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+        modelId: "",
         protocol: "cloudflare_workers_ai",
         allowFallback: false,
         strictFreeOnly: true,

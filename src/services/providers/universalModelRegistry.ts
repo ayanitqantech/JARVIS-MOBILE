@@ -6,10 +6,12 @@ import type {
 } from "../../types/jarvis";
 import { apiFetch } from "../apiClient";
 import {
+  getStoredModelCatalogForScope,
   getStoredModelCatalogs,
   recordModelCatalogRefreshError,
   saveStoredModelCatalogForInstance,
 } from "../localAccountStore";
+import { sanitizeSecretString } from "../secureKeyStorage";
 import {
   computeCredentialFingerprint,
   diffModelCatalogs,
@@ -105,30 +107,49 @@ export function getModelCatalogCacheStatus(
 
 export function getMergedModelsForInstance(
   uid: string,
-  instance: UniversalProviderInstance
+  instance: UniversalProviderInstance,
+  scope?: { endpoint?: string; credentialFingerprint?: string }
 ): UniversalModelRecord[] {
   const template = UNIVERSAL_PROVIDER_TEMPLATES[instance.providerType];
   const curated = template?.curatedModels || [];
-  const cachedEntry = getStoredModelCatalogs(uid)[instance.instanceId];
+  const cachedEntry = scope
+    ? getStoredModelCatalogForScope(
+        uid,
+        instance.instanceId,
+        scope.endpoint,
+        scope.credentialFingerprint
+      )
+    : getStoredModelCatalogs(uid)[instance.instanceId] || null;
   const cachedModels = Array.isArray(cachedEntry?.models)
     ? cachedEntry.models
     : [];
+  const cachedIdSet = new Set(cachedModels.map((m) => m.id));
   const removedSet = new Set(
     Array.isArray(cachedEntry?.removedModelIds) ? cachedEntry.removedModelIds : []
   );
   const instanceDiscovered = Array.isArray(instance.discoveredModels)
     ? instance.discoveredModels
     : [];
+  const discoveredIdSet = new Set(
+    instanceDiscovered.filter((m) => m.discovered === true).map((m) => m.id)
+  );
 
+  // Static templates are NEVER proof of live availability once a live catalog has been fetched.
   const hasLiveDiscovery =
-    cachedModels.length > 0 ||
-    instanceDiscovered.some((m) => m.discovered === true);
+    cachedModels.length > 0 || discoveredIdSet.size > 0;
 
   const byId = new Map<string, UniversalModelRecord>();
   for (const m of curated) {
     const merged = mergeModelRecord(undefined, m, instance.instanceId);
     merged.source = "template";
-    if (hasLiveDiscovery && removedSet.has(m.id)) {
+    merged.discovered = false;
+    if (
+      hasLiveDiscovery &&
+      !cachedIdSet.has(m.id) &&
+      !discoveredIdSet.has(m.id)
+    ) {
+      merged.isAvailable = false;
+    } else if (removedSet.has(m.id) && !cachedIdSet.has(m.id)) {
       merged.isAvailable = false;
     }
     byId.set(m.id, merged);
@@ -172,7 +193,7 @@ export function filterModelsByCapability(
       return true;
     }
     if (capability === "document_analysis") {
-      return Boolean(m.capabilities.document_analysis || m.capabilities.chat);
+      return m.capabilities.document_analysis === true;
     }
     return Boolean(m.capabilities[capability]);
   });
@@ -434,26 +455,27 @@ export async function discoverInstanceModels(params: {
   const normalizedEndpoint = (instance.baseUrl || "").trim().replace(/\/+$/, "").toLowerCase();
   const credentialFingerprint = computeCredentialFingerprint(apiKey, normalizedEndpoint);
 
-  const catalogs = getStoredModelCatalogs(uid);
-  const existing = catalogs[instance.instanceId];
+  const existing = getStoredModelCatalogForScope(
+    uid,
+    instance.instanceId,
+    normalizedEndpoint,
+    credentialFingerprint
+  );
   const existingExpiresAt = existing
     ? existing.expiresAtMs ?? existing.fetchedAtMs + CATALOG_TTL_MS
     : 0;
-  const cacheScopeMatches =
-    Boolean(existing) &&
-    (!existing?.endpoint || existing.endpoint === normalizedEndpoint) &&
-    (!existing?.credentialFingerprint ||
-      existing.credentialFingerprint === credentialFingerprint);
 
   if (
     !forceRefresh &&
     existing &&
-    cacheScopeMatches &&
     Array.isArray(existing.models) &&
     existing.models.length > 0 &&
     Date.now() < existingExpiresAt
   ) {
-    return getMergedModelsForInstance(uid, instance);
+    return getMergedModelsForInstance(uid, instance, {
+      endpoint: normalizedEndpoint,
+      credentialFingerprint,
+    });
   }
 
   let live: UniversalModelRecord[] = [];
@@ -599,12 +621,19 @@ export async function discoverInstanceModels(params: {
 
   } catch (err) {
     discoveryError = err;
-    const message =
+    const rawMessage =
       err instanceof Error ? err.message : "Model catalog refresh failed.";
-    recordModelCatalogRefreshError(uid, instance.instanceId, message);
-    // Preserve previous valid catalog without breaking ongoing conversations
+    const cleanMessage = sanitizeSecretString(rawMessage);
+    recordModelCatalogRefreshError(uid, instance.instanceId, cleanMessage, {
+      endpoint: normalizedEndpoint,
+      credentialFingerprint,
+    });
+    // Preserve previous valid catalog ONLY for the matching credential & endpoint scope
     if (existing && Array.isArray(existing.models) && existing.models.length > 0) {
-      return getMergedModelsForInstance(uid, instance);
+      return getMergedModelsForInstance(uid, instance, {
+        endpoint: normalizedEndpoint,
+        credentialFingerprint,
+      });
     }
     throw err;
   }
@@ -626,15 +655,25 @@ export async function discoverInstanceModels(params: {
       addedModelIds: diff.addedModelIds,
       removedModelIds: diff.removedModelIds,
     });
-    return getMergedModelsForInstance(uid, {
-      ...instance,
-      discoveredModels: markedLive,
-    });
+    return getMergedModelsForInstance(
+      uid,
+      {
+        ...instance,
+        discoveredModels: markedLive,
+      },
+      {
+        endpoint: normalizedEndpoint,
+        credentialFingerprint,
+      }
+    );
   }
 
   if (discoveryError && !existing) {
     throw discoveryError;
   }
 
-  return getMergedModelsForInstance(uid, instance);
+  return getMergedModelsForInstance(uid, instance, {
+    endpoint: normalizedEndpoint,
+    credentialFingerprint,
+  });
 }
