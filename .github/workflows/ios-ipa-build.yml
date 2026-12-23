@@ -148,6 +148,16 @@ jobs:
           compgen -G "dist/assets/*.css" > /dev/null
           ls -lh dist/index.html dist/assets/
 
+      - name: Verify compiled iOS web bundle contains no Groq secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -rnIE 'gsk_[A-Za-z0-9]{20,}|VITE_MANAGED_GROQ_KEY_' dist/; then
+            echo "::error::Secret-leak check failed: found a Groq API key literal or VITE_MANAGED_GROQ_KEY_ reference in dist/."
+            exit 1
+          fi
+          echo "Secret-leak check passed: no Groq API key literals or VITE_MANAGED_GROQ_KEY_ references found in dist/."
+
       - name: Sync Capacitor iOS assets and plugins
         shell: bash
         run: |
@@ -289,6 +299,10 @@ jobs:
           fi
 
           npm run build:ios
+          if grep -rnIE 'gsk_[A-Za-z0-9]{20,}|VITE_MANAGED_GROQ_KEY_' dist/; then
+            echo "::error::Secret-leak check failed: found a Groq API key literal or VITE_MANAGED_GROQ_KEY_ reference in dist/."
+            exit 1
+          fi
           npx cap sync ios
           test -s ios/App/App/public/index.html
 

@@ -5,6 +5,7 @@ import type {
   UniversalModelRecord,
   UniversalProviderInstance,
 } from "../../types/jarvis";
+import { apiFetch } from "../apiClient";
 import {
   executeAnthropicMessages,
   discoverAnthropicModels,
@@ -15,9 +16,14 @@ import {
   executeDirectGeminiImageGeneration,
 } from "../providers/adapters/geminiDirectAdapter";
 import {
+  buildOpenAIMessageContent,
+  discoverOpenAICompatibleModels,
   executeOpenAICompatibleChat,
   executeOpenAICompatibleImageGen,
-  discoverOpenAICompatibleModels,
+  isOpenAIReasoningModel,
+  parseOpenAICompatibleModelsPayload,
+  resolveOpenAIEndpointUrl,
+  type OpenAIModelsPayload,
 } from "../providers/adapters/openaiCompatibleAdapter";
 import {
   discoverOpenRouterModels,
@@ -33,6 +39,12 @@ import {
   type GenerateResponseOptions,
   type ProviderChatMessage,
 } from "../providers/types";
+import {
+  buildProviderError,
+  consumeSseStream,
+  withTimeoutSignal,
+} from "../providers/universalHttp";
+import { extractDocumentedRateLimitHeaders } from "../quotaManager";
 import type { CentralCapabilityKey } from "../routing/capabilityRegistry";
 import {
   computeCredentialFingerprint,
@@ -221,6 +233,30 @@ function recordManagedProviderFailure(
   providerCircuitMap.set(providerId, { consecutiveFailures, openUntilMs });
 }
 
+function isWorkerManagedProvider(cfg: ManagedProviderConfig): boolean {
+  return cfg.authMode === "worker" && Boolean(cfg.baseUrl);
+}
+
+function isMissingSessionError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : "";
+  return (
+    msg.includes("please log in or continue as guest") ||
+    msg.includes("no active account session") ||
+    msg.includes("session ended")
+  );
+}
+
+function recordManagedWorkerRateLimit(
+  providerId: BuiltInProviderId,
+  retryAfterMs?: number | null,
+  nowMs: number = Date.now()
+): void {
+  providerCircuitMap.set(providerId, {
+    consecutiveFailures: 0,
+    openUntilMs: nowMs + Math.max(5_000, retryAfterMs ?? 45_000),
+  });
+}
+
 function toSyntheticInstance(cfg: ManagedProviderConfig): UniversalProviderInstance {
   return {
     instanceId: `managed_${cfg.providerId}`,
@@ -230,7 +266,7 @@ function toSyntheticInstance(cfg: ManagedProviderConfig): UniversalProviderInsta
     protocol: cfg.protocol,
     baseUrl: cfg.baseUrl,
     accountId: cfg.accountId,
-    requiresApiKey: true,
+    requiresApiKey: !isWorkerManagedProvider(cfg),
     capabilities: {
       chat: Boolean(cfg.capabilities.chat),
       reasoning: Boolean(cfg.capabilities.reasoning),
@@ -265,12 +301,15 @@ function buildOrderedManagedCandidates(
   const orderMap = new Map(preferredOrder.map((id, i) => [id, i]));
 
   const eligible = configs.filter((cfg) => {
-    if (!cfg.enabled || cfg.keySlots.length === 0) return false;
-    if (!cfg.capabilities[capability]) return false;
-    const hasHealthySlot = cfg.keySlots.some((s) =>
+    if (!cfg.enabled || !cfg.capabilities[capability]) return false;
+    if (isManagedProviderCircuitOpen(cfg.providerId, nowMs)) return false;
+    if (isWorkerManagedProvider(cfg)) {
+      return true;
+    }
+    if (cfg.keySlots.length === 0) return false;
+    return cfg.keySlots.some((s) =>
       isManagedSlotEligible(cfg.providerId, s.slotId, nowMs)
     );
-    return hasHealthySlot && !isManagedProviderCircuitOpen(cfg.providerId, nowMs);
   });
 
   // Sort by capability task preference first, then provider priority
@@ -282,6 +321,152 @@ function buildOrderedManagedCandidates(
   });
 }
 
+async function discoverManagedWorkerModels(params: {
+  cfg: ManagedProviderConfig;
+  signal?: AbortSignal;
+}): Promise<UniversalModelRecord[]> {
+  const { cfg } = params;
+  const url = resolveOpenAIEndpointUrl(cfg.baseUrl, "/models");
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 18_000);
+  try {
+    // Call apiFetch() directly so Firebase ID tokens are attached and
+    // network/CORS errors never fall back to /api/providers/proxy.
+    const res = await apiFetch(url, {
+      method: "GET",
+      signal,
+    });
+    const payload = (await res.json().catch(() => ({}))) as OpenAIModelsPayload;
+    if (!res.ok) {
+      throw buildProviderError(
+        res.status,
+        payload,
+        "Failed to discover JARVIS models.",
+        "JARVIS",
+        res.headers
+      );
+    }
+    return parseOpenAICompatibleModelsPayload({
+      payload,
+      providerType: cfg.providerId,
+      providerInstanceId: `managed_${cfg.providerId}`,
+    });
+  } finally {
+    cleanup();
+  }
+}
+
+async function executeManagedWorkerChat(params: {
+  cfg: ManagedProviderConfig;
+  modelId: string;
+  messages: ProviderChatMessage[];
+  systemInstruction: string;
+  signal?: AbortSignal;
+  options?: GenerateResponseOptions;
+}): Promise<{
+  reply: string;
+  modelId: string;
+  rateLimitHeaders: Record<string, string> | null;
+}> {
+  const { cfg, modelId, messages, systemInstruction, options } = params;
+  const url = resolveOpenAIEndpointUrl(cfg.baseUrl, "/chat/completions");
+  const streamRequested = Boolean(options?.onStreamText);
+
+  const requestBody: Record<string, unknown> = {
+    model: modelId,
+    messages: [
+      { role: "system", content: systemInstruction },
+      ...messages.map((m) => ({
+        role: m.role,
+        content: buildOpenAIMessageContent(m),
+      })),
+    ],
+    ...(isOpenAIReasoningModel(modelId) ? {} : { temperature: 0.7 }),
+    ...(streamRequested ? { stream: true } : {}),
+  };
+
+  const { signal, cleanup } = withTimeoutSignal(params.signal, 55_000);
+  try {
+    // Call apiFetch() directly so Firebase ID tokens are attached, 401 refreshes once,
+    // and standalone APK/IPA builds never fall back to /api/providers/proxy.
+    const res = await apiFetch(url, {
+      method: "POST",
+      body: JSON.stringify(requestBody),
+      signal,
+    });
+
+    const rateLimitHeaders = extractDocumentedRateLimitHeaders(res.headers);
+
+    if (!res.ok) {
+      const errBody = await res.json().catch(async () => await res.text().catch(() => ""));
+      throw buildProviderError(
+        res.status,
+        errBody,
+        "JARVIS AI request failed.",
+        "JARVIS",
+        res.headers
+      );
+    }
+
+    const contentType = (res.headers.get("content-type") || "").toLowerCase();
+    if (contentType.includes("text/event-stream") && res.body) {
+      let accumulated = "";
+      await consumeSseStream(res.body, signal, (evt) => {
+        if (!evt.data || evt.data === "[DONE]") return;
+        try {
+          const parsed = JSON.parse(evt.data) as Record<string, unknown>;
+          const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
+          const delta = (
+            choices[0] as { delta?: { content?: string } } | undefined
+          )?.delta;
+          const textDelta = typeof delta?.content === "string" ? delta.content : "";
+          if (textDelta) {
+            accumulated += textDelta;
+            options?.onStreamText?.(accumulated, textDelta);
+          }
+        } catch {
+          // Ignore malformed keepalive SSE chunk
+        }
+      });
+
+      const finalReply = accumulated.trim();
+      if (!finalReply) {
+        throw new ProviderRequestError("JARVIS stream completed without output.", {
+          errorType: "other",
+          rateLimitHeaders,
+        });
+      }
+      return { reply: finalReply, modelId, rateLimitHeaders };
+    }
+
+    const payload = (await res.json().catch(() => ({}))) as {
+      choices?: Array<{
+        message?: {
+          content?: string | Array<{ type?: string; text?: string }> | null;
+        };
+      }>;
+    };
+    const msgContent = payload.choices?.[0]?.message?.content;
+    const reply =
+      typeof msgContent === "string"
+        ? msgContent
+        : Array.isArray(msgContent)
+          ? msgContent.map((p) => p.text || "").join("")
+          : "";
+
+    const cleanReply = reply.trim();
+    if (!cleanReply) {
+      throw new ProviderRequestError("JARVIS returned an empty response. Please retry.", {
+        errorType: "other",
+        rateLimitHeaders,
+      });
+    }
+    options?.onStreamText?.(cleanReply, cleanReply);
+    return { reply: cleanReply, modelId, rateLimitHeaders };
+  } finally {
+    cleanup();
+  }
+}
+
 async function discoverManagedModels(params: {
   cfg: ManagedProviderConfig;
   apiKey: string;
@@ -289,7 +474,8 @@ async function discoverManagedModels(params: {
   signal?: AbortSignal;
 }): Promise<UniversalModelRecord[]> {
   const { cfg, apiKey, forceRefresh = false, signal } = params;
-  const credFp = computeCredentialFingerprint(apiKey, cfg.baseUrl);
+  const isWorker = isWorkerManagedProvider(cfg);
+  const credFp = computeCredentialFingerprint(isWorker ? "" : apiKey, cfg.baseUrl);
   const key = catalogKey(cfg.providerId, credFp);
   const now = Date.now();
   const cached = managedCatalogCache.get(key);
@@ -299,7 +485,9 @@ async function discoverManagedModels(params: {
   }
 
   let models: UniversalModelRecord[] = [];
-  if (cfg.protocol === "gemini_direct") {
+  if (isWorker) {
+    models = await discoverManagedWorkerModels({ cfg, signal });
+  } else if (cfg.protocol === "gemini_direct") {
     models = await discoverDirectGeminiModels({
       baseUrl: cfg.baseUrl,
       apiKey,
@@ -351,6 +539,19 @@ function getManagedSlotsOrdered(
   cfg: ManagedProviderConfig,
   nowMs: number = Date.now()
 ): Array<{ slot: ManagedKeySlotConfig; apiKey: string }> {
+  if (isWorkerManagedProvider(cfg)) {
+    return [
+      {
+        slot: {
+          slotId: "worker",
+          priority: 1,
+          rawOrObfuscatedKey: "",
+          enabled: true,
+        },
+        apiKey: "",
+      },
+    ];
+  }
   return [...cfg.keySlots]
     .sort((a, b) => a.priority - b.priority)
     .filter((s) => isManagedSlotEligible(cfg.providerId, s.slotId, nowMs))
@@ -405,15 +606,17 @@ export async function executeManagedTextCapability(params: {
 
   const requiredContextTokens = estimateRequiredContextTokens(messages, systemInstruction);
   let lastErrorWasPartialStream = false;
+  let lastWorkerAuthError: string | null = null;
 
   for (let pIdx = 0; pIdx < candidates.length; pIdx += 1) {
     const cfg = candidates[pIdx];
+    const isWorker = isWorkerManagedProvider(cfg);
     const synthInst = toSyntheticInstance(cfg);
     const slots = getManagedSlotsOrdered(cfg);
     if (slots.length === 0) continue;
 
     for (const { slot, apiKey } of slots) {
-      const credFp = computeCredentialFingerprint(apiKey, cfg.baseUrl);
+      const credFp = computeCredentialFingerprint(isWorker ? "" : apiKey, cfg.baseUrl);
       const streamGuard = createSafeStreamGuard(onStreamText);
 
       let models: UniversalModelRecord[] = [];
@@ -422,9 +625,24 @@ export async function executeManagedTextCapability(params: {
       } catch (discErr) {
         const discClassified = classifyRoutingFailure(discErr);
         if (discClassified.category === "cancelled") throw discErr;
-        if (discClassified.category === "invalid_credentials" || discClassified.category === "forbidden") {
-          recordManagedSlotFailure(cfg.providerId, slot.slotId, discClassified);
+        if (isWorker && isMissingSessionError(discErr)) {
+          lastWorkerAuthError = (discErr as Error).message;
           continue;
+        }
+        if (discClassified.category === "invalid_credentials" || discClassified.category === "forbidden") {
+          if (isWorker) {
+            // One user's Firebase 401/403 must never disable the shared Worker backend.
+            lastWorkerAuthError =
+              discClassified.category === "invalid_credentials"
+                ? "Your sign-in session expired or could not be verified. Please sign in again and retry."
+                : "JARVIS AI denied access for this account. Please verify your email or switch to Personal AI (BYOK) in Settings.";
+          } else {
+            recordManagedSlotFailure(cfg.providerId, slot.slotId, discClassified);
+          }
+          continue;
+        }
+        if (isWorker && discClassified.category === "rate_limited") {
+          recordManagedWorkerRateLimit(cfg.providerId, discClassified.retryAfterMs);
         }
         // Keep trying with any cached catalog
         const cached = managedCatalogCache.get(catalogKey(cfg.providerId, credFp));
@@ -464,7 +682,17 @@ export async function executeManagedTextCapability(params: {
 
         try {
           let replyText = "";
-          if (cfg.protocol === "gemini_direct") {
+          if (isWorker) {
+            const res = await executeManagedWorkerChat({
+              cfg,
+              modelId: modelToUse,
+              messages,
+              systemInstruction,
+              signal,
+              options: execOpts,
+            });
+            replyText = res.reply;
+          } else if (cfg.protocol === "gemini_direct") {
             const res = await executeDirectGeminiChat({
               baseUrl: cfg.baseUrl,
               apiKey,
@@ -625,6 +853,30 @@ export async function executeManagedTextCapability(params: {
             continue;
           }
 
+          if (isWorker) {
+            if (isMissingSessionError(err)) {
+              lastWorkerAuthError = (err as Error).message;
+              break;
+            }
+            if (
+              classified.category === "invalid_credentials" ||
+              classified.category === "forbidden"
+            ) {
+              // One user's Firebase 401/403 must never disable the shared Worker backend.
+              lastWorkerAuthError =
+                classified.category === "invalid_credentials"
+                  ? "Your sign-in session expired or could not be verified. Please sign in again and retry."
+                  : "JARVIS AI denied access for this account. Please verify your email or switch to Personal AI (BYOK) in Settings.";
+              break;
+            }
+            if (classified.category === "rate_limited") {
+              recordManagedWorkerRateLimit(cfg.providerId, classified.retryAfterMs);
+              break;
+            }
+            recordManagedProviderFailure(cfg.providerId, classified);
+            break;
+          }
+
           recordManagedSlotFailure(cfg.providerId, slot.slotId, classified);
           recordManagedProviderFailure(cfg.providerId, classified);
 
@@ -649,6 +901,10 @@ export async function executeManagedTextCapability(params: {
       inputChars,
       outputChars: 0,
     });
+  }
+
+  if (lastWorkerAuthError) {
+    throw new Error(redactManagedSecrets(lastWorkerAuthError));
   }
 
   throw new Error(

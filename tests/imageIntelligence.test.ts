@@ -1094,6 +1094,7 @@ describe("JARVIS AI Image Intelligence & Server Gemini Integration", () => {
       const chatOut = await executeNeuralRequest({
         uid: UID_A,
         threadId: "thr_chat_e2e",
+        executionMode: "personal",
         messages: [
           {
             id: "u_chat",
@@ -1121,6 +1122,7 @@ describe("JARVIS AI Image Intelligence & Server Gemini Integration", () => {
     const out = await executeNeuralRequest({
       uid: UID_A,
       threadId: "thr_edit_again_e2e",
+      executionMode: "personal",
       messages: [
         {
           id: "u_e2e",

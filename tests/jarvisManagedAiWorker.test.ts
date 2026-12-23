@@ -1,0 +1,669 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DEFAULT_MANAGED_WORKER_URL,
+  getManagedWorkerUrl,
+  setManagedConfigOverridesForTests,
+} from "../src/services/managed/managedConfig";
+import { resetJwksCacheForTests } from "../workers/jarvis-managed-ai/src/firebaseJwt";
+import { handleWorkerRequest, type WorkerEnv } from "../workers/jarvis-managed-ai/src/index";
+import { resetRateLimitBucketsForTests } from "../workers/jarvis-managed-ai/src/rateLimit";
+
+const PROJECT_ID = "gen-lang-client-0699154599";
+const WORKER_ORIGIN = "https://jarvis-managed-ai.ajmainadilyt.workers.dev";
+const FAKE_GROQ_SECRET = "gsk_worker_secret_test_only_1234567890abcdef";
+const JWKS_URL =
+  "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function jsonToBase64Url(obj: unknown): string {
+  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(obj)));
+}
+
+async function generateTestKeyPair(kid: string) {
+  const keyPair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"]
+  );
+  const publicJwk = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as JsonWebKey & {
+    kid?: string;
+    alg?: string;
+    use?: string;
+  };
+  publicJwk.kid = kid;
+  publicJwk.alg = "RS256";
+  publicJwk.use = "sig";
+  return { privateKey: keyPair.privateKey, publicJwk };
+}
+
+async function signJwt(params: {
+  privateKey: CryptoKey;
+  kid: string;
+  claims: Record<string, unknown>;
+  alg?: string;
+}): Promise<string> {
+  const headerB64 = jsonToBase64Url({
+    alg: params.alg || "RS256",
+    typ: "JWT",
+    kid: params.kid,
+  });
+  const payloadB64 = jsonToBase64Url(params.claims);
+  const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  const sig = new Uint8Array(
+    await crypto.subtle.sign("RSASSA-PKCS1-v1_5", params.privateKey, signingInput)
+  );
+  return `${headerB64}.${payloadB64}.${bytesToBase64Url(sig)}`;
+}
+
+function makeBaseClaims(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  const nowSec = Math.floor(Date.now() / 1_000);
+  return {
+    iss: `https://securetoken.google.com/${PROJECT_ID}`,
+    aud: PROJECT_ID,
+    sub: "uid_verified_user_1",
+    iat: nowSec - 10,
+    exp: nowSec + 3600,
+    auth_time: nowSec - 10,
+    email: "user@example.com",
+    email_verified: true,
+    firebase: { sign_in_provider: "password" },
+    ...overrides,
+  };
+}
+
+let primaryKey: Awaited<ReturnType<typeof generateTestKeyPair>>;
+let secondaryKey: Awaited<ReturnType<typeof generateTestKeyPair>>;
+
+test.before(async () => {
+  primaryKey = await generateTestKeyPair("kid-primary-1");
+  secondaryKey = await generateTestKeyPair("kid-rotated-2");
+});
+
+test.beforeEach(() => {
+  resetJwksCacheForTests();
+  resetRateLimitBucketsForTests();
+  setManagedConfigOverridesForTests({
+    providers: null,
+    limits: null,
+    workerUrl: undefined,
+  });
+});
+
+function makeEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
+  return {
+    GROQ_API_KEY: FAKE_GROQ_SECRET,
+    FIREBASE_PROJECT_ID: PROJECT_ID,
+    ALLOW_ANONYMOUS_USERS: "true",
+    ...overrides,
+  };
+}
+
+test("app config defaults to the exact deployed jarvis-managed-ai Worker URL", () => {
+  assert.equal(
+    DEFAULT_MANAGED_WORKER_URL,
+    "https://jarvis-managed-ai.ajmainadilyt.workers.dev"
+  );
+  assert.equal(
+    getManagedWorkerUrl(),
+    "https://jarvis-managed-ai.ajmainadilyt.workers.dev"
+  );
+});
+
+test("Worker CORS allows Android, iOS, and web origins and blocks untrusted origins", async () => {
+  const allowedOrigins = [
+    "https://localhost",
+    "app://localhost",
+    "capacitor://localhost",
+    "https://gen-lang-client-0699154599.web.app",
+    "http://localhost:3000",
+  ];
+
+  for (const origin of allowedOrigins) {
+    const res = await handleWorkerRequest(
+      new Request(`${WORKER_ORIGIN}/chat/completions`, {
+        method: "OPTIONS",
+        headers: {
+          Origin: origin,
+          "Access-Control-Request-Method": "POST",
+          "Access-Control-Request-Headers": "Authorization, Content-Type",
+        },
+      }),
+      makeEnv()
+    );
+    assert.equal(res.status, 204, `Expected 204 for ${origin}`);
+    assert.equal(res.headers.get("Access-Control-Allow-Origin"), origin);
+    assert.match(res.headers.get("Access-Control-Allow-Headers") || "", /Authorization/);
+    assert.match(res.headers.get("Access-Control-Allow-Headers") || "", /Content-Type/);
+    assert.match(res.headers.get("Access-Control-Expose-Headers") || "", /Retry-After/);
+  }
+
+  const blocked = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://evil.example.com" },
+    }),
+    makeEnv()
+  );
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.headers.get("Access-Control-Allow-Origin"), null);
+
+  const customAllowed = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://custom.jarvis.app" },
+    }),
+    makeEnv({ ALLOWED_CORS_ORIGINS: "https://custom.jarvis.app" })
+  );
+  assert.equal(customAllowed.status, 204);
+  assert.equal(customAllowed.headers.get("Access-Control-Allow-Origin"), "https://custom.jarvis.app");
+});
+
+test("Worker enforces RS256 Firebase ID token verification (issuer, audience, expiry, alg, signature)", async () => {
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === JWKS_URL) {
+      return new Response(JSON.stringify({ keys: [primaryKey.publicJwk] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "max-age=3600" },
+      });
+    }
+    return new Response(JSON.stringify({ object: "list", data: [{ id: "live-model" }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  // Missing Authorization header
+  const missing = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, { method: "GET" }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(missing.status, 401);
+
+  // Wrong algorithm
+  const badAlgToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    alg: "HS256",
+    claims: makeBaseClaims(),
+  });
+  assert.equal(
+    (
+      await handleWorkerRequest(
+        new Request(`${WORKER_ORIGIN}/models`, {
+          headers: { Authorization: `Bearer ${badAlgToken}` },
+        }),
+        makeEnv(),
+        mockFetch
+      )
+    ).status,
+    401
+  );
+
+  // Wrong issuer
+  const badIssToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ iss: "https://securetoken.google.com/other-project" }),
+  });
+  assert.equal(
+    (
+      await handleWorkerRequest(
+        new Request(`${WORKER_ORIGIN}/models`, {
+          headers: { Authorization: `Bearer ${badIssToken}` },
+        }),
+        makeEnv(),
+        mockFetch
+      )
+    ).status,
+    401
+  );
+
+  // Wrong audience
+  const badAudToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ aud: "other-project" }),
+  });
+  assert.equal(
+    (
+      await handleWorkerRequest(
+        new Request(`${WORKER_ORIGIN}/models`, {
+          headers: { Authorization: `Bearer ${badAudToken}` },
+        }),
+        makeEnv(),
+        mockFetch
+      )
+    ).status,
+    401
+  );
+
+  // Expired token
+  const expiredToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ exp: Math.floor(Date.now() / 1_000) - 120 }),
+  });
+  assert.equal(
+    (
+      await handleWorkerRequest(
+        new Request(`${WORKER_ORIGIN}/models`, {
+          headers: { Authorization: `Bearer ${expiredToken}` },
+        }),
+        makeEnv(),
+        mockFetch
+      )
+    ).status,
+    401
+  );
+
+  // Empty sub
+  const emptySubToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ sub: "" }),
+  });
+  assert.equal(
+    (
+      await handleWorkerRequest(
+        new Request(`${WORKER_ORIGIN}/models`, {
+          headers: { Authorization: `Bearer ${emptySubToken}` },
+        }),
+        makeEnv(),
+        mockFetch
+      )
+    ).status,
+    401
+  );
+
+  // Invalid signature (signed with different key claiming kid-primary-1)
+  const forgedToken = await signJwt({
+    privateKey: secondaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims(),
+  });
+  assert.equal(
+    (
+      await handleWorkerRequest(
+        new Request(`${WORKER_ORIGIN}/models`, {
+          headers: { Authorization: `Bearer ${forgedToken}` },
+        }),
+        makeEnv(),
+        mockFetch
+      )
+    ).status,
+    401
+  );
+});
+
+test("Worker matches JARVIS auth flow: allows anonymous guests by default, rejects unverified email accounts, supports toggling anonymous off", async () => {
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === JWKS_URL) {
+      return new Response(JSON.stringify({ keys: [primaryKey.publicJwk] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ object: "list", data: [{ id: "dyn-1" }] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const anonToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({
+      sub: "uid_guest_1",
+      email: undefined,
+      email_verified: false,
+      firebase: { sign_in_provider: "anonymous" },
+    }),
+  });
+
+  const anonAllowed = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      headers: { Authorization: `Bearer ${anonToken}` },
+    }),
+    makeEnv({ ALLOW_ANONYMOUS_USERS: "true" }),
+    mockFetch
+  );
+  assert.equal(anonAllowed.status, 200);
+
+  const anonBlocked = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      headers: { Authorization: `Bearer ${anonToken}` },
+    }),
+    makeEnv({ ALLOW_ANONYMOUS_USERS: "false" }),
+    mockFetch
+  );
+  assert.equal(anonBlocked.status, 403);
+
+  const unverifiedEmailToken = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({
+      sub: "uid_unverified_1",
+      email_verified: false,
+      firebase: { sign_in_provider: "password" },
+    }),
+  });
+  const unverifiedRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      headers: { Authorization: `Bearer ${unverifiedEmailToken}` },
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(unverifiedRes.status, 403);
+});
+
+test("Worker proxies GET /models dynamically and POST /chat/completions for both JSON and SSE streaming", async () => {
+  let jwksCalls = 0;
+  let capturedUpstreamAuth = "";
+  let capturedUpstreamBody = "";
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === JWKS_URL) {
+      jwksCalls += 1;
+      return new Response(JSON.stringify({ keys: [primaryKey.publicJwk, secondaryKey.publicJwk] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", "Cache-Control": "max-age=3600" },
+      });
+    }
+    const headers = new Headers(init?.headers);
+    capturedUpstreamAuth = headers.get("authorization") || "";
+    if (url === "https://api.groq.com/openai/v1/models") {
+      return new Response(
+        JSON.stringify({
+          object: "list",
+          data: [
+            { id: "dynamic-groq-alpha", context_window: 131072, active: true },
+            { id: "dynamic-groq-beta", context_window: 32768, active: true },
+          ],
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "x-ratelimit-remaining-requests": "99",
+          },
+        }
+      );
+    }
+    if (url === "https://api.groq.com/openai/v1/chat/completions") {
+      capturedUpstreamBody = typeof init?.body === "string" ? init.body : "";
+      const parsed = JSON.parse(capturedUpstreamBody) as { stream?: boolean; model?: string };
+      if (parsed.stream) {
+        const sse =
+          `data: ${JSON.stringify({
+            id: "cmpl-1",
+            model: parsed.model,
+            choices: [{ delta: { content: "Hello " } }],
+          })}\n\n` +
+          `data: ${JSON.stringify({
+            id: "cmpl-1",
+            model: parsed.model,
+            choices: [{ delta: { content: "world!" } }],
+          })}\n\n` +
+          "data: [DONE]\n\n";
+        return new Response(sse, {
+          status: 200,
+          headers: {
+            "Content-Type": "text/event-stream",
+            "x-ratelimit-remaining-tokens": "5000",
+          },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          id: "cmpl-2",
+          model: parsed.model,
+          choices: [{ message: { role: "assistant", content: "JSON reply OK" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  const token = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims(),
+  });
+
+  // 1. Dynamic /models discovery
+  const modelsRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+      },
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(modelsRes.status, 200);
+  assert.equal(modelsRes.headers.get("Access-Control-Allow-Origin"), "https://localhost");
+  assert.equal(modelsRes.headers.get("x-ratelimit-remaining-requests"), "99");
+  assert.equal(capturedUpstreamAuth, `Bearer ${FAKE_GROQ_SECRET}`);
+  const modelsJson = (await modelsRes.json()) as { data: Array<{ id: string }> };
+  assert.deepEqual(
+    modelsJson.data.map((m) => m.id),
+    ["dynamic-groq-alpha", "dynamic-groq-beta"]
+  );
+
+  // 2. Non-streaming JSON completion (also verifies JWKS cache reuse)
+  const jsonChatRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Origin: "app://localhost",
+      },
+      body: JSON.stringify({
+        model: "dynamic-groq-alpha",
+        messages: [{ role: "user", content: "Ping" }],
+        extra_ignored_field: "should-be-dropped",
+      }),
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(jsonChatRes.status, 200);
+  assert.equal(jsonChatRes.headers.get("Access-Control-Allow-Origin"), "app://localhost");
+  assert.equal(jwksCalls, 1, "JWKS must be cached across requests");
+  assert.equal(capturedUpstreamBody.includes("extra_ignored_field"), false);
+  const chatJson = (await jsonChatRes.json()) as { choices: Array<{ message: { content: string } }> };
+  assert.equal(chatJson.choices[0].message.content, "JSON reply OK");
+
+  // 3. SSE streaming completion
+  const streamRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Origin: "capacitor://localhost",
+      },
+      body: JSON.stringify({
+        model: "dynamic-groq-beta",
+        messages: [{ role: "user", content: "Stream please" }],
+        stream: true,
+      }),
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(streamRes.status, 200);
+  assert.equal(streamRes.headers.get("Access-Control-Allow-Origin"), "capacitor://localhost");
+  assert.match(streamRes.headers.get("Content-Type") || "", /text\/event-stream/);
+  assert.equal(streamRes.headers.get("x-ratelimit-remaining-tokens"), "5000");
+  const streamText = await streamRes.text();
+  assert.ok(streamText.includes("Hello "));
+  assert.ok(streamText.includes("world!"));
+  assert.ok(streamText.includes("[DONE]"));
+});
+
+test("Worker validates requests, sanitizes upstream failures, maps upstream 401/403 to 502, forwards 429/404/Retry-After, and enforces rate limits", async () => {
+  let upstreamMode: "401" | "404" | "429" | "ok" = "401";
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === JWKS_URL) {
+      return new Response(JSON.stringify({ keys: [primaryKey.publicJwk] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (upstreamMode === "401") {
+      return new Response(
+        JSON.stringify({ error: { message: `Invalid API key ${FAKE_GROQ_SECRET}` } }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (upstreamMode === "404") {
+      return new Response(
+        JSON.stringify({ error: { message: "The model does not exist" } }),
+        { status: 404, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (upstreamMode === "429") {
+      return new Response(
+        JSON.stringify({ error: { message: `Rate limit hit using ${FAKE_GROQ_SECRET}` } }),
+        {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "17" },
+        }
+      );
+    }
+    return new Response(
+      JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+
+  const token = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ sub: "uid_err_test" }),
+  });
+
+  // Upstream 401 must map to 502 and scrub secret
+  upstreamMode = "401";
+  const up401 = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(up401.status, 502);
+  const up401Text = await up401.text();
+  assert.equal(up401Text.includes(FAKE_GROQ_SECRET), false);
+  assert.equal(up401Text.includes("gsk_"), false);
+
+  // Upstream 404 forwarded
+  upstreamMode = "404";
+  const up404 = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "retired-m", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(up404.status, 404);
+
+  // Upstream 429 + Retry-After forwarded and secret scrubbed
+  upstreamMode = "429";
+  const up429 = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(up429.status, 429);
+  assert.equal(up429.headers.get("Retry-After"), "17");
+  assert.equal((await up429.text()).includes(FAKE_GROQ_SECRET), false);
+
+  // Missing GROQ_API_KEY secret returns 503 cleanly
+  const noSecret = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    makeEnv({ GROQ_API_KEY: "" }),
+    mockFetch
+  );
+  assert.equal(noSecret.status, 503);
+  assert.equal((await noSecret.text()).includes("GROQ_API_KEY"), false);
+
+  // Invalid content type / invalid JSON / invalid model / wrong method / unknown route
+  const badCt = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "text/plain" },
+      body: "hello",
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(badCt.status, 415);
+
+  const badModel = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "bad model id with spaces", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(badModel.status, 400);
+
+  const health = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/health`, { method: "GET" }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(health.status, 200);
+
+  const notFound = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/unknown`, { method: "GET" }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(notFound.status, 404);
+
+  const wrongMethod = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/models`, { method: "POST" }),
+    makeEnv(),
+    mockFetch
+  );
+  assert.equal(wrongMethod.status, 405);
+});

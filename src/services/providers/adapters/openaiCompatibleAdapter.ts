@@ -115,6 +115,155 @@ export function buildOpenAIMessageContent(
   return textContent;
 }
 
+export interface OpenAIModelsPayload {
+  data?: Array<{
+    id?: string;
+    owned_by?: string;
+    context_window?: number;
+    context_length?: number;
+    active?: boolean;
+    architecture?: {
+      input_modalities?: string[];
+      output_modalities?: string[];
+    };
+    input_modalities?: string[];
+    output_modalities?: string[];
+    supported_parameters?: string[];
+    capabilities?: Partial<{
+      chat: boolean;
+      reasoning: boolean;
+      vision: boolean;
+      image_generation: boolean;
+      image_editing: boolean;
+      document_analysis: boolean;
+      stt: boolean;
+      tts: boolean;
+      realtime_voice: boolean;
+      video: boolean;
+      embeddings: boolean;
+      streaming: boolean;
+    }>;
+  }>;
+}
+
+export function parseOpenAICompatibleModelsPayload(params: {
+  payload: OpenAIModelsPayload;
+  providerType: BuiltInProviderId;
+  providerInstanceId?: string;
+}): UniversalModelRecord[] {
+  const items = Array.isArray(params.payload?.data) ? params.payload.data : [];
+  return items
+    .filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0 && m.active !== false)
+    .map((m) => {
+      const id = m.id!.trim();
+      const lower = id.toLowerCase();
+      const inputModsRaw = m.architecture?.input_modalities || m.input_modalities;
+      const outputModsRaw = m.architecture?.output_modalities || m.output_modalities;
+      const inputMods = Array.isArray(inputModsRaw)
+        ? inputModsRaw.map((x) => String(x).toLowerCase())
+        : undefined;
+      const outputMods = Array.isArray(outputModsRaw)
+        ? outputModsRaw.map((x) => String(x).toLowerCase())
+        : undefined;
+      const explicitCaps = m.capabilities;
+      const supportedParams = Array.isArray(m.supported_parameters)
+        ? m.supported_parameters.map((x) => String(x).toLowerCase())
+        : undefined;
+
+      const isImageGen =
+        explicitCaps?.image_generation ??
+        (outputMods
+          ? outputMods.includes("image")
+          : lower.includes("dall-e") ||
+            lower.includes("gpt-image") ||
+            lower.includes("flux") ||
+            lower.includes("stable-diffusion") ||
+            lower.includes("sdxl"));
+      const isStt =
+        explicitCaps?.stt ??
+        (lower.includes("whisper") || lower.includes("transcribe"));
+      const isTts =
+        explicitCaps?.tts ??
+        (lower.includes("tts") || lower.includes("orpheus") || lower.includes("playai"));
+      const isRealtime =
+        explicitCaps?.realtime_voice ?? lower.includes("realtime");
+      const isEmbed =
+        explicitCaps?.embeddings ??
+        (outputMods
+          ? outputMods.includes("embeddings")
+          : lower.includes("embed") || lower.includes("bge-"));
+      const isChat =
+        explicitCaps?.chat ??
+        (outputMods
+          ? outputMods.includes("text") && !isEmbed
+          : !isImageGen &&
+            !isStt &&
+            !isTts &&
+            !isEmbed &&
+            !isRealtime &&
+            !isOpenAIIncompatibleChatToken(lower));
+      // Unknown vision/document/reasoning modalities default to false unless metadata or verified provider tokens indicate support
+      const isVision =
+        explicitCaps?.vision ??
+        (inputMods
+          ? inputMods.includes("image")
+          : isChat &&
+            (lower.includes("vision") ||
+              lower.includes("4o") ||
+              lower.includes("4.1") ||
+              lower.includes("4.5") ||
+              lower.includes("pixtral") ||
+              lower.includes("llama-4") ||
+              lower.includes("-vl")));
+      const isReasoning =
+        explicitCaps?.reasoning ??
+        (supportedParams
+          ? supportedParams.includes("reasoning") ||
+            supportedParams.includes("include_reasoning")
+          : isChat && isOpenAIReasoningModel(lower));
+      const isDocAnalysis =
+        explicitCaps?.document_analysis ??
+        (inputMods ? inputMods.includes("file") || inputMods.includes("pdf") : false);
+      const isStreaming = explicitCaps?.streaming ?? isChat;
+      const isVideo =
+        explicitCaps?.video ??
+        (inputMods ? inputMods.includes("video") : false);
+
+      return {
+        id,
+        displayName: id,
+        providerType: params.providerType,
+        providerInstanceId: params.providerInstanceId,
+        contextWindow: m.context_window || m.context_length,
+        capabilities: {
+          chat: Boolean(isChat),
+          reasoning: Boolean(isReasoning),
+          image_generation: Boolean(isImageGen),
+          image_understanding: Boolean(isVision),
+          image_editing: Boolean(explicitCaps?.image_editing ?? false),
+          vision: Boolean(isVision),
+          stt: Boolean(isStt),
+          tts: Boolean(isTts),
+          realtime_voice: Boolean(isRealtime),
+          video: Boolean(isVideo),
+          embeddings: Boolean(isEmbed),
+          document_analysis: Boolean(isDocAnalysis),
+          streaming: Boolean(isStreaming),
+        },
+        pricingTier: lower.includes(":free") ? "free" : "unknown",
+        inputModalities:
+          inputMods ||
+          (isVision ? ["text", "image"] : isStt ? ["audio"] : ["text"]),
+        outputModalities:
+          outputMods ||
+          (isImageGen ? ["image"] : isEmbed ? ["embeddings"] : ["text"]),
+        discovered: true,
+        source: "discovered",
+        isAvailable: true,
+      } satisfies UniversalModelRecord;
+    });
+}
+
 export async function discoverOpenAICompatibleModels(params: {
   baseUrl: string;
   apiKey?: string;
@@ -143,36 +292,7 @@ export async function discoverOpenAICompatibleModels(params: {
       signal,
     });
 
-    const payload = (await res.json().catch(() => ({}))) as {
-      data?: Array<{
-        id?: string;
-        owned_by?: string;
-        context_window?: number;
-        context_length?: number;
-        active?: boolean;
-        architecture?: {
-          input_modalities?: string[];
-          output_modalities?: string[];
-        };
-        input_modalities?: string[];
-        output_modalities?: string[];
-        supported_parameters?: string[];
-        capabilities?: Partial<{
-          chat: boolean;
-          reasoning: boolean;
-          vision: boolean;
-          image_generation: boolean;
-          image_editing: boolean;
-          document_analysis: boolean;
-          stt: boolean;
-          tts: boolean;
-          realtime_voice: boolean;
-          video: boolean;
-          embeddings: boolean;
-          streaming: boolean;
-        }>;
-      }>;
-    };
+    const payload = (await res.json().catch(() => ({}))) as OpenAIModelsPayload;
 
     if (!res.ok) {
       throw buildProviderError(
@@ -184,117 +304,11 @@ export async function discoverOpenAICompatibleModels(params: {
       );
     }
 
-    const items = Array.isArray(payload.data) ? payload.data : [];
-    return items
-      .filter((m) => m && typeof m.id === "string" && m.id.trim().length > 0 && m.active !== false)
-      .map((m) => {
-        const id = m.id!.trim();
-        const lower = id.toLowerCase();
-        const inputModsRaw = m.architecture?.input_modalities || m.input_modalities;
-        const outputModsRaw = m.architecture?.output_modalities || m.output_modalities;
-        const inputMods = Array.isArray(inputModsRaw)
-          ? inputModsRaw.map((x) => String(x).toLowerCase())
-          : undefined;
-        const outputMods = Array.isArray(outputModsRaw)
-          ? outputModsRaw.map((x) => String(x).toLowerCase())
-          : undefined;
-        const explicitCaps = m.capabilities;
-        const supportedParams = Array.isArray(m.supported_parameters)
-          ? m.supported_parameters.map((x) => String(x).toLowerCase())
-          : undefined;
-
-        const isImageGen =
-          explicitCaps?.image_generation ??
-          (outputMods
-            ? outputMods.includes("image")
-            : lower.includes("dall-e") ||
-              lower.includes("gpt-image") ||
-              lower.includes("flux") ||
-              lower.includes("stable-diffusion") ||
-              lower.includes("sdxl"));
-        const isStt =
-          explicitCaps?.stt ??
-          (lower.includes("whisper") || lower.includes("transcribe"));
-        const isTts =
-          explicitCaps?.tts ??
-          (lower.includes("tts") || lower.includes("orpheus") || lower.includes("playai"));
-        const isRealtime =
-          explicitCaps?.realtime_voice ?? lower.includes("realtime");
-        const isEmbed =
-          explicitCaps?.embeddings ??
-          (outputMods
-            ? outputMods.includes("embeddings")
-            : lower.includes("embed") || lower.includes("bge-"));
-        const isChat =
-          explicitCaps?.chat ??
-          (outputMods
-            ? outputMods.includes("text") && !isEmbed
-            : !isImageGen &&
-              !isStt &&
-              !isTts &&
-              !isEmbed &&
-              !isRealtime &&
-              !isOpenAIIncompatibleChatToken(lower));
-        // Unknown vision/document/reasoning modalities default to false unless metadata or verified provider tokens indicate support
-        const isVision =
-          explicitCaps?.vision ??
-          (inputMods
-            ? inputMods.includes("image")
-            : isChat &&
-              (lower.includes("vision") ||
-                lower.includes("4o") ||
-                lower.includes("4.1") ||
-                lower.includes("4.5") ||
-                lower.includes("pixtral") ||
-                lower.includes("llama-4") ||
-                lower.includes("-vl")));
-        const isReasoning =
-          explicitCaps?.reasoning ??
-          (supportedParams
-            ? supportedParams.includes("reasoning") ||
-              supportedParams.includes("include_reasoning")
-            : isChat && isOpenAIReasoningModel(lower));
-        const isDocAnalysis =
-          explicitCaps?.document_analysis ??
-          (inputMods ? inputMods.includes("file") || inputMods.includes("pdf") : false);
-        const isStreaming = explicitCaps?.streaming ?? isChat;
-        const isVideo =
-          explicitCaps?.video ??
-          (inputMods ? inputMods.includes("video") : false);
-
-        return {
-          id,
-          displayName: id,
-          providerType: params.providerType,
-          providerInstanceId: params.providerInstanceId,
-          contextWindow: m.context_window || m.context_length,
-          capabilities: {
-            chat: Boolean(isChat),
-            reasoning: Boolean(isReasoning),
-            image_generation: Boolean(isImageGen),
-            image_understanding: Boolean(isVision),
-            image_editing: Boolean(explicitCaps?.image_editing ?? false),
-            vision: Boolean(isVision),
-            stt: Boolean(isStt),
-            tts: Boolean(isTts),
-            realtime_voice: Boolean(isRealtime),
-            video: Boolean(isVideo),
-            embeddings: Boolean(isEmbed),
-            document_analysis: Boolean(isDocAnalysis),
-            streaming: Boolean(isStreaming),
-          },
-          pricingTier: lower.includes(":free") ? "free" : "unknown",
-          inputModalities:
-            inputMods ||
-            (isVision ? ["text", "image"] : isStt ? ["audio"] : ["text"]),
-          outputModalities:
-            outputMods ||
-            (isImageGen ? ["image"] : isEmbed ? ["embeddings"] : ["text"]),
-          discovered: true,
-          source: "discovered",
-          isAvailable: true,
-        } satisfies UniversalModelRecord;
-      });
+    return parseOpenAICompatibleModelsPayload({
+      payload,
+      providerType: params.providerType,
+      providerInstanceId: params.providerInstanceId,
+    });
   } finally {
     cleanup();
   }

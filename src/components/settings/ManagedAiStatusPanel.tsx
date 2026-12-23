@@ -248,7 +248,7 @@ export function ManagedAiStatusPanel({
             JARVIS Managed AI automatically routes your task across app-managed services without requiring your own API keys.
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
-            {status.note} Because this app runs directly on your device without a mandatory remote server, built-in limits are best-effort and credentials bundled into a client release can be inspected by advanced users.
+            {status.note} When backed by the JARVIS remote Worker, upstream provider credentials remain strictly server-side and are never stored on your device. Built-in device usage limits remain best-effort allowances.
           </p>
         </div>
       </div>

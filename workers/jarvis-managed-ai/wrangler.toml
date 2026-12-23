@@ -1,0 +1,13 @@
+name = "jarvis-managed-ai"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0699154599"
+ALLOW_ANONYMOUS_USERS = "true"
+
+# Required Cloudflare Worker Secret (DO NOT put in this file):
+#   npx wrangler secret put GROQ_API_KEY
+#
+# Optional non-secret comma-separated extra web origins:
+#   ALLOWED_CORS_ORIGINS = "https://your-custom-domain.example"

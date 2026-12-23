@@ -116,6 +116,16 @@ jobs:
           echo "Verified web build output in '${WEB_DIR}/':"
           ls -lh "${WEB_DIR}/index.html" "${WEB_DIR}/assets/"
 
+      - name: Verify compiled web bundle contains no Groq secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -rnIE 'gsk_[A-Za-z0-9]{20,}|VITE_MANAGED_GROQ_KEY_' dist/; then
+            echo "::error::Secret-leak check failed: found a Groq API key literal or VITE_MANAGED_GROQ_KEY_ reference in dist/."
+            exit 1
+          fi
+          echo "Secret-leak check passed: no Groq API key literals or VITE_MANAGED_GROQ_KEY_ references found in dist/."
+
       - name: Sync Capacitor Android assets and plugins
         shell: bash
         run: |

@@ -566,6 +566,7 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
     const resOr = await executeNeuralRequest({
       uid: UID,
       threadId: "thr_routing_e2e",
+      executionMode: "personal",
       messages: [
         { id: "u1", role: "user", content: "Explain event loop briefly.", timestamp: "10:00" },
       ],
@@ -579,6 +580,7 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
     const resGroqReasoning = await executeNeuralRequest({
       uid: UID,
       threadId: "thr_routing_e2e",
+      executionMode: "personal",
       messages: [
         { id: "u2", role: "user", content: "Compare Mutex vs Semaphore.", timestamp: "10:01" },
       ],

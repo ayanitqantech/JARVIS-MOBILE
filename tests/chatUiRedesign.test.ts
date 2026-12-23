@@ -151,6 +151,7 @@ describe("ChatGPT-Inspired Redesign & Image Generation UI Removal", () => {
       const result = await executeNeuralRequest({
         uid: UID,
         threadId: "thr_no_img_gen",
+        executionMode: "personal",
         messages: [
           {
             id: "u1",

@@ -33,6 +33,8 @@ export interface ManagedProviderConfig {
   providerId: BuiltInProviderId;
   protocol: ApiProtocolId;
   baseUrl: string;
+  /** "worker" delegates authentication and upstream API keys to the remote Cloudflare Worker. */
+  authMode?: "key_slots" | "worker";
   accountId?: string;
   enabled: boolean;
   priority: number;
@@ -201,12 +203,35 @@ function buildSlotsFromEnv(prefix: string): ManagedKeySlotConfig[] {
   return slots;
 }
 
+function normalizeManagedWorkerUrl(raw: string): string {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalDevHost =
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "[::1]";
+    if (parsed.protocol === "https:") {
+      return trimmed;
+    }
+    if (parsed.protocol === "http:" && isLocalDevHost) {
+      return trimmed;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
 let testProvidersOverride: ManagedProviderConfig[] | null = null;
 let testLimitsOverride: Partial<ManagedUsageLimitsConfig> | null = null;
+let testWorkerUrlOverride: string | null | undefined = undefined;
 
 export function setManagedConfigOverridesForTests(overrides: {
   providers?: ManagedProviderConfig[] | null;
   limits?: Partial<ManagedUsageLimitsConfig> | null;
+  workerUrl?: string | null;
 }): void {
   if ("providers" in overrides) {
     testProvidersOverride = overrides.providers ?? null;
@@ -214,6 +239,36 @@ export function setManagedConfigOverridesForTests(overrides: {
   if ("limits" in overrides) {
     testLimitsOverride = overrides.limits ?? null;
   }
+  if ("workerUrl" in overrides) {
+    testWorkerUrlOverride = overrides.workerUrl;
+  }
+}
+
+/**
+ * Public, non-secret deployed Cloudflare Worker endpoint for JARVIS Managed AI.
+ * GROQ_API_KEY stays strictly inside Cloudflare Worker Secrets.
+ */
+export const DEFAULT_MANAGED_WORKER_URL =
+  "https://jarvis-managed-ai.ajmainadilyt.workers.dev";
+
+/**
+ * Resolves the public Cloudflare Worker base URL for Managed AI.
+ * Checks VITE_MANAGED_AI_WORKER_URL first, then VITE_API_BASE_URL, then the
+ * deployed default Worker URL. Never contains API keys or secrets.
+ */
+export function getManagedWorkerUrl(): string {
+  if (testWorkerUrlOverride !== undefined) {
+    return normalizeManagedWorkerUrl(testWorkerUrlOverride || "");
+  }
+  const explicitWorker = readBuildEnv("VITE_MANAGED_AI_WORKER_URL");
+  if (explicitWorker.trim()) {
+    return normalizeManagedWorkerUrl(explicitWorker);
+  }
+  const apiBase = readBuildEnv("VITE_API_BASE_URL");
+  if (apiBase.trim()) {
+    return normalizeManagedWorkerUrl(apiBase);
+  }
+  return normalizeManagedWorkerUrl(DEFAULT_MANAGED_WORKER_URL);
 }
 
 export function getManagedUsageLimits(): ManagedUsageLimitsConfig {
@@ -229,23 +284,29 @@ export function getManagedProviderConfigs(): ManagedProviderConfig[] {
       .filter((p) => p.enabled)
       .map((p) => ({
         ...p,
-        keySlots: p.keySlots
-          .filter((s) => s.enabled && decodeManagedKeyValue(s.rawOrObfuscatedKey).length > 0)
-          .slice(0, MAX_MANAGED_KEY_SLOTS)
-          .sort((a, b) => a.priority - b.priority),
+        keySlots:
+          p.authMode === "worker"
+            ? []
+            : p.keySlots
+                .filter((s) => s.enabled && decodeManagedKeyValue(s.rawOrObfuscatedKey).length > 0)
+                .slice(0, MAX_MANAGED_KEY_SLOTS)
+                .sort((a, b) => a.priority - b.priority),
       }))
+      .filter((p) => (p.authMode === "worker" && Boolean(p.baseUrl)) || p.keySlots.length > 0)
       .sort((a, b) => a.priority - b.priority);
   }
 
+  const workerUrl = getManagedWorkerUrl();
   const defaults: ManagedProviderConfig[] = [
     {
       providerId: "groq",
       protocol: "openai_chat",
-      baseUrl: "https://api.groq.com/openai/v1",
-      enabled: true,
+      baseUrl: workerUrl,
+      authMode: "worker",
+      enabled: Boolean(workerUrl),
       priority: 1,
       capabilities: { chat: true, reasoning: true, vision: true, image_understanding: true, stt: true },
-      keySlots: buildSlotsFromEnv("VITE_MANAGED_GROQ"),
+      keySlots: [],
     },
     {
       providerId: "gemini",
@@ -399,21 +460,26 @@ export function getManagedProviderConfigs(): ManagedProviderConfig[] {
     .filter((p) => p.enabled && p.baseUrl)
     .map((p) => ({
       ...p,
-      keySlots: p.keySlots
-        .filter((s) => s.enabled && decodeManagedKeyValue(s.rawOrObfuscatedKey).length > 0)
-        .slice(0, MAX_MANAGED_KEY_SLOTS)
-        .sort((a, b) => a.priority - b.priority),
+      keySlots:
+        p.authMode === "worker"
+          ? []
+          : p.keySlots
+              .filter((s) => s.enabled && decodeManagedKeyValue(s.rawOrObfuscatedKey).length > 0)
+              .slice(0, MAX_MANAGED_KEY_SLOTS)
+              .sort((a, b) => a.priority - b.priority),
     }))
-    .filter((p) => p.keySlots.length > 0)
+    .filter((p) => (p.authMode === "worker" && Boolean(p.baseUrl)) || p.keySlots.length > 0)
     .sort((a, b) => a.priority - b.priority);
 }
 
 /**
- * Returns whether at least one managed provider has a usable bundled credential.
- * Exposes NO keys, slot counts, or provider identifiers.
+ * Returns whether at least one managed backend (Worker endpoint or legacy slot)
+ * is configured. Exposes NO keys, slot counts, or provider identifiers.
  */
 export function isManagedAiConfigured(): boolean {
-  return getManagedProviderConfigs().some((p) => p.keySlots.length > 0);
+  return getManagedProviderConfigs().some(
+    (p) => (p.authMode === "worker" && Boolean(p.baseUrl)) || p.keySlots.length > 0
+  );
 }
 
 /**
