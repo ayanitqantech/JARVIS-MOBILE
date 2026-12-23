@@ -49,6 +49,11 @@ const VISION_OVERRIDE_EXCLUSIONS: RegExp[] = [
   /(?:কী\s+আছে|বুঝিয়ে\s+দাও|ব্যাখ্যা\s+করো|পড়ে\s+দাও|তুলনা\s+করো|সমাধান\s+করো|লেখা\s+বের\s+করো)/u,
 ];
 
+const REASONING_INTENT_PATTERNS: RegExp[] = [
+  /\b(prove|theorem|derive|step[- ]by[- ]step\s+(?:proof|solution|reasoning|derivation|analysis)|time\s+complexity|space\s+complexity|big[- ]o|system\s+design|trade[- ]?offs?|root\s+cause|debug\s+this\s+race\s+condition|architecture\s+review|formal\s+verification|algorithm\s+to\s+solve|solve\s+this\s+(?:math|equation|integral|puzzle|logic))\b/i,
+  /\b(compare\s+.+\s+and\s+.+\s+in\s+depth|deep\s+analysis|think\s+carefully|reason\s+through)\b/i,
+];
+
 export function classifyRequest(params: {
   prompt: string;
   attachments?: ChatAttachment[];
@@ -215,9 +220,12 @@ export function classifyRequest(params: {
     };
   }
 
+  const autoReasoningCue =
+    reasoningMode || REASONING_INTENT_PATTERNS.some((re) => re.test(trimmed));
+
   return {
     type: "chat",
-    requiredCapability: reasoningMode ? "reasoning" : "text_chat",
+    requiredCapability: autoReasoningCue ? "reasoning" : "text_chat",
     hasImages: false,
     hasBinaryPdf: false,
     hasTextDocuments: false,

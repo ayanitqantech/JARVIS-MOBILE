@@ -50,6 +50,7 @@ import {
 } from "../services/sync/cloudSyncService";
 import type {
   AccentColorPreset,
+  AiExecutionMode,
   AssistantSettings,
   AuthenticatedUser,
   CapabilityDefaultsMap,
@@ -83,6 +84,8 @@ interface SettingsViewProps {
   providersError: string | null;
   providersLoaded: boolean;
   capabilityDefaults?: CapabilityDefaultsMap;
+  executionMode?: AiExecutionMode;
+  onChangeExecutionMode?: (mode: AiExecutionMode) => void;
   section: SettingsSection;
   threadCount: number;
   isSpeaking: boolean;
@@ -128,6 +131,8 @@ export function SettingsView({
   onChangeAccentColor,
   providers,
   capabilityDefaults,
+  executionMode,
+  onChangeExecutionMode,
   section,
   threadCount,
   isSpeaking,
@@ -247,11 +252,14 @@ export function SettingsView({
     {
       id: "ai_provider",
       label: "AI Providers & Models",
-      subtitle: capabilityDefaults
-        ? `Chat: ${capabilityDefaults.chat.providerInstanceId} · Image: ${capabilityDefaults.image_generation.providerInstanceId}`
-        : activeProviderView
-          ? `Active: ${activeProviderView.name}`
-          : "All providers, OpenRouter, custom endpoints & capability defaults",
+      subtitle:
+        executionMode === "managed"
+          ? "JARVIS AI (Managed) · Automatic routing"
+          : capabilityDefaults
+            ? `Personal AI (BYOK) · Chat: ${capabilityDefaults.chat.providerInstanceId}`
+            : activeProviderView
+              ? `Personal AI (BYOK) · ${activeProviderView.name}`
+              : "JARVIS AI & Personal BYOK providers, gateways and limits",
       icon: KeyRound,
     },
     {
@@ -512,7 +520,9 @@ export function SettingsView({
 
             <ApiManagementHub
               uid={user.uid}
+              executionMode={executionMode}
               closeModalRef={universalModalCloseRef}
+              onModeChanged={onChangeExecutionMode}
               onStateChanged={() => {
                 void onRetryProviders();
                 onUniversalStateChanged?.();

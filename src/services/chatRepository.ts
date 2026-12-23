@@ -403,12 +403,13 @@ export async function requestChatCompletion(params: {
   imageQuality?: ImageQualityTier;
   numberOfImages?: number;
   reasoningMode?: boolean;
+  executionMode?: "managed" | "personal";
   overrideProviderInstanceId?: string;
   overrideModelId?: string;
   voiceMode?: boolean;
   signal?: AbortSignal;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
-}): Promise<ChatCompletionResult> {
+}): Promise<ChatCompletionResult & { executionMode?: "managed" | "personal" }> {
   const res = await executeNeuralRequest({
     uid: params.uid,
     threadId: params.threadId,
@@ -424,6 +425,7 @@ export async function requestChatCompletion(params: {
     imageQuality: params.imageQuality,
     numberOfImages: params.numberOfImages,
     reasoningMode: params.reasoningMode,
+    executionMode: params.executionMode,
     overrideProviderInstanceId: params.overrideProviderInstanceId,
     overrideModelId: params.overrideModelId,
     voiceMode: params.voiceMode,
@@ -435,6 +437,7 @@ export async function requestChatCompletion(params: {
     reply: res.reply,
     providerId: res.providerId,
     modelId: res.modelId,
+    executionMode: res.executionMode,
     capability: res.requiredCapability,
     memoriesUsed: res.disclosure.memoriesInjected,
     fallbackUsed: res.fallbackUsed,

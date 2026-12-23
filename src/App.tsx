@@ -40,6 +40,7 @@ import {
 import {
   applyDocumentColorMode,
   getAccentColor,
+  getAiExecutionMode,
   getCapabilityDefaults,
   getImageFileSettings,
   getSignOutRetentionPolicy,
@@ -47,10 +48,12 @@ import {
   getVoiceApiSettings,
   hydrateAccountStoreFromNative,
   saveAccentColor,
+  saveAiExecutionMode,
   saveUiColorMode,
   wipeUidAccountData,
   type UiColorMode,
 } from "./services/localAccountStore";
+import { isManagedAiConfigured } from "./services/managed/managedConfig";
 import {
   clearAllDurableLocalData,
   deleteLocalConversation,
@@ -105,6 +108,7 @@ import {
 } from "./services/voiceService";
 import type {
   AccentColorPreset,
+  AiExecutionMode,
   AssistantSettings,
   AuthenticatedUser,
   AuthScreen,
@@ -184,6 +188,9 @@ export default function App() {
   const [capabilityDefaults, setCapabilityDefaults] = useState<
     CapabilityDefaultsMap | undefined
   >(undefined);
+  const [aiExecutionMode, setAiExecutionMode] = useState<AiExecutionMode>(() =>
+    isManagedAiConfigured() ? "managed" : "personal"
+  );
   const [chatProviderOverride, setChatProviderOverride] = useState("");
   const [chatModelOverride, setChatModelOverride] = useState("");
   const [chatReasoningMode, setChatReasoningMode] = useState(false);
@@ -315,6 +322,10 @@ export default function App() {
         setAuthSessionNotice(null);
         setVoiceApiSettings(getVoiceApiSettings(activeUid));
         setImageFileSettings(getImageFileSettings(activeUid));
+        setAiExecutionMode(
+          getAiExecutionMode(activeUid) ??
+            (isManagedAiConfigured() ? "managed" : "personal")
+        );
         setTokenReadyUid(activeUid);
       })
       .catch(() => {
@@ -439,6 +450,10 @@ export default function App() {
       setVoiceApiSettings(getVoiceApiSettings(activeUid));
       setImageFileSettings(getImageFileSettings(activeUid));
       setCapabilityDefaults(getCapabilityDefaults(activeUid));
+      setAiExecutionMode(
+        getAiExecutionMode(activeUid) ??
+          (isManagedAiConfigured() ? "managed" : "personal")
+      );
     } else {
       setColorMode(getUiColorMode(null));
       setAccentColor(getAccentColor(null));
@@ -446,6 +461,7 @@ export default function App() {
       setImageFileSettings(DEFAULT_IMAGE_FILE_SETTINGS);
       setUniversalProviders([]);
       setCapabilityDefaults(undefined);
+      setAiExecutionMode(isManagedAiConfigured() ? "managed" : "personal");
       setChatProviderOverride("");
       setChatModelOverride("");
       setChatReasoningMode(false);
@@ -701,6 +717,21 @@ export default function App() {
     clearTrailingThreadErrors(activeThreadId);
   }, [activeThreadId, clearTrailingThreadErrors]);
 
+  const handleChangeAiExecutionMode = useCallback(
+    (nextMode: AiExecutionMode) => {
+      if (activeUid) {
+        saveAiExecutionMode(activeUid, nextMode);
+      }
+      setAiExecutionMode(nextMode);
+      if (nextMode === "managed") {
+        setChatProviderOverride("");
+        setChatModelOverride("");
+      }
+      clearTrailingThreadErrors(activeThreadId);
+    },
+    [activeUid, activeThreadId, clearTrailingThreadErrors]
+  );
+
   const handleUpdateSettings = useCallback(
     (patch: Partial<AssistantSettings>) => {
       if (patch.activeProvider && activeUid) {
@@ -750,16 +781,20 @@ export default function App() {
           ? { ...settings, activeProvider: resolvedProvider }
           : settings;
 
+        const isManagedTurn = aiExecutionMode === "managed";
         const result = await requestChatCompletion({
           uid: activeUid,
           threadId,
           messages: conversationHistory,
           settings: effectiveSettings,
+          executionMode: aiExecutionMode,
           pendingAttachments: options?.attachments,
           allowImplicitImageGen: false,
           reasoningMode: options?.reasoningMode,
-          overrideProviderInstanceId: options?.overrideProviderInstanceId,
-          overrideModelId: options?.overrideModelId,
+          overrideProviderInstanceId: isManagedTurn
+            ? undefined
+            : options?.overrideProviderInstanceId,
+          overrideModelId: isManagedTurn ? undefined : options?.overrideModelId,
           voiceMode: Boolean(options?.voiceOnly),
           signal: controller.signal,
           onStreamText: (accumulatedText) => {
@@ -850,15 +885,24 @@ export default function App() {
                 }))
               : undefined,
           neuralMeta: result.capability
-            ? {
-                providerLabel: `${providerDisplayName}${
-                  result.modelId ? ` (${result.modelId})` : ""
-                }`,
-                modelId: result.modelId,
-                capability: result.capability,
-                memoriesUsed: result.memoriesUsed || 0,
-                fallbackUsed: result.fallbackUsed,
-              }
+            ? result.executionMode === "managed" ||
+              result.providerId === "jarvis_managed"
+              ? {
+                  providerLabel: "JARVIS",
+                  modelId: "",
+                  capability: result.capability,
+                  memoriesUsed: result.memoriesUsed || 0,
+                  fallbackUsed: false,
+                }
+              : {
+                  providerLabel: result.modelId
+                    ? `JARVIS (${result.modelId})`
+                    : `JARVIS (${providerDisplayName})`,
+                  modelId: result.modelId,
+                  capability: result.capability,
+                  memoriesUsed: result.memoriesUsed || 0,
+                  fallbackUsed: result.fallbackUsed,
+                }
             : undefined,
         };
 
@@ -939,7 +983,7 @@ export default function App() {
         }
       }
     },
-    [activeUid, settings, universalProviders, appendEphemeral, removeEphemeral, handleSpeak]
+    [activeUid, aiExecutionMode, settings, universalProviders, appendEphemeral, removeEphemeral, handleSpeak]
   );
 
   const handleSendMessage = useCallback(
@@ -1649,6 +1693,8 @@ export default function App() {
                   messages={activeMessages}
                   activeThreadTitle={activeThreadTitle}
                   settings={settings}
+                  executionMode={aiExecutionMode}
+                  managedConfigured={isManagedAiConfigured()}
                   activeProviderInfo={activeProviderInfo}
                   universalProviders={universalProviders}
                   capabilityDefaults={capabilityDefaults}
@@ -1703,6 +1749,8 @@ export default function App() {
                   providersError={providersError}
                   providersLoaded={providersLoaded}
                   capabilityDefaults={capabilityDefaults}
+                  executionMode={aiExecutionMode}
+                  onChangeExecutionMode={handleChangeAiExecutionMode}
                   section={settingsSection}
                   threadCount={threads.length}
                   isSpeaking={isSpeaking}

@@ -715,3 +715,59 @@ export interface ProviderMigrationDiagnostics {
   }>;
   conflicts: CredentialMigrationConflict[];
 }
+
+export type AiExecutionMode = "managed" | "personal";
+
+export type ManagedSlotHealthStatus =
+  | "healthy"
+  | "invalid"
+  | "forbidden"
+  | "rate_limited"
+  | "cooldown"
+  | "error";
+
+export interface ManagedUsageLimitsConfig {
+  dailyRequests: number;
+  perChatRequests: number;
+  maxInputChars: number;
+  maxOutputChars: number;
+  dailyTotalChars: number;
+  cooldownMs: number;
+}
+
+export interface ManagedUsageSnapshot {
+  dateKey: string;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  inputChars: number;
+  outputChars: number;
+  totalChars: number;
+  perChatRequests: Record<string, number>;
+  lastRequestAtMs: number | null;
+}
+
+export interface PersonalUsageSnapshot {
+  dateKey: string;
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  inputChars: number;
+  outputChars: number;
+  totalChars: number;
+  lastRequestAtMs: number | null;
+}
+
+export interface ManagedPublicStatus {
+  mode: "managed";
+  available: boolean;
+  status: "ready" | "unconfigured" | "cooldown" | "limit_reached" | "degraded";
+  statusMessage: string;
+  limits: ManagedUsageLimitsConfig;
+  usage: ManagedUsageSnapshot;
+  remainingDailyRequests: number;
+  remainingDailyChars: number;
+  cooldownRemainingMs: number;
+  note: string;
+}
+

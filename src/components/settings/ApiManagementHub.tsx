@@ -15,6 +15,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Star,
   Trash2,
   WifiOff,
@@ -23,11 +24,15 @@ import {
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from "react";
 import { UNIVERSAL_PROVIDER_TEMPLATES } from "../../constants/jarvisDefaults";
 import {
+  getAiExecutionMode,
   getCapabilityDefaults,
   getRoutingPreferences,
+  saveAiExecutionMode,
   saveCapabilityDefaults,
   saveRoutingPreferences,
 } from "../../services/localAccountStore";
+import { isManagedAiConfigured } from "../../services/managed/managedConfig";
+import { getPersonalUsageSnapshot } from "../../services/managed/managedUsageService";
 import { openExternalUrl } from "../../services/platform/externalBrowser";
 import {
   getOfficialKeyUrl,
@@ -63,17 +68,21 @@ import {
 } from "../../services/providers/universalModelRegistry";
 import { isAutoModelSelection } from "../../services/routing/dynamicModelRouter";
 import type {
+  AiExecutionMode,
   BuiltInProviderId,
   CapabilityDefaultsMap,
   UniversalCapabilityKey,
   UniversalProviderInstance,
 } from "../../types/jarvis";
+import { ManagedAiStatusPanel } from "./ManagedAiStatusPanel";
 
 type HubTab = "providers" | "gateways" | "fallback" | "diagnostics";
 
 interface ApiManagementHubProps {
   uid: string;
+  executionMode?: AiExecutionMode;
   closeModalRef?: MutableRefObject<(() => boolean) | null>;
+  onModeChanged?: (mode: AiExecutionMode) => void;
   onStateChanged?: () => void;
 }
 
@@ -90,9 +99,18 @@ const CAPABILITY_LABELS: Array<{ key: UniversalCapabilityKey; label: string }> =
 
 export function ApiManagementHub({
   uid,
+  executionMode,
   closeModalRef,
+  onModeChanged,
   onStateChanged,
 }: ApiManagementHubProps) {
+  const resolveInitialMode = (): AiExecutionMode =>
+    executionMode ??
+    getAiExecutionMode(uid) ??
+    (isManagedAiConfigured() ? "managed" : "personal");
+
+  const [activeMode, setActiveMode] = useState<AiExecutionMode>(resolveInitialMode);
+  const [modeTab, setModeTab] = useState<AiExecutionMode>(resolveInitialMode);
   const [tab, setTab] = useState<HubTab>("providers");
   const [instances, setInstances] = useState<UniversalProviderInstance[]>([]);
   const [loading, setLoading] = useState(true);
@@ -148,6 +166,41 @@ export function ApiManagementHub({
   useEffect(() => {
     void reloadAll();
   }, [reloadAll]);
+
+  useEffect(() => {
+    if (executionMode) {
+      setActiveMode(executionMode);
+    }
+  }, [executionMode]);
+
+  const handleSelectExecutionMode = (nextMode: AiExecutionMode) => {
+    if (nextMode === "managed" && !isManagedAiConfigured()) {
+      setModeTab("managed");
+      setNotice({
+        kind: "err",
+        text: "JARVIS AI is not configured in this build. Use Personal AI (BYOK) with your own API key.",
+      });
+      return;
+    }
+    saveAiExecutionMode(uid, nextMode);
+    setActiveMode(nextMode);
+    setModeTab(nextMode);
+    setNotice({
+      kind: "ok",
+      text:
+        nextMode === "managed"
+          ? "Switched to JARVIS Managed AI."
+          : "Switched to Personal AI (BYOK).",
+    });
+    onModeChanged?.(nextMode);
+    onStateChanged?.();
+  };
+
+  const personalUsage = useMemo(
+    () => getPersonalUsageSnapshot(uid),
+    // Refresh count whenever instances/events reload
+    [uid, events.length, activeMode]
+  );
 
   useEffect(() => {
     if (!closeModalRef) return;
@@ -523,66 +576,138 @@ export function ApiManagementHub({
 
   return (
     <div className="space-y-4">
-      {/* Section Tabs (Strictly separated Providers vs Gateways vs Fallback vs Diagnostics) */}
-      <div className="grid grid-cols-4 gap-1 rounded-2xl border border-[#E5E7EB] bg-[#F1F5F9] p-1 dark:border-white/10 dark:bg-[#1E293B]">
-        {(
-          [
-            { id: "providers", label: "Providers", icon: KeyRound },
-            { id: "gateways", label: "Gateways", icon: Layers },
-            { id: "fallback", label: "Fallback", icon: RefreshCw },
-            { id: "diagnostics", label: "Health", icon: Activity },
-          ] as const
-        ).map(({ id, label, icon: Icon }) => {
-          const active = tab === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                setTab(id);
-                setNotice(null);
-              }}
-              className={`flex min-h-[40px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-semibold transition-all ${
-                active
-                  ? "bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#0F172A] dark:text-[var(--jarvis-accent-text)]"
-                  : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Inline Feedback Notice */}
-      {notice && (
-        <div
-          role="status"
-          className={`flex items-start justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
-            notice.kind === "ok"
-              ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
-              : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+      {/* Top-Level Dual-Mode Separation: JARVIS AI (Managed) vs Personal AI (BYOK) */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#E5E7EB] bg-[#F1F5F9] p-1 dark:border-white/10 dark:bg-[#1E293B]">
+        <button
+          type="button"
+          onClick={() => {
+            setModeTab("managed");
+            setNotice(null);
+          }}
+          className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold transition-all ${
+            modeTab === "managed"
+              ? "bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#0F172A] dark:text-[var(--jarvis-accent-text)]"
+              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
           }`}
         >
-          <span className="leading-relaxed">{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            aria-label="Dismiss message"
-            className="shrink-0 opacity-70 hover:opacity-100"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>JARVIS AI</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setModeTab("personal");
+            setNotice(null);
+          }}
+          className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold transition-all ${
+            modeTab === "personal"
+              ? "bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#0F172A] dark:text-[var(--jarvis-accent-text)]"
+              : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+          }`}
+        >
+          <KeyRound className="h-3.5 w-3.5" />
+          <span>Personal AI</span>
+        </button>
+      </div>
+
+      {modeTab === "managed" && (
+        <ManagedAiStatusPanel
+          uid={uid}
+          activeMode={activeMode}
+          onSelectMode={handleSelectExecutionMode}
+        />
       )}
 
-      {loading ? (
-        <div className="flex items-center justify-center py-10 text-xs text-slate-500 gap-2">
-          <Loader2 className="h-4 w-4 animate-spin text-[var(--jarvis-accent)]" />
-          Loading providers and gateways…
-        </div>
-      ) : null}
+      {modeTab === "personal" && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 dark:border-white/10 dark:bg-[#1E293B]">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                {activeMode === "personal"
+                  ? "Personal AI (BYOK) is active"
+                  : "Personal AI (BYOK) is inactive"}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Today: {personalUsage.totalRequests} req ·{" "}
+                {personalUsage.totalChars.toLocaleString()} chars (separate from JARVIS AI)
+              </p>
+            </div>
+            {activeMode !== "personal" ? (
+              <button
+                type="button"
+                onClick={() => handleSelectExecutionMode("personal")}
+                className="min-h-[38px] shrink-0 rounded-xl bg-[var(--jarvis-accent)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] transition-colors"
+              >
+                Use Personal AI
+              </button>
+            ) : (
+              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Active
+              </span>
+            )}
+          </div>
+
+          {/* Section Tabs (Strictly separated Providers vs Gateways vs Fallback vs Diagnostics) */}
+          <div className="grid grid-cols-4 gap-1 rounded-2xl border border-[#E5E7EB] bg-[#F1F5F9] p-1 dark:border-white/10 dark:bg-[#1E293B]">
+            {(
+              [
+                { id: "providers", label: "Providers", icon: KeyRound },
+                { id: "gateways", label: "Gateways", icon: Layers },
+                { id: "fallback", label: "Fallback", icon: RefreshCw },
+                { id: "diagnostics", label: "Health", icon: Activity },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    setTab(id);
+                    setNotice(null);
+                  }}
+                  className={`flex min-h-[40px] flex-col items-center justify-center gap-0.5 rounded-xl px-1.5 py-1.5 text-[11px] font-semibold transition-all ${
+                    active
+                      ? "bg-white text-[var(--jarvis-accent)] shadow-xs dark:bg-[#0F172A] dark:text-[var(--jarvis-accent-text)]"
+                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Inline Feedback Notice */}
+          {notice && (
+            <div
+              role="status"
+              className={`flex items-start justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-xs ${
+                notice.kind === "ok"
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200"
+                  : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+              }`}
+            >
+              <span className="leading-relaxed">{notice.text}</span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss message"
+                className="shrink-0 opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {loading ? (
+            <div className="flex items-center justify-center py-10 text-xs text-slate-500 gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-[var(--jarvis-accent)]" />
+              Loading providers and gateways…
+            </div>
+          ) : null}
 
       {/* SECTION A — Direct AI Provider API Keys */}
       {!loading && tab === "providers" && (
@@ -1683,6 +1808,8 @@ export function ApiManagementHub({
             </button>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

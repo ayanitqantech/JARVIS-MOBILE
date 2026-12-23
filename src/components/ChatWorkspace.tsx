@@ -49,6 +49,7 @@ import {
   unlockAudioPlayback,
 } from "../services/voiceService";
 import type {
+  AiExecutionMode,
   AssistantSettings,
   CapabilityDefaultsMap,
   ChatAttachment,
@@ -63,6 +64,8 @@ interface ChatWorkspaceProps {
   messages: ChatMessage[];
   activeThreadTitle?: string;
   settings: AssistantSettings;
+  executionMode?: AiExecutionMode;
+  managedConfigured?: boolean;
   activeProviderInfo?: PublicProviderView;
   universalProviders?: UniversalProviderInstance[];
   capabilityDefaults?: CapabilityDefaultsMap;
@@ -105,6 +108,7 @@ interface PreviewTarget {
 
 interface MessageRowProps {
   msg: ChatMessage;
+  isManagedMode: boolean;
   isStreaming: boolean;
   isGenerating: boolean;
   isSpeakingThis: boolean;
@@ -123,6 +127,7 @@ interface MessageRowProps {
 
 const MessageRow = memo(function MessageRow({
   msg,
+  isManagedMode,
   isStreaming,
   isGenerating,
   isSpeakingThis,
@@ -310,8 +315,11 @@ const MessageRow = memo(function MessageRow({
 
               {msg.neuralMeta && (
                 <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate max-w-full">
-                  {msg.neuralMeta.providerLabel}
-                  {msg.neuralMeta.fallbackUsed ? " · fallback" : ""}
+                  {isManagedMode || msg.neuralMeta.providerLabel === "JARVIS"
+                    ? "JARVIS"
+                    : `${msg.neuralMeta.providerLabel}${
+                        msg.neuralMeta.fallbackUsed ? " · fallback" : ""
+                      }`}
                 </span>
               )}
             </div>
@@ -327,6 +335,8 @@ export function ChatWorkspace({
   messages,
   activeThreadTitle,
   settings,
+  executionMode = "personal",
+  managedConfigured = false,
   activeProviderInfo,
   universalProviders = [],
   capabilityDefaults,
@@ -360,10 +370,14 @@ export function ChatWorkspace({
   const [localReasoningMode, setLocalReasoningMode] = useState(false);
   const [localOverrideInstanceId, setLocalOverrideInstanceId] = useState("");
   const [localOverrideModelId, setLocalOverrideModelId] = useState("");
+  const isManagedMode = executionMode === "managed";
   const reasoningMode = controlledReasoningMode ?? localReasoningMode;
-  const overrideInstanceId =
-    selectedOverrideInstanceId ?? localOverrideInstanceId;
-  const overrideModelId = selectedOverrideModelId ?? localOverrideModelId;
+  const overrideInstanceId = isManagedMode
+    ? ""
+    : selectedOverrideInstanceId ?? localOverrideInstanceId;
+  const overrideModelId = isManagedMode
+    ? ""
+    : selectedOverrideModelId ?? localOverrideModelId;
 
   const [attachError, setAttachError] = useState<string | null>(null);
   const [processingFile, setProcessingFile] = useState(false);
@@ -565,8 +579,10 @@ export function ChatWorkspace({
     onSendMessage(promptText, {
       attachments: currentAttachments,
       reasoningMode: currentReasoning,
-      overrideProviderInstanceId: currentOverrideInstance,
-      overrideModelId: currentOverrideModel,
+      overrideProviderInstanceId: isManagedMode
+        ? undefined
+        : currentOverrideInstance,
+      overrideModelId: isManagedMode ? undefined : currentOverrideModel,
     });
   };
 
@@ -722,18 +738,33 @@ export function ChatWorkspace({
     : "";
   const isAutoSelected = isAutoModelSelection(configuredModelId);
 
-  const latestAssistantMeta = [...messages]
+  const latestPersonalMeta = [...messages]
     .reverse()
-    .find((m) => m.role === "assistant" && m.neuralMeta?.modelId)?.neuralMeta;
+    .find(
+      (m) =>
+        m.role === "assistant" &&
+        m.neuralMeta?.modelId &&
+        m.neuralMeta.providerLabel !== "JARVIS"
+    )?.neuralMeta;
 
+  const activeRuntimeModel =
+    (runtimeSelection && runtimeSelection.providerLabel !== "JARVIS"
+      ? runtimeSelection.modelId
+      : "") || latestPersonalMeta?.modelId || "";
   const activeRuntimeProvider =
-    runtimeSelection?.providerLabel || latestAssistantMeta?.providerLabel || "";
+    (runtimeSelection && runtimeSelection.providerLabel !== "JARVIS"
+      ? runtimeSelection.providerLabel
+      : "") || latestPersonalMeta?.providerLabel || "";
 
-  const headerSubtitle = isAutoSelected
-    ? activeRuntimeProvider
-      ? `Auto · ${activeRuntimeProvider}`
-      : "Auto (Recommended)"
-    : `${effectiveUniversalInstance?.displayName || activeDefaultLabel} · ${configuredModelId}`;
+  const headerSubtitle = isManagedMode
+    ? "JARVIS"
+    : isAutoSelected
+      ? activeRuntimeModel
+        ? `JARVIS (${activeRuntimeModel})`
+        : activeRuntimeProvider
+          ? `Auto · ${activeRuntimeProvider}`
+          : "Auto (Recommended)"
+      : `JARVIS (${configuredModelId})`;
 
   const lastMessage = messages[messages.length - 1];
   const isStreamingActive = Boolean(
@@ -806,7 +837,22 @@ export function ChatWorkspace({
         className="relative flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 sm:py-6"
       >
         <div className="mx-auto w-full max-w-3xl">
-          {missingActiveKey && (
+          {isManagedMode && !managedConfigured && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
+              <span className="min-w-0 leading-relaxed">
+                JARVIS AI is not configured in this build. Switch to Personal AI (BYOK) in Settings to use your own API key.
+              </span>
+              <button
+                type="button"
+                onClick={onOpenAiProvider}
+                className="shrink-0 whitespace-nowrap rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-white hover:bg-amber-600 dark:bg-amber-400 dark:text-zinc-950 dark:hover:bg-amber-300 transition-colors"
+              >
+                Settings
+              </button>
+            </div>
+          )}
+
+          {!isManagedMode && missingActiveKey && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
               <span className="min-w-0 leading-relaxed">
                 {hasDisabledKeyedSlots
@@ -856,11 +902,13 @@ export function ChatWorkspace({
                       unlockAudioPlayback();
                       onSendMessage(item.prompt, {
                         reasoningMode,
-                        overrideProviderInstanceId:
-                          overrideInstanceId || undefined,
-                        overrideModelId: isOverrideGateway
-                          ? overrideModelId || undefined
-                          : undefined,
+                        overrideProviderInstanceId: isManagedMode
+                          ? undefined
+                          : overrideInstanceId || undefined,
+                        overrideModelId:
+                          !isManagedMode && isOverrideGateway
+                            ? overrideModelId || undefined
+                            : undefined,
                       });
                     }}
                     disabled={isGenerating}
@@ -883,6 +931,7 @@ export function ChatWorkspace({
               <MessageRow
                 key={msg.id}
                 msg={msg}
+                isManagedMode={isManagedMode}
                 isStreaming={Boolean(isGenerating && msg.id.endsWith("_stream"))}
                 isGenerating={isGenerating}
                 isSpeakingThis={isSpeaking && speakingMsgId === msg.id}
@@ -908,8 +957,10 @@ export function ChatWorkspace({
                   <span className="truncate">
                     Ready to send via{" "}
                     <strong className="font-semibold text-zinc-950 dark:text-white">
-                      {effectiveUniversalInstance?.displayName ||
-                        activeDefaultLabel}
+                      {isManagedMode
+                        ? "JARVIS"
+                        : effectiveUniversalInstance?.displayName ||
+                          activeDefaultLabel}
                     </strong>
                   </span>
                   <button
@@ -1000,7 +1051,7 @@ export function ChatWorkspace({
             <span>Reasoning</span>
           </button>
 
-          {enabledTextInstances.length > 0 && (
+          {!isManagedMode && enabledTextInstances.length > 0 && (
             <select
               aria-label="Override chat provider"
               disabled={isGenerating}
@@ -1026,7 +1077,7 @@ export function ChatWorkspace({
             </select>
           )}
 
-          {overrideInstanceId && isOverrideGateway && overrideModels.length > 0 && (
+          {!isManagedMode && overrideInstanceId && isOverrideGateway && overrideModels.length > 0 && (
             <select
               aria-label="Override chat model"
               disabled={isGenerating}

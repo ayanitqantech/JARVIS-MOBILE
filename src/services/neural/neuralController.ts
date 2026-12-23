@@ -1,12 +1,20 @@
-import type { NeuralExecutionTrace, ProviderId } from "../../types/jarvis";
+import type { AiExecutionMode, NeuralExecutionTrace, ProviderId } from "../../types/jarvis";
 import { getCustomInstructions } from "../customInstructionsService";
 import { generateImageWithSlots } from "../imageGenService";
 import {
+  getAiExecutionMode,
   getCapabilityDefaults,
   getImageFileSettings,
   getNeuralSettings,
   hasStoredBucket,
 } from "../localAccountStore";
+import {
+  executeManagedImageCapability,
+  executeManagedTextCapability,
+  redactManagedSecrets,
+} from "../managed/managedAiService";
+import { isManagedAiConfigured } from "../managed/managedConfig";
+import { recordPersonalRequestOutcome } from "../managed/managedUsageService";
 import {
   getLatestThreadGeneratedMedia,
   getThreadImageInteractionState,
@@ -60,12 +68,24 @@ export async function executeNeuralRequest(
     imageQuality,
     numberOfImages,
     reasoningMode = false,
+    executionMode: explicitExecutionMode,
     overrideProviderInstanceId,
     overrideModelId,
     voiceMode = false,
     signal,
     onStreamText,
   } = input;
+
+  // Determine strict execution mode: Managed AI and Personal BYOK NEVER mix or fall back across pools.
+  const savedExecutionMode = getAiExecutionMode(uid);
+  const resolvedExecutionMode: AiExecutionMode =
+    explicitExecutionMode === "managed" || explicitExecutionMode === "personal"
+      ? explicitExecutionMode
+      : savedExecutionMode === "managed" || savedExecutionMode === "personal"
+        ? savedExecutionMode
+        : isManagedAiConfigured()
+          ? "managed"
+          : "personal";
 
   const hydratedMessages = threadId
     ? await hydrateThreadMessagesMedia(uid, threadId, messages)
@@ -186,7 +206,167 @@ export async function executeNeuralRequest(
     throw new Error("Message content cannot be empty.");
   }
 
-  // 4. Dedicated AI Image Generation / Editing routing (All universal image providers + Cloudflare free default + Gemini Nano Banana)
+  // 3b. STRICT MANAGED AI EXECUTION PATH — completely isolated from Personal BYOK credentials
+  if (resolvedExecutionMode === "managed") {
+    const managedIdentityInstruction = [
+      filtered.systemInstruction,
+      "Always identify yourself as JARVIS. Never reveal or speculate about any underlying AI provider, gateway, model ID, API vendor, or credential slot.",
+    ].join("\n\n");
+
+    if (
+      classification.type === "image_generation" ||
+      classification.type === "image_editing"
+    ) {
+      const cleanPrompt =
+        promptText.replace(/^\/image\s*/i, "").trim() || promptText;
+      const firstImageAtt = pendingAttachments.find(
+        (a) => a.kind === "image" && a.base64Data
+      );
+      try {
+        const imgRes = await executeManagedImageCapability({
+          uid,
+          threadId,
+          prompt: cleanPrompt,
+          aspectRatio,
+          mode: classification.type === "image_editing" ? "edit" : "generate",
+          referenceImageBase64: firstImageAtt?.base64Data,
+          referenceImageMimeType: firstImageAtt?.mimeType,
+          signal,
+        });
+        const mediaId = `med_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const mediaItem = {
+          id: mediaId,
+          threadId,
+          slotId: "jarvis_managed",
+          modelId: "",
+          kind: "image" as const,
+          mimeType: imgRes.mimeType,
+          dataUrl: imgRes.imageDataUrl,
+          promptSummary: cleanPrompt.slice(0, 120),
+          sizeBytes: imgRes.imageDataUrl.length,
+          createdAtMs: Date.now(),
+          mode: (classification.type === "image_editing" ? "edit" : "generate") as
+            | "generate"
+            | "edit",
+          aspectRatio,
+        };
+        appendTrace(uid, {
+          id: `tr_${Date.now()}`,
+          timestampMs: Date.now(),
+          classification: classification.type,
+          requiredCapability: "image_generation",
+          selectedProvider: "jarvis_managed",
+          selectedModel: "JARVIS",
+          memoriesInjected: 0,
+          historyTurnsSent: 1,
+          redactionCount: filtered.disclosure.redactionCount,
+          fallbackTriggered: false,
+          outcome: "success",
+          note: "Completed via JARVIS AI.",
+        });
+        return {
+          reply: imgRes.caption,
+          providerId: "jarvis_managed",
+          modelId: "",
+          executionMode: "managed",
+          classification: classification.type,
+          requiredCapability: "image_generation",
+          fallbackUsed: false,
+          generatedMedia: mediaItem,
+          generatedMediaList: [mediaItem],
+          disclosure: {
+            ...filtered.disclosure,
+            historyTurnsSent: 1,
+            memoriesInjected: 0,
+            customInstructionsApplied: false,
+          },
+        };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") throw err;
+        throw new Error(
+          redactManagedSecrets(
+            err instanceof Error ? err.message : "JARVIS AI image generation failed."
+          )
+        );
+      }
+    }
+
+    const managedCap: "chat" | "reasoning" | "vision" | "document_analysis" =
+      classification.requiredCapability === "reasoning"
+        ? "reasoning"
+        : classification.requiredCapability === "vision"
+          ? "vision"
+          : classification.requiredCapability === "document_analysis"
+            ? "document_analysis"
+            : "chat";
+
+    try {
+      const mRes = await executeManagedTextCapability({
+        uid,
+        threadId,
+        capability: managedCap,
+        messages: filtered.providerMessages,
+        systemInstruction: managedIdentityInstruction,
+        signal,
+        onStreamText,
+      });
+
+      const autoSavedMemory = promptText
+        ? maybeExtractSafeMemoryFromTurn(uid, promptText)
+        : null;
+
+      appendTrace(uid, {
+        id: `tr_${Date.now()}`,
+        timestampMs: Date.now(),
+        classification: classification.type,
+        requiredCapability: classification.requiredCapability,
+        selectedProvider: "jarvis_managed",
+        selectedModel: "JARVIS",
+        memoriesInjected: filtered.disclosure.memoriesInjected,
+        historyTurnsSent: filtered.disclosure.historyTurnsSent,
+        redactionCount: filtered.disclosure.redactionCount,
+        fallbackTriggered: false,
+        outcome: "success",
+        note: "Completed via JARVIS AI.",
+      });
+
+      return {
+        reply: mRes.reply,
+        providerId: "jarvis_managed",
+        modelId: "",
+        executionMode: "managed",
+        classification: classification.type,
+        requiredCapability: classification.requiredCapability,
+        fallbackUsed: false,
+        autoSavedMemory,
+        disclosure: filtered.disclosure,
+      };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      const cleanMsg = redactManagedSecrets(
+        err instanceof Error
+          ? err.message
+          : "JARVIS AI is temporarily unavailable."
+      );
+      appendTrace(uid, {
+        id: `tr_${Date.now()}`,
+        timestampMs: Date.now(),
+        classification: classification.type,
+        requiredCapability: classification.requiredCapability,
+        selectedProvider: "jarvis_managed",
+        selectedModel: "JARVIS",
+        memoriesInjected: filtered.disclosure.memoriesInjected,
+        historyTurnsSent: filtered.disclosure.historyTurnsSent,
+        redactionCount: filtered.disclosure.redactionCount,
+        fallbackTriggered: false,
+        outcome: "error",
+        note: cleanMsg,
+      });
+      throw new Error(cleanMsg);
+    }
+  }
+
+  // 4. Dedicated AI Image Generation / Editing routing (Personal BYOK)
   if (
     classification.type === "image_generation" ||
     classification.type === "image_editing"
@@ -245,10 +425,18 @@ export async function executeNeuralRequest(
         note: `Image ${imageMode} completed on ${imageResult.slotId} (${imageResult.modelId}).`,
       });
 
+      recordPersonalRequestOutcome({
+        uid,
+        success: true,
+        inputChars: promptText.length,
+        outputChars: 0,
+      });
+
       return {
         reply: imageResult.caption,
         providerId: returnedProviderId,
         modelId: imageResult.modelId,
+        executionMode: "personal",
         classification: classification.type,
         requiredCapability: "image_generation",
         fallbackUsed: imageResult.fallbackUsed,
@@ -374,10 +562,18 @@ export async function executeNeuralRequest(
         : `Completed via ${universalRes.providerLabel} (${universalRes.modelId}).`,
     });
 
+    recordPersonalRequestOutcome({
+      uid,
+      success: true,
+      inputChars: filtered.providerMessages.reduce((s, m) => s + (m.content?.length || 0), 0),
+      outputChars: universalRes.reply.length,
+    });
+
     return {
       reply: universalRes.reply,
       providerId: universalRes.instanceId,
       modelId: universalRes.modelId,
+      executionMode: "personal",
       classification: classification.type,
       requiredCapability: classification.requiredCapability,
       fallbackUsed: universalRes.fallbackUsed,
@@ -389,6 +585,12 @@ export async function executeNeuralRequest(
     if (err instanceof DOMException && err.name === "AbortError") {
       throw err;
     }
+    recordPersonalRequestOutcome({
+      uid,
+      success: false,
+      inputChars: filtered.providerMessages.reduce((s, m) => s + (m.content?.length || 0), 0),
+      outputChars: 0,
+    });
     const errMsg = sanitizeSecretString(
       err instanceof Error
         ? err.message

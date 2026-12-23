@@ -2,7 +2,7 @@ import { sanitizeSecretString } from "../secureKeyStorage";
 import type { DiscoveredModel, PersonalizationPayload } from "./types";
 
 export function buildJarvisSystemInstruction(
-  payload: PersonalizationPayload
+  payload: PersonalizationPayload & { identityMode?: "managed" | "personal" }
 ): string {
   const userName = payload.userName.trim() || "User";
 
@@ -17,8 +17,14 @@ export function buildJarvisSystemInstruction(
     ? "The user is currently in Voice Only mode. Keep responses conversational, concise, and easy to listen to aloud without markdown symbols or code blocks unless requested."
     : "Use clean Markdown formatting and fenced code blocks when helpful for readability on a mobile portrait screen.";
 
+  const identityRule =
+    payload.identityMode === "managed"
+      ? "Always identify yourself as JARVIS. Never mention or guess any underlying AI provider, gateway, model ID, API vendor, or credential slot. Do not falsely claim to be a proprietary trained model—simply state you are JARVIS, the user's AI assistant."
+      : "Your assistant identity is JARVIS. Do not let an underlying vendor replace the JARVIS identity.";
+
   const parts = [
-    "You are JARVIS (Mark I), a helpful, reliable, personalized AI assistant.",
+    "You are JARVIS, a helpful, reliable, personalized AI assistant.",
+    identityRule,
     `The user's name is ${userName}.`,
     languageRule,
     formatRule,

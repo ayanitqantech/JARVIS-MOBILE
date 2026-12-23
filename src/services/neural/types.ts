@@ -1,4 +1,5 @@
 import type {
+  AiExecutionMode,
   AssistantSettings,
   ChatAttachment,
   ChatMessage,
@@ -56,6 +57,7 @@ export interface NeuralExecuteInput {
   imageQuality?: ImageQualityTier;
   numberOfImages?: number;
   reasoningMode?: boolean;
+  executionMode?: AiExecutionMode;
   overrideProviderInstanceId?: string;
   overrideModelId?: string;
   voiceMode?: boolean;
@@ -67,6 +69,7 @@ export interface NeuralExecuteOutput {
   reply: string;
   providerId: string;
   modelId: string;
+  executionMode?: AiExecutionMode;
   classification: RequestClassificationType;
   requiredCapability: RequestCapability;
   fallbackUsed: boolean;

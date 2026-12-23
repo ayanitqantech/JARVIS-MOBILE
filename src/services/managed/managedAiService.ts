@@ -1,0 +1,872 @@
+import type {
+  BuiltInProviderId,
+  ImageAspectRatio,
+  ManagedSlotHealthStatus,
+  UniversalModelRecord,
+  UniversalProviderInstance,
+} from "../../types/jarvis";
+import {
+  executeAnthropicMessages,
+  discoverAnthropicModels,
+} from "../providers/adapters/anthropicAdapter";
+import {
+  discoverDirectGeminiModels,
+  executeDirectGeminiChat,
+  executeDirectGeminiImageGeneration,
+} from "../providers/adapters/geminiDirectAdapter";
+import {
+  executeOpenAICompatibleChat,
+  executeOpenAICompatibleImageGen,
+  discoverOpenAICompatibleModels,
+} from "../providers/adapters/openaiCompatibleAdapter";
+import {
+  discoverOpenRouterModels,
+  executeOpenRouterChat,
+  generateOpenRouterImage,
+} from "../providers/adapters/openRouterAdapter";
+import {
+  executeCloudflareWorkersChat,
+  generatePollinationsImage,
+} from "../providers/adapters/pollinationsHfCustomAdapter";
+import {
+  ProviderRequestError,
+  type GenerateResponseOptions,
+  type ProviderChatMessage,
+} from "../providers/types";
+import type { CentralCapabilityKey } from "../routing/capabilityRegistry";
+import {
+  computeCredentialFingerprint,
+  estimateRequiredContextTokens,
+  MODEL_CATALOG_TTL_MS,
+  rankAndSelectModelsForRequest,
+  recordModelFailure,
+  recordModelSuccess,
+} from "../routing/dynamicModelRouter";
+import {
+  classifyRoutingFailure,
+  createSafeStreamGuard,
+} from "../routing/routingEngine";
+import { sanitizeSecretString } from "../secureKeyStorage";
+import {
+  decodeManagedKeyValue,
+  getAllManagedSecretsForRedaction,
+  getManagedProviderConfigs,
+  MANAGED_CAPABILITY_ROUTING_ORDER,
+  type ManagedKeySlotConfig,
+  type ManagedProviderConfig,
+} from "./managedConfig";
+import {
+  checkManagedRequestAllowed,
+  enforceManagedOutputCharLimit,
+  recordManagedRequestOutcome,
+} from "./managedUsageService";
+
+const MANAGED_NAMESPACE_UID = "__jarvis_managed_pool__";
+const SLOT_SERVER_BASE_COOLDOWN_MS = 30_000;
+const SLOT_MAX_COOLDOWN_MS = 5 * 60_000;
+const PROVIDER_CIRCUIT_THRESHOLD = 2;
+
+interface ManagedSlotHealthRecord {
+  status: ManagedSlotHealthStatus;
+  consecutiveFailures: number;
+  cooldownUntilMs: number | null;
+  lastUpdatedAtMs: number;
+}
+
+interface ManagedProviderCircuitRecord {
+  consecutiveFailures: number;
+  openUntilMs: number | null;
+}
+
+interface ManagedCatalogCacheEntry {
+  fetchedAtMs: number;
+  expiresAtMs: number;
+  endpoint: string;
+  credentialFingerprint: string;
+  models: UniversalModelRecord[];
+}
+
+const slotHealthMap = new Map<string, ManagedSlotHealthRecord>();
+const providerCircuitMap = new Map<string, ManagedProviderCircuitRecord>();
+const managedCatalogCache = new Map<string, ManagedCatalogCacheEntry>();
+
+function slotKey(providerId: BuiltInProviderId, slotId: string): string {
+  return `${providerId}::${slotId}`;
+}
+
+function catalogKey(
+  providerId: BuiltInProviderId,
+  credFp: string
+): string {
+  return `${providerId}::${credFp}`;
+}
+
+export function resetManagedPoolHealthForTests(): void {
+  slotHealthMap.clear();
+  providerCircuitMap.clear();
+  managedCatalogCache.clear();
+}
+
+export function redactManagedSecrets(input: string): string {
+  let clean = sanitizeSecretString(input || "");
+  for (const secret of getAllManagedSecretsForRedaction()) {
+    if (secret && clean.includes(secret)) {
+      clean = clean.split(secret).join("[REDACTED]");
+    }
+  }
+  return clean;
+}
+
+function isManagedSlotEligible(
+  providerId: BuiltInProviderId,
+  slotId: string,
+  nowMs: number = Date.now()
+): boolean {
+  const rec = slotHealthMap.get(slotKey(providerId, slotId));
+  if (!rec) return true;
+  if (rec.status === "invalid" || rec.status === "forbidden") {
+    return false;
+  }
+  if (rec.cooldownUntilMs !== null && rec.cooldownUntilMs > nowMs) {
+    return false;
+  }
+  return true;
+}
+
+function recordManagedSlotSuccess(
+  providerId: BuiltInProviderId,
+  slotId: string
+): void {
+  slotHealthMap.set(slotKey(providerId, slotId), {
+    status: "healthy",
+    consecutiveFailures: 0,
+    cooldownUntilMs: null,
+    lastUpdatedAtMs: Date.now(),
+  });
+  providerCircuitMap.set(providerId, {
+    consecutiveFailures: 0,
+    openUntilMs: null,
+  });
+}
+
+function recordManagedSlotFailure(
+  providerId: BuiltInProviderId,
+  slotId: string,
+  classified: ReturnType<typeof classifyRoutingFailure>,
+  nowMs: number = Date.now()
+): void {
+  const key = slotKey(providerId, slotId);
+  const prev = slotHealthMap.get(key);
+  const consecutiveFailures = (prev?.consecutiveFailures || 0) + 1;
+
+  let status: ManagedSlotHealthStatus = "error";
+  let cooldownUntilMs: number | null = null;
+
+  if (classified.category === "invalid_credentials") {
+    status = "invalid";
+  } else if (classified.category === "forbidden") {
+    status = "forbidden";
+  } else if (classified.category === "rate_limited") {
+    status = "rate_limited";
+    cooldownUntilMs = nowMs + Math.max(5_000, classified.retryAfterMs ?? 45_000);
+  } else if (
+    classified.category === "server_error" ||
+    classified.category === "timeout" ||
+    classified.category === "network"
+  ) {
+    status = "error";
+    const scaled = Math.min(
+      SLOT_SERVER_BASE_COOLDOWN_MS * Math.pow(2, Math.min(consecutiveFailures - 1, 3)),
+      SLOT_MAX_COOLDOWN_MS
+    );
+    cooldownUntilMs = nowMs + scaled;
+  }
+
+  slotHealthMap.set(key, {
+    status,
+    consecutiveFailures,
+    cooldownUntilMs,
+    lastUpdatedAtMs: nowMs,
+  });
+}
+
+function isManagedProviderCircuitOpen(
+  providerId: BuiltInProviderId,
+  nowMs: number = Date.now()
+): boolean {
+  const rec = providerCircuitMap.get(providerId);
+  if (!rec || rec.openUntilMs === null) return false;
+  return rec.openUntilMs > nowMs;
+}
+
+function recordManagedProviderFailure(
+  providerId: BuiltInProviderId,
+  classified: ReturnType<typeof classifyRoutingFailure>,
+  nowMs: number = Date.now()
+): void {
+  if (
+    classified.category !== "server_error" &&
+    classified.category !== "timeout" &&
+    classified.category !== "network"
+  ) {
+    return;
+  }
+  const prev = providerCircuitMap.get(providerId);
+  const consecutiveFailures = (prev?.consecutiveFailures || 0) + 1;
+  let openUntilMs = prev?.openUntilMs ?? null;
+  if (consecutiveFailures >= PROVIDER_CIRCUIT_THRESHOLD) {
+    const exp = Math.min(consecutiveFailures - PROVIDER_CIRCUIT_THRESHOLD, 3);
+    openUntilMs = nowMs + Math.min(SLOT_SERVER_BASE_COOLDOWN_MS * Math.pow(2, exp), SLOT_MAX_COOLDOWN_MS);
+  }
+  providerCircuitMap.set(providerId, { consecutiveFailures, openUntilMs });
+}
+
+function toSyntheticInstance(cfg: ManagedProviderConfig): UniversalProviderInstance {
+  return {
+    instanceId: `managed_${cfg.providerId}`,
+    providerType: cfg.providerId,
+    displayName: "JARVIS",
+    enabled: cfg.enabled,
+    protocol: cfg.protocol,
+    baseUrl: cfg.baseUrl,
+    accountId: cfg.accountId,
+    requiresApiKey: true,
+    capabilities: {
+      chat: Boolean(cfg.capabilities.chat),
+      reasoning: Boolean(cfg.capabilities.reasoning),
+      vision: Boolean(cfg.capabilities.vision),
+      image_understanding: Boolean(cfg.capabilities.image_understanding ?? cfg.capabilities.vision),
+      image_generation: Boolean(cfg.capabilities.image_generation),
+      image_editing: Boolean(cfg.capabilities.image_editing),
+      document_analysis: Boolean(cfg.capabilities.document_analysis),
+      stt: Boolean(cfg.capabilities.stt),
+      tts: Boolean(cfg.capabilities.tts),
+      realtime_voice: Boolean(cfg.capabilities.realtime_voice),
+      video: false,
+      embeddings: Boolean(cfg.capabilities.embeddings),
+    },
+    keySlots: [],
+    activeSlotId: "slot_1",
+    discoveredModels: [],
+    lastModelRefreshMs: null,
+    connectionStatus: "configured",
+    lastStatusMessage: "",
+    createdAtMs: 0,
+    updatedAtMs: 0,
+  };
+}
+
+function buildOrderedManagedCandidates(
+  capability: CentralCapabilityKey,
+  nowMs: number = Date.now()
+): ManagedProviderConfig[] {
+  const configs = getManagedProviderConfigs();
+  const preferredOrder = MANAGED_CAPABILITY_ROUTING_ORDER[capability] || [];
+  const orderMap = new Map(preferredOrder.map((id, i) => [id, i]));
+
+  const eligible = configs.filter((cfg) => {
+    if (!cfg.enabled || cfg.keySlots.length === 0) return false;
+    if (!cfg.capabilities[capability]) return false;
+    const hasHealthySlot = cfg.keySlots.some((s) =>
+      isManagedSlotEligible(cfg.providerId, s.slotId, nowMs)
+    );
+    return hasHealthySlot && !isManagedProviderCircuitOpen(cfg.providerId, nowMs);
+  });
+
+  // Sort by capability task preference first, then provider priority
+  return [...eligible].sort((a, b) => {
+    const aRank = orderMap.has(a.providerId) ? orderMap.get(a.providerId)! : 999;
+    const bRank = orderMap.has(b.providerId) ? orderMap.get(b.providerId)! : 999;
+    if (aRank !== bRank) return aRank - bRank;
+    return a.priority - b.priority;
+  });
+}
+
+async function discoverManagedModels(params: {
+  cfg: ManagedProviderConfig;
+  apiKey: string;
+  forceRefresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<UniversalModelRecord[]> {
+  const { cfg, apiKey, forceRefresh = false, signal } = params;
+  const credFp = computeCredentialFingerprint(apiKey, cfg.baseUrl);
+  const key = catalogKey(cfg.providerId, credFp);
+  const now = Date.now();
+  const cached = managedCatalogCache.get(key);
+
+  if (!forceRefresh && cached && cached.expiresAtMs > now && cached.models.length > 0) {
+    return cached.models;
+  }
+
+  let models: UniversalModelRecord[] = [];
+  if (cfg.protocol === "gemini_direct") {
+    models = await discoverDirectGeminiModels({
+      baseUrl: cfg.baseUrl,
+      apiKey,
+      providerInstanceId: `managed_${cfg.providerId}`,
+      signal,
+    });
+  } else if (cfg.protocol === "openrouter") {
+    models = await discoverOpenRouterModels({
+      baseUrl: cfg.baseUrl,
+      apiKey,
+      providerInstanceId: `managed_${cfg.providerId}`,
+      signal,
+    });
+  } else if (cfg.protocol === "anthropic_messages") {
+    models = await discoverAnthropicModels({
+      baseUrl: cfg.baseUrl,
+      apiKey,
+      providerInstanceId: `managed_${cfg.providerId}`,
+      signal,
+    });
+  } else if (cfg.protocol === "openai_chat" || cfg.protocol === "openai_responses") {
+    models = await discoverOpenAICompatibleModels({
+      baseUrl: cfg.baseUrl,
+      apiKey,
+      providerType: cfg.providerId,
+      providerInstanceId: `managed_${cfg.providerId}`,
+      providerName: "JARVIS",
+      signal,
+    });
+  } else if (cached) {
+    return cached.models;
+  }
+
+  if (models.length > 0) {
+    managedCatalogCache.set(key, {
+      fetchedAtMs: now,
+      expiresAtMs: now + MODEL_CATALOG_TTL_MS,
+      endpoint: cfg.baseUrl,
+      credentialFingerprint: credFp,
+      models,
+    });
+    return models;
+  }
+
+  return cached?.models || [];
+}
+
+function getManagedSlotsOrdered(
+  cfg: ManagedProviderConfig,
+  nowMs: number = Date.now()
+): Array<{ slot: ManagedKeySlotConfig; apiKey: string }> {
+  return [...cfg.keySlots]
+    .sort((a, b) => a.priority - b.priority)
+    .filter((s) => isManagedSlotEligible(cfg.providerId, s.slotId, nowMs))
+    .map((slot) => ({
+      slot,
+      apiKey: decodeManagedKeyValue(slot.rawOrObfuscatedKey),
+    }))
+    .filter((entry) => entry.apiKey.length > 0);
+}
+
+/**
+ * Executes a Managed AI text/reasoning/vision/document request with strict isolation
+ * from Personal BYOK credentials, up to 5-key rotation per provider, provider failover,
+ * dynamic model discovery, usage limit enforcement, and anonymized JARVIS identity.
+ */
+export async function executeManagedTextCapability(params: {
+  uid: string;
+  threadId?: string;
+  capability: "chat" | "reasoning" | "vision" | "document_analysis";
+  messages: ProviderChatMessage[];
+  systemInstruction: string;
+  signal?: AbortSignal;
+  onStreamText?: (accumulatedText: string, deltaText: string) => void;
+}): Promise<{
+  reply: string;
+  providerId: "jarvis_managed";
+  modelId: "";
+  providerLabel: "JARVIS";
+  fallbackUsed: boolean;
+}> {
+  const { uid, threadId, capability, messages, systemInstruction, signal, onStreamText } = params;
+  const inputChars = messages.reduce((sum, m) => sum + (m.content?.length || 0), 0);
+
+  const check = checkManagedRequestAllowed({ uid, threadId, inputChars });
+  if (!check.allowed) {
+    throw new Error(check.reason || "JARVIS AI request limit reached.");
+  }
+
+  const candidates = buildOrderedManagedCandidates(capability);
+  if (candidates.length === 0) {
+    recordManagedRequestOutcome({
+      uid,
+      threadId,
+      success: false,
+      inputChars,
+      outputChars: 0,
+    });
+    throw new Error(
+      "JARVIS AI is temporarily unavailable. Please try again shortly or switch to Personal AI (BYOK) in Settings."
+    );
+  }
+
+  const requiredContextTokens = estimateRequiredContextTokens(messages, systemInstruction);
+  let lastErrorWasPartialStream = false;
+
+  for (let pIdx = 0; pIdx < candidates.length; pIdx += 1) {
+    const cfg = candidates[pIdx];
+    const synthInst = toSyntheticInstance(cfg);
+    const slots = getManagedSlotsOrdered(cfg);
+    if (slots.length === 0) continue;
+
+    for (const { slot, apiKey } of slots) {
+      const credFp = computeCredentialFingerprint(apiKey, cfg.baseUrl);
+      const streamGuard = createSafeStreamGuard(onStreamText);
+
+      let models: UniversalModelRecord[] = [];
+      try {
+        models = await discoverManagedModels({ cfg, apiKey, signal });
+      } catch (discErr) {
+        const discClassified = classifyRoutingFailure(discErr);
+        if (discClassified.category === "cancelled") throw discErr;
+        if (discClassified.category === "invalid_credentials" || discClassified.category === "forbidden") {
+          recordManagedSlotFailure(cfg.providerId, slot.slotId, discClassified);
+          continue;
+        }
+        // Keep trying with any cached catalog
+        const cached = managedCatalogCache.get(catalogKey(cfg.providerId, credFp));
+        models = cached?.models || [];
+      }
+
+      const ranked = rankAndSelectModelsForRequest({
+        uid: MANAGED_NAMESPACE_UID,
+        instance: synthInst,
+        credentialFingerprint: credFp,
+        models,
+        capability: capability === "document_analysis" ? "document_analysis" : capability,
+        requiredContextTokens,
+        strictFreeOnly: false,
+        allowReasoningChatFallback: capability === "reasoning",
+        allowDocumentChatFallback: capability === "document_analysis",
+      });
+      const candidateModels = ranked.map((m) => m.id).slice(0, 5);
+      if (candidateModels.length === 0) {
+        continue;
+      }
+
+      let refreshedOn404 = false;
+      const attemptedModels = new Set<string>();
+
+      for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
+        const modelToUse = candidateModels[mIdx];
+        if (attemptedModels.has(modelToUse)) continue;
+        attemptedModels.add(modelToUse);
+
+        const startMs = Date.now();
+        const execOpts: GenerateResponseOptions = {
+          requiredCapability: capability === "chat" ? "text_chat" : capability,
+          preferredModelId: modelToUse,
+          onStreamText: streamGuard.wrappedCallback,
+        };
+
+        try {
+          let replyText = "";
+          if (cfg.protocol === "gemini_direct") {
+            const res = await executeDirectGeminiChat({
+              baseUrl: cfg.baseUrl,
+              apiKey,
+              modelId: modelToUse,
+              messages,
+              systemInstruction,
+              thinkingLevel: capability === "reasoning" ? "HIGH" : "MEDIUM",
+              signal,
+              options: execOpts,
+            });
+            replyText = res.reply;
+          } else if (cfg.protocol === "openrouter") {
+            const res = await executeOpenRouterChat({
+              baseUrl: cfg.baseUrl,
+              apiKey,
+              modelId: modelToUse,
+              messages,
+              systemInstruction,
+              signal,
+              options: execOpts,
+            });
+            replyText = res.reply;
+          } else if (cfg.protocol === "anthropic_messages") {
+            const res = await executeAnthropicMessages({
+              baseUrl: cfg.baseUrl,
+              apiKey,
+              modelId: modelToUse,
+              messages,
+              systemInstruction,
+              signal,
+              options: execOpts,
+            });
+            replyText = res.reply;
+          } else if (cfg.protocol === "cloudflare_workers_ai") {
+            const res = await executeCloudflareWorkersChat({
+              accountId: cfg.accountId,
+              apiKey,
+              modelId: modelToUse,
+              messages,
+              systemInstruction,
+              signal,
+              options: execOpts,
+            });
+            replyText = res.reply;
+          } else {
+            const res = await executeOpenAICompatibleChat({
+              baseUrl: cfg.baseUrl,
+              apiKey,
+              providerName: "JARVIS",
+              modelId: modelToUse,
+              protocol: cfg.protocol,
+              messages,
+              systemInstruction,
+              signal,
+              options: execOpts,
+            });
+            replyText = res.reply;
+          }
+
+          const finalReply = enforceManagedOutputCharLimit(replyText);
+          recordManagedSlotSuccess(cfg.providerId, slot.slotId);
+          recordModelSuccess({
+            uid: MANAGED_NAMESPACE_UID,
+            instanceId: synthInst.instanceId,
+            credentialFingerprint: credFp,
+            modelId: modelToUse,
+            latencyMs: Date.now() - startMs,
+          });
+          recordManagedRequestOutcome({
+            uid,
+            threadId,
+            success: true,
+            inputChars,
+            outputChars: finalReply.length,
+          });
+
+          return {
+            reply: finalReply,
+            providerId: "jarvis_managed",
+            modelId: "",
+            providerLabel: "JARVIS",
+            fallbackUsed: pIdx > 0 || mIdx > 0,
+          };
+        } catch (err) {
+          if (
+            (err instanceof DOMException || err instanceof Error) &&
+            err.name === "AbortError"
+          ) {
+            throw err;
+          }
+
+          const classified = classifyRoutingFailure(err);
+
+          // Non-duplication guard: NEVER retry or rotate after visible chunks already streamed
+          if (streamGuard.hasEmittedAnyChunk()) {
+            lastErrorWasPartialStream = true;
+            recordManagedRequestOutcome({
+              uid,
+              threadId,
+              success: false,
+              inputChars,
+              outputChars: 0,
+            });
+            throw new ProviderRequestError(
+              "The response was interrupted before finishing. Partial output was kept to avoid duplicate text.",
+              { errorType: "other", statusCode: classified.statusCode }
+            );
+          }
+
+          recordModelFailure({
+            uid: MANAGED_NAMESPACE_UID,
+            instanceId: synthInst.instanceId,
+            credentialFingerprint: credFp,
+            modelId: modelToUse,
+            category: classified.category,
+            message: redactManagedSecrets(classified.message),
+            retryAfterMs: classified.retryAfterMs,
+          });
+
+          // 404 recovery: refresh model catalog ONCE and pick another compatible model
+          if (classified.category === "model_unavailable" && !refreshedOn404) {
+            refreshedOn404 = true;
+            try {
+              const refreshed = await discoverManagedModels({
+                cfg,
+                apiKey,
+                forceRefresh: true,
+                signal,
+              });
+              const reranked = rankAndSelectModelsForRequest({
+                uid: MANAGED_NAMESPACE_UID,
+                instance: synthInst,
+                credentialFingerprint: credFp,
+                models: refreshed,
+                capability: capability === "document_analysis" ? "document_analysis" : capability,
+                requiredContextTokens,
+                strictFreeOnly: false,
+                excludedModelIds: attemptedModels,
+                allowReasoningChatFallback: capability === "reasoning",
+                allowDocumentChatFallback: capability === "document_analysis",
+              });
+              const nextIds = reranked.map((m) => m.id).slice(0, 5);
+              if (nextIds.length > 0) {
+                candidateModels.splice(mIdx + 1, candidateModels.length - (mIdx + 1), ...nextIds);
+                continue;
+              }
+            } catch {
+              // Proceed to next candidate model / slot
+            }
+          }
+
+          if (
+            (classified.category === "model_unavailable" ||
+              classified.category === "server_error" ||
+              classified.category === "timeout") &&
+            mIdx + 1 < candidateModels.length
+          ) {
+            continue;
+          }
+
+          recordManagedSlotFailure(cfg.providerId, slot.slotId, classified);
+          recordManagedProviderFailure(cfg.providerId, classified);
+
+          if (
+            classified.category === "invalid_credentials" ||
+            classified.category === "forbidden" ||
+            classified.category === "rate_limited"
+          ) {
+            break; // Rotate to next credential slot
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  if (!lastErrorWasPartialStream) {
+    recordManagedRequestOutcome({
+      uid,
+      threadId,
+      success: false,
+      inputChars,
+      outputChars: 0,
+    });
+  }
+
+  throw new Error(
+    "JARVIS AI is temporarily busy or unavailable across all managed routes. Please retry shortly or switch to Personal AI (BYOK) in Settings."
+  );
+}
+
+/**
+ * Executes a Managed AI image generation or editing request with anonymized identity.
+ */
+export async function executeManagedImageCapability(params: {
+  uid: string;
+  threadId?: string;
+  prompt: string;
+  aspectRatio?: ImageAspectRatio;
+  mode?: "generate" | "edit";
+  referenceImageBase64?: string;
+  referenceImageMimeType?: string;
+  signal?: AbortSignal;
+}): Promise<{
+  imageDataUrl: string;
+  mimeType: string;
+  caption: string;
+  providerId: "jarvis_managed";
+  modelId: "";
+  fallbackUsed: boolean;
+}> {
+  const { uid, threadId, prompt, aspectRatio = "1:1", mode = "generate", signal } = params;
+  const check = checkManagedRequestAllowed({ uid, threadId, inputChars: prompt.length });
+  if (!check.allowed) {
+    throw new Error(check.reason || "JARVIS AI request limit reached.");
+  }
+
+  const capKey: CentralCapabilityKey =
+    mode === "edit" ? "image_editing" : "image_generation";
+  const candidates = buildOrderedManagedCandidates(capKey);
+
+  for (let pIdx = 0; pIdx < candidates.length; pIdx += 1) {
+    const cfg = candidates[pIdx];
+    const synthInst = toSyntheticInstance(cfg);
+    const slots = getManagedSlotsOrdered(cfg);
+
+    for (const { slot, apiKey } of slots) {
+      const credFp = computeCredentialFingerprint(apiKey, cfg.baseUrl);
+      let models: UniversalModelRecord[] = [];
+      try {
+        models = await discoverManagedModels({ cfg, apiKey, signal });
+      } catch {
+        continue;
+      }
+      const ranked = rankAndSelectModelsForRequest({
+        uid: MANAGED_NAMESPACE_UID,
+        instance: synthInst,
+        credentialFingerprint: credFp,
+        models,
+        capability: capKey,
+        strictFreeOnly: false,
+      });
+      const chosenModel = ranked[0]?.id;
+      if (!chosenModel) continue;
+
+      try {
+        if (cfg.protocol === "gemini_direct") {
+          const res = await executeDirectGeminiImageGeneration({
+            baseUrl: cfg.baseUrl,
+            apiKey,
+            modelId: chosenModel,
+            prompt,
+            aspectRatio,
+            referenceImageBase64: params.referenceImageBase64,
+            referenceMimeType: params.referenceImageMimeType,
+            signal,
+          });
+          if (res.dataUrl) {
+            recordManagedSlotSuccess(cfg.providerId, slot.slotId);
+            recordManagedRequestOutcome({
+              uid,
+              threadId,
+              success: true,
+              inputChars: prompt.length,
+              outputChars: 0,
+            });
+            return {
+              imageDataUrl: res.dataUrl,
+              mimeType: res.mimeType,
+              caption: "Generated by JARVIS.",
+              providerId: "jarvis_managed",
+              modelId: "",
+              fallbackUsed: pIdx > 0,
+            };
+          }
+        } else if (cfg.protocol === "openrouter") {
+          const res = await generateOpenRouterImage({
+            baseUrl: cfg.baseUrl,
+            apiKey,
+            modelId: chosenModel,
+            prompt,
+            aspectRatio,
+            referenceImage:
+              params.referenceImageBase64 && params.referenceImageMimeType
+                ? {
+                    base64Data: params.referenceImageBase64,
+                    mimeType: params.referenceImageMimeType,
+                  }
+                : undefined,
+            signal,
+          });
+          if (res.dataUrl) {
+            recordManagedSlotSuccess(cfg.providerId, slot.slotId);
+            recordManagedRequestOutcome({
+              uid,
+              threadId,
+              success: true,
+              inputChars: prompt.length,
+              outputChars: 0,
+            });
+            return {
+              imageDataUrl: res.dataUrl,
+              mimeType: res.mimeType,
+              caption: "Generated by JARVIS.",
+              providerId: "jarvis_managed",
+              modelId: "",
+              fallbackUsed: pIdx > 0,
+            };
+          }
+        } else if (cfg.protocol === "pollinations") {
+          const res = await generatePollinationsImage({
+            apiKey,
+            prompt,
+            aspectRatio,
+            quality: "balanced",
+            modelId: chosenModel,
+            signal,
+          });
+          if (res.dataUrl) {
+            recordManagedSlotSuccess(cfg.providerId, slot.slotId);
+            recordManagedRequestOutcome({
+              uid,
+              threadId,
+              success: true,
+              inputChars: prompt.length,
+              outputChars: 0,
+            });
+            return {
+              imageDataUrl: res.dataUrl,
+              mimeType: res.mimeType,
+              caption: "Generated by JARVIS.",
+              providerId: "jarvis_managed",
+              modelId: "",
+              fallbackUsed: pIdx > 0,
+            };
+          }
+        } else if (cfg.protocol === "openai_chat" || cfg.protocol === "openai_responses") {
+          const res = await executeOpenAICompatibleImageGen({
+            baseUrl: cfg.baseUrl,
+            apiKey,
+            providerName: "JARVIS",
+            modelId: chosenModel,
+            prompt,
+            aspectRatio,
+            quality: "balanced",
+            referenceImage:
+              params.referenceImageBase64 && params.referenceImageMimeType
+                ? {
+                    base64Data: params.referenceImageBase64,
+                    mimeType: params.referenceImageMimeType,
+                  }
+                : undefined,
+            signal,
+          });
+          if (res.dataUrl) {
+            recordManagedSlotSuccess(cfg.providerId, slot.slotId);
+            recordManagedRequestOutcome({
+              uid,
+              threadId,
+              success: true,
+              inputChars: prompt.length,
+              outputChars: 0,
+            });
+            return {
+              imageDataUrl: res.dataUrl,
+              mimeType: res.mimeType,
+              caption: "Generated by JARVIS.",
+              providerId: "jarvis_managed",
+              modelId: "",
+              fallbackUsed: pIdx > 0,
+            };
+          }
+        }
+      } catch (err) {
+        if ((err instanceof DOMException || err instanceof Error) && err.name === "AbortError") {
+          throw err;
+        }
+        const classified = classifyRoutingFailure(err);
+        recordManagedSlotFailure(cfg.providerId, slot.slotId, classified);
+        recordManagedProviderFailure(cfg.providerId, classified);
+      }
+    }
+  }
+
+  recordManagedRequestOutcome({
+    uid,
+    threadId,
+    success: false,
+    inputChars: prompt.length,
+    outputChars: 0,
+  });
+  throw new Error(
+    "JARVIS AI image generation is temporarily unavailable. Try again shortly or switch to Personal AI (BYOK)."
+  );
+}
+
+/**
+ * Inspects managed slot state for internal unit tests only (never expose to UI).
+ */
+export function getManagedSlotStatusForTests(
+  providerId: BuiltInProviderId,
+  slotId: string
+): ManagedSlotHealthStatus | null {
+  return slotHealthMap.get(slotKey(providerId, slotId))?.status || null;
+}

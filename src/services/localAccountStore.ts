@@ -9,6 +9,7 @@ import {
 } from "../constants/jarvisDefaults";
 import type {
   AccentColorPreset,
+  AiExecutionMode,
   AppUpdateSettings,
   BackupMetadataRecord,
   CapabilityDefaultsMap,
@@ -54,7 +55,10 @@ export type AccountBucket =
   | "migration_diagnostics"
   | "ui_color_mode"
   | "accent_color"
-  | "routing_preferences";
+  | "routing_preferences"
+  | "ai_execution_mode"
+  | "managed_usage_ledger"
+  | "personal_usage_ledger";
 
 export type UiColorMode = ThemeMode;
 const GLOBAL_COLOR_MODE_KEY = "jarvis_ui_color_mode";
@@ -1075,4 +1079,22 @@ export function saveRoutingPreferences(
   };
   writeAccountJson(uid, "routing_preferences", next);
   return next;
+}
+
+export function getAiExecutionMode(uid?: string | null): AiExecutionMode | null {
+  if (!uid) return null;
+  const saved = readAccountJson<AiExecutionMode | null>(
+    uid,
+    "ai_execution_mode",
+    null
+  );
+  return saved === "managed" || saved === "personal" ? saved : null;
+}
+
+export function saveAiExecutionMode(
+  uid: string,
+  mode: AiExecutionMode
+): AiExecutionMode {
+  writeAccountJson(uid, "ai_execution_mode", mode);
+  return mode;
 }
