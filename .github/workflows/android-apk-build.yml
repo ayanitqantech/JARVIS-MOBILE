@@ -22,7 +22,8 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel an active APK build just because another push/manual run arrives.
+  cancel-in-progress: false
 
 jobs:
   build-debug-apk:
