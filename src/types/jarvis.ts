@@ -644,6 +644,7 @@ export interface UniversalProviderInstance {
   activeSlotId: string;
   discoveredModels: UniversalModelRecord[];
   lastModelRefreshMs: number | null;
+  selectedModelId?: string;
   creditsSummary?: ProviderCreditsSummary;
   connectionStatus:
     | "connected"

@@ -459,13 +459,17 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
       /does not support chat/i
     );
 
-    // 2. Non-chat model passed explicitly fails cleanly before network
+    // 2. Non-chat model passed explicitly to an AI Gateway fails cleanly before network
+    await saveProviderKeySlot(UID, "openrouter", {
+      slotId: "primary",
+      apiKey: "sk-or-v1-compat-test-key",
+    });
     await assert.rejects(
       () =>
         executeUniversalTextCapability({
           uid: UID,
           capability: "chat",
-          overrideInstanceId: "groq",
+          overrideInstanceId: "openrouter",
           overrideModelId: "whisper-large-v3-turbo",
           messages: [{ role: "user", content: "Hello" }],
           systemInstruction: "Short.",
@@ -473,13 +477,13 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
       /not compatible with chat/i
     );
 
-    // 3. Cross-provider Gemini model explicitly passed to Groq fails before network
+    // 3. Cross-provider Gemini model explicitly passed to OpenRouter fails before network
     await assert.rejects(
       () =>
         executeUniversalTextCapability({
           uid: UID,
           capability: "chat",
-          overrideInstanceId: "groq",
+          overrideInstanceId: "openrouter",
           overrideModelId: "gemini-2.5-flash",
           messages: [{ role: "user", content: "Hello" }],
           systemInstruction: "Short.",

@@ -65,7 +65,13 @@ export async function generateHuggingFaceImage(params: {
       { errorType: "auth", statusCode: 401 }
     );
   }
-  const model = params.modelId.trim() || "black-forest-labs/FLUX.1-schnell";
+  const model = params.modelId.trim();
+  if (!model) {
+    throw new ProviderRequestError(
+      "No compatible Hugging Face image model was discovered. Refresh models in Settings > API Configuration.",
+      { errorType: "model", statusCode: 400 }
+    );
+  }
   const url = `https://router.huggingface.co/hf-inference/models/${encodeURIComponent(
     model
   ).replace(/%2F/gi, "/")}`;

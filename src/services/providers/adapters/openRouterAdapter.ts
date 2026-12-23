@@ -450,7 +450,7 @@ export async function generateOpenRouterImage(params: {
   }
   if (model.toLowerCase().endsWith(":free") || model === "openrouter/free") {
     throw new ProviderRequestError(
-      `"${model}" is a text-only free model on OpenRouter and does not generate images. Choose Cloudflare Workers AI (FLUX.1 Schnell Free Tier) or select a paid OpenRouter image model.`,
+      `"${model}" is a text-only free model on OpenRouter and does not generate images. Switch to an image-capable provider or select Auto (Recommended) with an image-capable gateway model.`,
       { errorType: "unsupported", statusCode: 400 }
     );
   }

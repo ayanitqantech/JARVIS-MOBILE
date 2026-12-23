@@ -139,6 +139,19 @@ const BUILTIN_DEFAULT_ORDER: BuiltInProviderId[] = [
   "elevenlabs",
 ];
 
+/**
+ * Single source of truth for whether a provider allows user-facing model selection.
+ * Direct AI providers handle model discovery and selection dynamically internally.
+ * Only AI Gateways (e.g. OpenRouter, Kilo Gateway, OmniRoute, Custom OpenAI-compatible)
+ * expose user-selectable model dropdowns.
+ */
+export function isModelSelectableProvider(
+  instance?: Pick<UniversalProviderInstance, "providerType"> | null
+): boolean {
+  if (!instance) return false;
+  return isGatewayProviderType(instance.providerType);
+}
+
 const DEFAULT_CUSTOM_HTTP_CONFIG: CustomHttpProtocolConfig = {
   endpointUrl: "",
   method: "POST",
@@ -1054,16 +1067,10 @@ export async function ensureUniversalProvidersInitialized(
     legacyActive !== "gemini"
   ) {
     const targetInst = byId.get(legacyActive);
-    const defaultModel = targetInst
-      ? selectDefaultModelForCapability(
-          getMergedModelsForInstance(uid, targetInst),
-          "chat"
-        )?.id || capDefaults.chat.modelId
-      : capDefaults.chat.modelId;
     saveCapabilityDefaults(uid, {
       chat: {
         providerInstanceId: legacyActive,
-        modelId: defaultModel,
+        modelId: "",
         protocol: targetInst?.protocol,
         allowFallback: capDefaults.chat.allowFallback,
       },
@@ -1133,15 +1140,10 @@ export function syncLegacyActiveProviderToUniversal(
   if (capDefaults.chat.providerInstanceId === providerId) return;
   const list = getUniversalProvidersSnapshotSync(uid);
   const inst = list.find((p) => p.instanceId === providerId);
-  const models = inst ? getMergedModelsForInstance(uid, inst) : [];
-  const nextModel =
-    selectDefaultModelForCapability(models, "chat")?.id ||
-    UNIVERSAL_PROVIDER_TEMPLATES[providerId]?.curatedModels[0]?.id ||
-    "";
   saveCapabilityDefaults(uid, {
     chat: {
       providerInstanceId: providerId,
-      modelId: nextModel,
+      modelId: "",
       protocol: inst?.protocol || UNIVERSAL_PROVIDER_TEMPLATES[providerId].defaultProtocol,
       allowFallback: capDefaults.chat.allowFallback,
     },
@@ -1167,8 +1169,14 @@ export async function setCapabilityDefaultBinding(
     }
   }
 
+  // Direct AI providers never store permanent manual model bindings (except TTS voice profile IDs).
+  const isDirectProvider = Boolean(inst && !isModelSelectableProvider(inst));
+  const shouldClearModelBinding =
+    isDirectProvider && capability !== "tts" && inst?.protocol !== "custom_http";
+
   const normalizedBinding: CapabilityDefaultBinding = {
     ...binding,
+    modelId: shouldClearModelBinding ? "" : binding.modelId,
     protocol: binding.protocol || inst?.protocol,
   };
 
@@ -1350,6 +1358,7 @@ export async function updateUniversalProviderInstance(
       | "customKeyUrl"
       | "allowLocalHttp"
       | "priority"
+      | "selectedModelId"
     >
   >
 ): Promise<UniversalProviderInstance> {
@@ -1414,6 +1423,11 @@ export async function updateUniversalProviderInstance(
     customHttp: nextCustomHttp,
     customKeyUrl: nextCustomKeyUrl,
     allowLocalHttp: effectiveAllowLocalHttp,
+    selectedModelId: isModelSelectableProvider(current)
+      ? patch.selectedModelId !== undefined
+        ? patch.selectedModelId.trim() || undefined
+        : current.selectedModelId
+      : undefined,
     updatedAtMs: Date.now(),
   };
 
@@ -2528,8 +2542,13 @@ export async function executeUniversalTextCapability(params: {
       );
     }
 
+    const allowsManualModel =
+      isModelSelectableProvider(inst) || inst.protocol === "custom_http";
+    const effectiveModelRequest = allowsManualModel ? requestedModelId : "";
+    const effectiveExplicitOverride = allowsManualModel && explicitModelOverride;
     const isAutoMode =
-      !explicitModelOverride && isAutoModelSelection(requestedModelId);
+      !allowsManualModel ||
+      (!effectiveExplicitOverride && isAutoModelSelection(effectiveModelRequest));
     const baseModels = getMergedModelsForInstance(uid, inst);
     const slots = await resolveOrderedExecutionSlots(uid, inst);
     const targetCategory = isGatewayProviderType(inst.providerType)
@@ -2545,15 +2564,15 @@ export async function executeUniversalTextCapability(params: {
       // Build ordered candidate models for this credential & endpoint
       let candidateModelIds: string[] = [];
       if (inst.protocol === "custom_http") {
-        candidateModelIds = [requestedModelId?.trim() || "custom"];
+        candidateModelIds = [effectiveModelRequest?.trim() || "custom"];
       } else if (!isAutoMode) {
         const validated = validateAndResolveTextModel({
           inst,
           models: baseModels,
           capKey,
           capability,
-          requestedModelId,
-          explicitModelOverride,
+          requestedModelId: effectiveModelRequest,
+          explicitModelOverride: effectiveExplicitOverride,
           strictFreeOnly,
         });
         if (validated) {
@@ -2819,6 +2838,16 @@ export async function executeUniversalTextCapability(params: {
           if (classified.shouldRotateKey) {
             break; // advance outer slot loop to next API key
           }
+          if (
+            !isAutoMode &&
+            isModelSelectableProvider(inst) &&
+            classified.category === "model_unavailable"
+          ) {
+            throw new ProviderRequestError(
+              `Selected gateway model "${modelToUse}" on ${inst.displayName} is currently unavailable. Switch to Auto (Recommended) or pick another available model in Gateway Settings.`,
+              { errorType: "model", statusCode: classified.statusCode || 404 }
+            );
+          }
           throw typedErr;
         }
       }
@@ -2875,11 +2904,20 @@ export async function executeUniversalTextCapability(params: {
   for (let idx = 0; idx < targetChain.length; idx += 1) {
     const candidate = targetChain[idx];
     const isPrimary = idx === 0 && candidate.instanceId === primaryInst.instanceId;
+    const candidateAllowsManual =
+      isModelSelectableProvider(candidate) || candidate.protocol === "custom_http";
+    const candidateManualModel = candidateAllowsManual
+      ? isPrimary
+        ? effectiveRequestedModel || candidate.selectedModelId || ""
+        : candidate.selectedModelId || ""
+      : "";
+    const candidateExplicitOverride =
+      candidateAllowsManual && !isAutoModelSelection(candidateManualModel);
     try {
       const res = await executeOnInstance(
         candidate,
-        isPrimary ? effectiveRequestedModel : undefined,
-        isPrimary && Boolean(trimmedOverrideModel)
+        candidateManualModel || undefined,
+        candidateExplicitOverride
       );
       if (idx > 0) {
         recordDiagnosticEvent(uid, {
@@ -2925,6 +2963,13 @@ export async function executeUniversalTextCapability(params: {
       if (overrideInstanceId || !routingPrefs.autoFailoverEnabled || !binding.allowFallback) {
         throw errObj;
       }
+      if (
+        isModelSelectableProvider(candidate) &&
+        classified.category === "model_unavailable" &&
+        msg.includes("Selected gateway model")
+      ) {
+        throw errObj;
+      }
       if (!classified.shouldFailoverTarget) {
         throw errObj;
       }
@@ -2963,11 +3008,17 @@ export async function executeUniversalEmbeddings(params: {
     );
   }
   const { slot, apiKey, quotaId } = slots[0];
-  const explicitModel = !isAutoModelSelection(params.overrideModelId)
-    ? params.overrideModelId!.trim()
-    : !isAutoModelSelection(capDefaults.embeddings.modelId)
-      ? capDefaults.embeddings.modelId.trim()
-      : "";
+  const allowsManualModel = isModelSelectableProvider(inst);
+  const explicitModel = allowsManualModel
+    ? !isAutoModelSelection(params.overrideModelId)
+      ? params.overrideModelId!.trim()
+      : !isAutoModelSelection(capDefaults.embeddings.modelId) &&
+          capDefaults.embeddings.providerInstanceId === inst.instanceId
+        ? capDefaults.embeddings.modelId.trim()
+        : !isAutoModelSelection(inst.selectedModelId)
+          ? inst.selectedModelId!.trim()
+          : ""
+    : "";
   let modelId = explicitModel;
   if (!modelId) {
     const discovered = await discoverInstanceModels({
@@ -3034,8 +3085,12 @@ export async function executeUniversalDirectImageGeneration(params: {
   }
 
   const models = getMergedModelsForInstance(params.uid, inst);
-  const requestedImgModel = (params.modelId || "").trim();
-  if (requestedImgModel) {
+  const allowsManualImageModel =
+    isModelSelectableProvider(inst) || inst.protocol === "custom_http";
+  const requestedImgModel = allowsManualImageModel
+    ? (params.modelId || inst.selectedModelId || "").trim()
+    : "";
+  if (requestedImgModel && !isAutoModelSelection(requestedImgModel)) {
     const matchedImg = models.find((m) => m.id === requestedImgModel);
     if (matchedImg && matchedImg.isAvailable === false) {
       throw new ProviderRequestError(
@@ -3045,7 +3100,9 @@ export async function executeUniversalDirectImageGeneration(params: {
     }
   }
   const modelId =
-    requestedImgModel ||
+    (requestedImgModel && !isAutoModelSelection(requestedImgModel)
+      ? requestedImgModel
+      : "") ||
     selectDefaultModelForCapability(models, "image_generation")?.id ||
     "";
 
@@ -3060,7 +3117,7 @@ export async function executeUniversalDirectImageGeneration(params: {
     isFreeOpenRouterTextOnlyModel(modelId)
   ) {
     throw new ProviderRequestError(
-      `"${modelId}" is a text-only free model on OpenRouter and does not generate images. Use Cloudflare FLUX.1 Schnell (Free Tier) or choose a paid OpenRouter image model.`,
+      `"${modelId}" is a text-only free model on OpenRouter and does not generate images. Switch to an image-capable provider or select Auto (Recommended) with an image-capable gateway model.`,
       { errorType: "unsupported", statusCode: 400 }
     );
   }
@@ -3262,9 +3319,9 @@ export async function transcribeWithUniversalStt(params: {
     );
   }
   const { slot, apiKey, quotaId } = slots[0];
+  const allowsManualSttModel = isModelSelectableProvider(inst);
   let modelId = (
-    params.overrideModelId ||
-    capDefaults.stt.modelId ||
+    (allowsManualSttModel ? params.overrideModelId || capDefaults.stt.modelId : "") ||
     selectDefaultModelForCapability(
       getMergedModelsForInstance(params.uid, inst),
       "stt"
@@ -3333,7 +3390,11 @@ export async function synthesizeWithUniversalTts(params: {
   let lastErr: Error | null = null;
   for (const { apiKey, quotaId } of slots) {
     try {
-      let ttsModelId = (params.modelId || "").trim();
+      const allowsManualTtsModel =
+        isModelSelectableProvider(inst) ||
+        inst.protocol === "elevenlabs_tts" ||
+        inst.providerType === "elevenlabs";
+      let ttsModelId = allowsManualTtsModel ? (params.modelId || "").trim() : "";
       if (
         !ttsModelId &&
         inst.protocol !== "elevenlabs_tts" &&

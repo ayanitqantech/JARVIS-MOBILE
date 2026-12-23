@@ -532,9 +532,9 @@ describe("Settings Deduplication & Unified API Key Management Refactor", () => {
     await ensureUniversalProvidersInitialized(UID);
     const after = getCapabilityDefaults(UID);
     assert.equal(after.chat.providerInstanceId, "groq");
-    assert.equal(after.chat.modelId, "llama-3.3-70b-versatile");
+    assert.equal(after.chat.modelId, "");
     assert.equal(after.reasoning.providerInstanceId, "deepseek");
-    assert.equal(after.reasoning.modelId, "deepseek-reasoner");
+    assert.equal(after.reasoning.modelId, "");
     assert.equal(after.tts.providerInstanceId, "elevenlabs");
     assert.equal(after.tts.modelId, "JBFqnCBsd6RMkjVDRZzb");
   });
@@ -759,7 +759,7 @@ describe("Settings Deduplication & Unified API Key Management Refactor", () => {
     const providers = await ensureUniversalProvidersInitialized(UID);
     const caps = getCapabilityDefaults(UID);
     assert.equal(caps.chat.providerInstanceId, "groq");
-    assert.equal(caps.chat.modelId, "llama-3.3-70b-versatile");
+    assert.equal(caps.chat.modelId, "");
     assert.ok(providers.some((p) => p.instanceId === "elevenlabs"));
   });
 

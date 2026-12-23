@@ -28,13 +28,14 @@ import {
   getImageFileSettings,
   saveImageFileSettings,
 } from "../../services/localAccountStore";
+import { isGatewayProviderType } from "../../services/providers/officialKeyLinks";
 import {
   filterModelsByCapability,
   getMergedModelsForInstance,
   isFreeOpenRouterTextOnlyModel,
   searchUniversalCatalog,
-  selectDefaultModelForCapability,
 } from "../../services/providers/universalModelRegistry";
+import { isAutoModelSelection } from "../../services/routing/dynamicModelRouter";
 import {
   assertSafeUniversalBaseUrl,
   createUniversalProviderInstance,
@@ -395,21 +396,8 @@ export function UniversalProvidersPanel({
       nextModelId =
         cap === "stt" ? "device_speech_recognition" : VOICE_PROFILES[2].id;
     } else {
-      const targetInst = instances.find((p) => p.instanceId === nextInstanceId);
-      const models = targetInst
-        ? getMergedModelsForInstance(uid, targetInst)
-        : [];
-      const strictFree =
-        cap === "image_generation"
-          ? Boolean(current.strictFreeOnly ?? true)
-          : Boolean(current.strictFreeOnly);
-      const picked = selectDefaultModelForCapability(models, cap, {
-        strictFreeOnly:
-          cap === "image_generation" && targetInst?.providerType === "openrouter"
-            ? false
-            : strictFree,
-      });
-      nextModelId = picked?.id || "";
+      // Direct providers and gateways default to Auto ("") — dynamic discovery selects internally.
+      nextModelId = "";
     }
 
     try {
@@ -472,7 +460,7 @@ export function UniversalProvidersPanel({
     setFeedback(null);
     const updated = await setCapabilityDefaultBinding(uid, "image_generation", {
       providerInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-      modelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+      modelId: "",
       protocol: "cloudflare_workers_ai",
       allowFallback: false,
       strictFreeOnly: true,
@@ -480,7 +468,7 @@ export function UniversalProvidersPanel({
     saveImageFileSettings(uid, {
       imageGenProvider: "cloudflare",
       imageGenInstanceId: VERIFIED_FREE_IMAGE_DEFAULT.instanceId,
-      imageGenModelId: VERIFIED_FREE_IMAGE_DEFAULT.modelId,
+      imageGenModelId: "",
       allowExplicitImageFallback: false,
       strictFreeImageProtection: true,
       userCustomizedImageDefault: false,
@@ -489,7 +477,7 @@ export function UniversalProvidersPanel({
     setImageSettings(getImageFileSettings(uid));
     setFeedback({
       ok: true,
-      text: "Restored verified free image default: Cloudflare FLUX.1 Schnell.",
+      text: "Restored free-tier Auto image routing (Cloudflare Workers AI).",
     });
     notifyParent();
   };
@@ -798,9 +786,12 @@ export function UniversalProvidersPanel({
 
   const catalogMatches = useMemo(() => {
     if (!catalogOpen) return [];
+    const gatewayOnly = instances.filter((i) =>
+      isGatewayProviderType(i.providerType)
+    );
     return searchUniversalCatalog({
       uid,
-      instances,
+      instances: gatewayOnly,
       query: catalogQuery,
       capability: catalogCap,
       freeOnly: catalogFreeOnly,
@@ -810,7 +801,7 @@ export function UniversalProvidersPanel({
   const imageBinding = capDefaults.image_generation;
   const isVerifiedFreeImageActive =
     imageBinding.providerInstanceId === VERIFIED_FREE_IMAGE_DEFAULT.instanceId &&
-    imageBinding.modelId === VERIFIED_FREE_IMAGE_DEFAULT.modelId;
+    Boolean(imageBinding.strictFreeOnly ?? true);
 
   const activeImageInstance = instances.find(
     (p) => p.instanceId === imageBinding.providerInstanceId
@@ -970,8 +961,14 @@ export function UniversalProvidersPanel({
             </div>
             <p className="mt-1 text-xs text-slate-300 break-words">
               {isVerifiedFreeImageActive
-                ? `${VERIFIED_FREE_IMAGE_DEFAULT.displayName} · ${VERIFIED_FREE_IMAGE_DEFAULT.notes}`
-                : `${activeImageInstance?.displayName || imageBinding.providerInstanceId} · ${imageBinding.modelId}`}
+                ? "Cloudflare Workers AI · Auto (free-tier dynamic selection)"
+                : `${activeImageInstance?.displayName || imageBinding.providerInstanceId} · ${
+                    activeImageInstance && isGatewayProviderType(activeImageInstance.providerType)
+                      ? isAutoModelSelection(imageBinding.modelId)
+                        ? "Auto (Recommended)"
+                        : imageBinding.modelId
+                      : "Automatic model handling"
+                  }`}
             </p>
           </div>
           {!isVerifiedFreeImageActive && (
@@ -1128,33 +1125,41 @@ export function UniversalProvidersPanel({
                           ))
                         )}
                       </select>
-                    ) : modelsForProvider.length > 0 ? (
-                      <select
-                        aria-label={`${capMeta.label} model`}
-                        value={binding.modelId || modelsForProvider[0].id}
-                        onChange={(e) =>
-                          void handleCapabilityModelChange(cap, e.target.value)
-                        }
-                        className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
-                      >
-                        {modelsForProvider.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.displayName}
-                            {m.pricingTier === "free" ? " (Free)" : ""}
-                          </option>
-                        ))}
-                      </select>
+                    ) : selectedInst && isGatewayProviderType(selectedInst.providerType) ? (
+                      modelsForProvider.length > 0 ? (
+                        <select
+                          aria-label={`${capMeta.label} model`}
+                          value={isAutoModelSelection(binding.modelId) ? "" : binding.modelId}
+                          onChange={(e) =>
+                            void handleCapabilityModelChange(cap, e.target.value)
+                          }
+                          className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+                        >
+                          <option value="">Auto (Recommended)</option>
+                          {modelsForProvider.map((m) => (
+                            <option
+                              key={m.id}
+                              value={m.id}
+                              disabled={m.isAvailable === false}
+                            >
+                              {m.displayName}
+                              {m.isAvailable === false
+                                ? " (Unavailable)"
+                                : m.pricingTier === "free"
+                                  ? " (Free)"
+                                  : ""}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <div className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#081326] px-3 text-[11px] text-slate-400">
+                          Auto (Sync gateway to fetch models)
+                        </div>
+                      )
                     ) : (
-                      <input
-                        type="text"
-                        aria-label={`${capMeta.label} custom model ID`}
-                        value={binding.modelId}
-                        onChange={(e) =>
-                          void handleCapabilityModelChange(cap, e.target.value)
-                        }
-                        placeholder="Enter model ID or sync models"
-                        className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#081326] px-3 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
-                      />
+                      <div className="flex min-h-[44px] items-center rounded-xl border border-white/10 bg-[#081326] px-3 text-[11px] text-slate-400">
+                        Automatic model handling
+                      </div>
                     )}
                   </div>
 
@@ -1199,10 +1204,10 @@ export function UniversalProvidersPanel({
             <Search className="h-4 w-4 text-sky-400 shrink-0" />
             <div className="min-w-0">
               <p className="text-sm font-semibold text-white">
-                Model Catalog Explorer
+                Gateway Model Catalog Explorer
               </p>
               <p className="text-[11px] text-slate-400 truncate">
-                Search discovered &amp; curated models across all enabled providers
+                Search fetched models across enabled AI gateways (direct providers manage models automatically)
               </p>
             </div>
           </div>

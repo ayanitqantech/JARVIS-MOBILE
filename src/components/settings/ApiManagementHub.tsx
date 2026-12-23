@@ -123,6 +123,7 @@ export function ApiManagementHub({
   const [displayNameInput, setDisplayNameInput] = useState("");
   const [customKeyUrlInput, setCustomKeyUrlInput] = useState("");
   const [allowLocalHttp, setAllowLocalHttp] = useState(false);
+  const [selectedModelInput, setSelectedModelInput] = useState("");
   const [saving, setSaving] = useState(false);
 
   const [newGwName, setNewGwName] = useState("");
@@ -214,6 +215,9 @@ export function ApiManagementHub({
     setDisplayNameInput(inst.displayName);
     setCustomKeyUrlInput(inst.customKeyUrl || "");
     setAllowLocalHttp(Boolean(inst.allowLocalHttp));
+    setSelectedModelInput(
+      isGatewayProviderType(inst.providerType) ? inst.selectedModelId || "" : ""
+    );
     setNotice(null);
   };
 
@@ -258,6 +262,9 @@ export function ApiManagementHub({
         baseUrl: nextUrl || editing.baseUrl,
         customKeyUrl: customKeyUrlInput.trim(),
         allowLocalHttp,
+        ...(isGatewayProviderType(editing.providerType)
+          ? { selectedModelId: selectedModelInput }
+          : { selectedModelId: "" }),
       });
       if (keyInput.trim()) {
         const hasAnyKey = editing.keySlots.some((s) => s.hasKey);
@@ -342,6 +349,39 @@ export function ApiManagementHub({
       enabled: !inst.enabled,
     });
     await reloadAll();
+    onStateChanged?.();
+  };
+
+  const handleSelectGatewayModel = async (
+    inst: UniversalProviderInstance,
+    nextModelId: string
+  ) => {
+    if (!isGatewayProviderType(inst.providerType)) return;
+    const normalized = nextModelId.trim();
+    await updateUniversalProviderInstance(uid, inst.instanceId, {
+      selectedModelId: normalized,
+    });
+    // Keep any capability default bound to this gateway in sync when user changes model
+    const currentCaps = getCapabilityDefaults(uid);
+    const patch: Partial<CapabilityDefaultsMap> = {};
+    (Object.keys(currentCaps) as UniversalCapabilityKey[]).forEach((capKey) => {
+      if (currentCaps[capKey].providerInstanceId === inst.instanceId) {
+        patch[capKey] = {
+          ...currentCaps[capKey],
+          modelId: normalized,
+        };
+      }
+    });
+    if (Object.keys(patch).length > 0) {
+      saveCapabilityDefaults(uid, patch);
+    }
+    await reloadAll();
+    setNotice({
+      kind: "ok",
+      text: normalized
+        ? `${inst.displayName} model set to ${normalized}.`
+        : `${inst.displayName} switched to Auto (Recommended).`,
+    });
     onStateChanged?.();
   };
 
@@ -570,8 +610,11 @@ export function ApiManagementHub({
                         {inst.displayName}
                       </p>
                     </div>
-                    <div className="mt-0.5 flex items-center gap-2">
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       {renderStatusLabel(inst)}
+                      <span className="text-[10px] text-slate-400">
+                        Automatic models
+                      </span>
                       {masked && (
                         <span className="font-mono text-[10px] text-slate-400 truncate">
                           {masked}
@@ -635,7 +678,12 @@ export function ApiManagementHub({
                       <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
                         {inst.displayName}
                       </p>
-                      <div className="mt-0.5">{renderStatusLabel(inst)}</div>
+                      <div className="mt-0.5 flex items-center gap-2">
+                        {renderStatusLabel(inst)}
+                        <span className="text-[10px] text-slate-400">
+                          Automatic models
+                        </span>
+                      </div>
                     </button>
                     {officialUrl && (
                       <button
@@ -672,6 +720,23 @@ export function ApiManagementHub({
             {gatewayInstances.map((inst) => {
               const isDefault = routingPrefs.defaultGatewayId === inst.instanceId;
               const officialUrl = getOfficialKeyUrl(inst.providerType, inst.customKeyUrl);
+              const gwModels = getMergedModelsForInstance(uid, inst);
+              const gwAvailableCount = gwModels.filter(
+                (m) => m.isAvailable !== false
+              ).length;
+              const gwUnavailableCount = gwModels.length - gwAvailableCount;
+              const gwCacheStatus = getModelCatalogCacheStatus(uid, inst.instanceId);
+              const gwSelectedModel = isAutoModelSelection(inst.selectedModelId)
+                ? ""
+                : inst.selectedModelId!.trim();
+              const gwSelectedRecord = gwSelectedModel
+                ? gwModels.find((m) => m.id === gwSelectedModel)
+                : undefined;
+              const gwSelectedUnavailable = Boolean(
+                gwSelectedModel &&
+                  gwSelectedRecord &&
+                  gwSelectedRecord.isAvailable === false
+              );
               const capLabels = [
                 inst.capabilities.chat ? "Chat" : null,
                 inst.capabilities.reasoning ? "Reason" : null,
@@ -785,6 +850,85 @@ export function ApiManagementHub({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     )}
+                  </div>
+                  {/* Gateway Model Selection (Required for AI Gateways only) */}
+                  <div className="rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-2.5 space-y-1.5 dark:border-white/10 dark:bg-[#0F172A]">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Gateway Model
+                      </span>
+                      <span className="truncate font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
+                        {gwSelectedModel ? gwSelectedModel : "Auto (Recommended)"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        aria-label={`${inst.displayName} model`}
+                        value={gwSelectedModel}
+                        onChange={(e) =>
+                          void handleSelectGatewayModel(inst, e.target.value)
+                        }
+                        className="min-h-[38px] min-w-0 flex-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#1E293B] dark:text-white"
+                      >
+                        <option value="">Auto (Recommended)</option>
+                        {gwSelectedModel && !gwSelectedRecord && (
+                          <option value={gwSelectedModel}>
+                            {gwSelectedModel} (Not in current catalog)
+                          </option>
+                        )}
+                        {gwModels.map((m) => {
+                          const unavailable = m.isAvailable === false;
+                          return (
+                            <option
+                              key={m.id}
+                              value={m.id}
+                              disabled={unavailable}
+                            >
+                              {m.displayName}
+                              {unavailable
+                                ? " (Unavailable)"
+                                : m.pricingTier === "free"
+                                  ? " (Free)"
+                                  : ""}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={fetchingId === inst.instanceId}
+                        onClick={() => void handleFetchModels(inst)}
+                        className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-white/10 dark:bg-[#1E293B] dark:text-slate-200"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${
+                            fetchingId === inst.instanceId ? "animate-spin" : ""
+                          }`}
+                        />
+                        <span>Fetch</span>
+                      </button>
+                    </div>
+                    {gwSelectedUnavailable && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                        <span>Selected model is currently unavailable.</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectGatewayModel(inst, "")}
+                          className="shrink-0 font-semibold underline"
+                        >
+                          Use Auto
+                        </button>
+                      </div>
+                    )}
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {gwCacheStatus.lastError
+                        ? `Cached catalog preserved (${gwAvailableCount} available · ${gwCacheStatus.lastError})`
+                        : gwCacheStatus.fetchedAtMs
+                          ? `${gwAvailableCount} available${gwUnavailableCount > 0 ? ` · ${gwUnavailableCount} unavailable` : ""} · ${gwCacheStatus.isStale ? "Refresh recommended" : "Catalog fresh"}`
+                          : gwAvailableCount > 0
+                            ? `${gwAvailableCount} listed (tap Fetch to verify live catalog)`
+                            : "No gateway models fetched yet — tap Fetch"}
+                    </p>
                   </div>
                 </div>
               );
@@ -936,19 +1080,24 @@ export function ApiManagementHub({
               const selectedInst = instances.find(
                 (i) => i.instanceId === binding.providerInstanceId
               );
-              const allCapModels = selectedInst
-                ? filterModelsByCapability(
-                    getMergedModelsForInstance(uid, selectedInst),
-                    key
-                  )
-                : [];
+              const isGatewayTarget = Boolean(
+                selectedInst && isGatewayProviderType(selectedInst.providerType)
+              );
+              const allCapModels =
+                selectedInst && isGatewayTarget
+                  ? filterModelsByCapability(
+                      getMergedModelsForInstance(uid, selectedInst),
+                      key
+                    )
+                  : [];
               const availableCount = allCapModels.filter(
                 (m) => m.isAvailable !== false
               ).length;
               const unavailableCount = allCapModels.length - availableCount;
-              const cacheStatus = selectedInst
-                ? getModelCatalogCacheStatus(uid, selectedInst.instanceId)
-                : null;
+              const cacheStatus =
+                selectedInst && isGatewayTarget
+                  ? getModelCatalogCacheStatus(uid, selectedInst.instanceId)
+                  : null;
               return (
                 <div key={key} className="space-y-1.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] p-2.5 dark:border-white/10 dark:bg-[#0F172A]">
                   <div className="flex items-center justify-between text-[11px] gap-2">
@@ -957,12 +1106,16 @@ export function ApiManagementHub({
                     </span>
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="truncate font-mono text-[10px] text-indigo-600 dark:text-indigo-300">
-                        {isAuto ? "Auto (Recommended)" : binding.modelId}
+                        {isGatewayTarget
+                          ? isAuto
+                            ? "Auto (Recommended)"
+                            : binding.modelId
+                          : "Automatic"}
                       </span>
-                      {selectedInst && (
+                      {selectedInst && isGatewayTarget && (
                         <button
                           type="button"
-                          aria-label={`Refresh models for ${selectedInst.displayName}`}
+                          aria-label={`Fetch models for ${selectedInst.displayName}`}
                           disabled={fetchingId === selectedInst.instanceId}
                           onClick={() => void handleFetchModels(selectedInst)}
                           className="shrink-0 rounded-md p-1 text-slate-500 hover:bg-slate-200 hover:text-slate-800 disabled:opacity-40 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
@@ -978,7 +1131,13 @@ export function ApiManagementHub({
                       )}
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <div
+                    className={`grid grid-cols-1 gap-1.5 ${
+                      isGatewayTarget && key !== "stt" && key !== "tts"
+                        ? "sm:grid-cols-2"
+                        : ""
+                    }`}
+                  >
                     <select
                       aria-label={`${label} provider`}
                       value={binding.providerInstanceId}
@@ -1003,7 +1162,7 @@ export function ApiManagementHub({
                           </option>
                         ))}
                     </select>
-                    {selectedInst && key !== "stt" && key !== "tts" && (
+                    {selectedInst && isGatewayTarget && key !== "stt" && key !== "tts" && (
                       <select
                         aria-label={`${label} model`}
                         value={isAuto ? "" : binding.modelId}
@@ -1037,7 +1196,7 @@ export function ApiManagementHub({
                       </select>
                     )}
                   </div>
-                  {selectedInst && (
+                  {selectedInst && isGatewayTarget && (
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
                       {cacheStatus?.lastError
                         ? `Cached catalog preserved (${availableCount} available · last refresh error: ${cacheStatus.lastError})`
@@ -1045,7 +1204,12 @@ export function ApiManagementHub({
                           ? `${availableCount} available${unavailableCount > 0 ? ` · ${unavailableCount} unavailable` : ""} · ${cacheStatus.isStale ? "Refresh recommended" : "Catalog fresh"}${cacheStatus.addedCount > 0 || cacheStatus.removedCount > 0 ? ` (+${cacheStatus.addedCount} / −${cacheStatus.removedCount})` : ""}`
                           : availableCount > 0
                             ? `${availableCount} listed (tap refresh to verify live availability)`
-                            : "No models discovered yet — tap refresh"}
+                            : "No gateway models fetched yet — tap refresh"}
+                    </p>
+                  )}
+                  {selectedInst && !isGatewayTarget && (
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                      Automatic model handling enabled for direct provider.
                     </p>
                   )}
                 </div>
@@ -1287,6 +1451,70 @@ export function ApiManagementHub({
                   </label>
                 )}
               </div>
+
+              {isGatewayProviderType(editing.providerType) ? (
+                <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-3 space-y-2 dark:border-white/10 dark:bg-[#1E293B]">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Gateway Model Selection
+                    </p>
+                    <button
+                      type="button"
+                      disabled={fetchingId === editing.instanceId}
+                      onClick={() => void handleFetchModels(editing)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-[10px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-white/10 dark:bg-[#0F172A] dark:text-slate-200"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${
+                          fetchingId === editing.instanceId ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>Fetch Models</span>
+                    </button>
+                  </div>
+                  <select
+                    aria-label={`${editing.displayName} default model`}
+                    value={selectedModelInput}
+                    onChange={(e) => setSelectedModelInput(e.target.value)}
+                    className="min-h-[40px] w-full rounded-xl border border-[#E5E7EB] bg-white px-2.5 text-xs text-slate-900 dark:border-white/10 dark:bg-[#0F172A] dark:text-white"
+                  >
+                    <option value="">Auto (Recommended)</option>
+                    {selectedModelInput &&
+                      !getMergedModelsForInstance(uid, editing).some(
+                        (m) => m.id === selectedModelInput
+                      ) && (
+                        <option value={selectedModelInput}>
+                          {selectedModelInput} (Not in current catalog)
+                        </option>
+                      )}
+                    {getMergedModelsForInstance(uid, editing).map((m) => {
+                      const unavailable = m.isAvailable === false;
+                      return (
+                        <option key={m.id} value={m.id} disabled={unavailable}>
+                          {m.displayName}
+                          {unavailable
+                            ? " (Unavailable)"
+                            : m.pricingTier === "free"
+                              ? " (Free)"
+                              : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {selectedModelInput
+                      ? `Selected: ${selectedModelInput}. Switch back to Auto (Recommended) anytime if unavailable.`
+                      : "Auto (Recommended): dynamically selects the best available gateway model per request."}
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-2xl border border-indigo-100 bg-indigo-50/60 p-3 text-xs text-indigo-900 dark:border-indigo-500/20 dark:bg-indigo-500/10 dark:text-indigo-200">
+                  <p className="font-semibold">Automatic model handling</p>
+                  <p className="mt-0.5 text-[11px] leading-relaxed opacity-90">
+                    No manual model selection needed. Available models are discovered automatically and chosen dynamically for each capability.
+                  </p>
+                </div>
+              )}
 
               <div className="rounded-2xl border border-[#E5E7EB] bg-[#F8FAFC] p-3 space-y-2 dark:border-white/10 dark:bg-[#1E293B]">
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">

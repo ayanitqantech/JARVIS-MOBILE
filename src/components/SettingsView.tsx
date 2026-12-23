@@ -386,7 +386,8 @@ export function SettingsView({
       </header>
 
       {/* Scrollable Settings Content */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
+      <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 pb-[max(1.5rem,calc(0.75rem+var(--jarvis-safe-bottom)))]">
+        <div className="mx-auto w-full max-w-3xl">
         {section === "main" && (
           <div className="space-y-4">
             {user.isAnonymous && (
@@ -941,6 +942,7 @@ export function SettingsView({
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* Clear Chat History Confirmation Dialog */}

@@ -29,6 +29,7 @@ import {
   getImageFileSettings,
   saveImageFileSettings,
 } from "../../services/localAccountStore";
+import { isGatewayProviderType } from "../../services/providers/officialKeyLinks";
 import { getMergedModelsForInstance } from "../../services/providers/universalModelRegistry";
 import { ensureUniversalProvidersInitialized } from "../../services/providers/universalProviderService";
 import {
@@ -342,7 +343,7 @@ export function ImageFileSettingsPanel({
             Default Image Generation Engine
           </h2>
           <p className="mt-0.5 text-xs text-slate-400">
-            Defaults to Cloudflare FLUX.1 Schnell (10,000 free Neurons/day). Switch anytime to Gemini, OpenRouter, OpenAI, Together, Hugging Face, Pollinations, or Custom HTTPS.
+            Uses automatic free-tier model selection on direct providers. Switch anytime to Gemini, OpenRouter, OpenAI, Together, Hugging Face, Pollinations, or Custom HTTPS.
           </p>
         </div>
 
@@ -375,40 +376,48 @@ export function ImageFileSettingsPanel({
           </select>
         </div>
 
-        <div>
-          <label
-            htmlFor="default-image-model-select"
-            className="block text-xs font-medium text-slate-300 mb-1.5"
-          >
-            Default Model
-          </label>
-          <select
-            id="default-image-model-select"
-            value={selectedModelSpec?.id || imageFileSettings.imageGenModelId}
-            onChange={(e) =>
-              updateRoutingPref({
-                imageGenModelId: e.target.value,
-                userCustomizedImageDefault: true,
-              })
-            }
-            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
-          >
-            {modelsForSelectedProvider.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.displayName}
-                {m.recommended ? " (Recommended)" : ""}
-              </option>
-            ))}
-          </select>
-          {selectedModelSpec && (
-            <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">
-              {selectedModelSpec.pricingNote} ·{" "}
-              {selectedModelSpec.capabilities.imageToImage
-                ? "Supports Text-to-Image & Reference Edit"
-                : "Text-to-Image only"}
-            </p>
-          )}
-        </div>
+        {selectedImageInstance &&
+        isGatewayProviderType(selectedImageInstance.providerType) ? (
+          <div>
+            <label
+              htmlFor="default-image-model-select"
+              className="block text-xs font-medium text-slate-300 mb-1.5"
+            >
+              Gateway Image Model
+            </label>
+            <select
+              id="default-image-model-select"
+              value={imageFileSettings.imageGenModelId || ""}
+              onChange={(e) =>
+                updateRoutingPref({
+                  imageGenModelId: e.target.value,
+                  userCustomizedImageDefault: Boolean(e.target.value),
+                })
+              }
+              className="min-h-[44px] w-full rounded-xl border border-white/15 bg-[#040B18] px-3 text-xs text-white focus:border-sky-400 focus:outline-none"
+            >
+              <option value="">Auto (Recommended)</option>
+              {modelsForSelectedProvider.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.displayName}
+                  {m.recommended ? " (Recommended)" : ""}
+                </option>
+              ))}
+            </select>
+            {selectedModelSpec && imageFileSettings.imageGenModelId && (
+              <p className="mt-1.5 text-[11px] text-slate-400 leading-relaxed">
+                {selectedModelSpec.pricingNote} ·{" "}
+                {selectedModelSpec.capabilities.imageToImage
+                  ? "Supports Text-to-Image & Reference Edit"
+                  : "Text-to-Image only"}
+              </p>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-white/10 bg-[#040B18] px-3 py-2.5 text-[11px] text-slate-400">
+            Automatic model handling — available image models are discovered and selected dynamically.
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2.5">
           <div>

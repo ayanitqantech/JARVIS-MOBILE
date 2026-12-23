@@ -151,6 +151,17 @@ export default function App() {
   const [providersLoaded, setProvidersLoaded] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const saved = window.localStorage.getItem("jarvis_sidebar_open");
+      if (saved === "0") return false;
+      if (saved === "1") return true;
+    } catch {
+      // Ignore storage failures
+    }
+    return true;
+  });
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -1300,6 +1311,48 @@ export default function App() {
     [activeUid, activeThreadId, threads]
   );
 
+  const handleRenameThread = useCallback(
+    async (id: string, nextTitle: string) => {
+      const cleaned = nextTitle.trim().slice(0, 120);
+      if (!activeUid || !cleaned) return;
+      const existing = threads.find((t) => t.id === id);
+      if (!existing || existing.title === cleaned) return;
+      const updatedThread: ConversationThread = {
+        ...existing,
+        title: cleaned,
+        updatedAtMs: existing.updatedAtMs,
+      };
+      setThreads((prev) =>
+        prev.map((t) => (t.id === id ? updatedThread : t))
+      );
+      await upsertLocalConversation(activeUid, updatedThread).catch(() => {});
+      if (isCloudSyncEnabled(activeUid)) {
+        await updateThreadTitle(activeUid, id, cleaned).catch(() => {});
+      } else {
+        await enqueueSyncOperation({
+          uid: activeUid,
+          entityType: "thread",
+          entityId: id,
+          operation: "upsert",
+          payloadJson: JSON.stringify({ title: cleaned }),
+        }).catch(() => {});
+      }
+    },
+    [activeUid, threads]
+  );
+
+  const handleToggleDesktopSidebar = useCallback(() => {
+    setDesktopSidebarOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("jarvis_sidebar_open", next ? "1" : "0");
+      } catch {
+        // Ignore storage failures
+      }
+      return next;
+    });
+  }, []);
+
   const handleClearAllHistory = useCallback(async () => {
     if (!activeUid) return;
     await clearTempMediaItems(activeUid);
@@ -1454,18 +1507,26 @@ export default function App() {
           : "idle";
 
   const isNativeMobile = Capacitor.isNativePlatform();
+  const activeThread = threads.find((t) => t.id === activeThreadId);
+  const activeThreadTitle = activeThread?.title || "";
+
+  const handleToggleSidebar = () => {
+    if (
+      !isNativeMobile &&
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(min-width: 768px)").matches
+    ) {
+      handleToggleDesktopSidebar();
+    } else {
+      setDrawerOpen(true);
+    }
+  };
 
   return (
-    <div className="jarvis-app-shell w-full bg-[#F6F8FC] text-[#111827] dark:bg-[#0B1120] dark:text-[#F1F5F9] flex justify-center overflow-x-hidden">
-      <div
-        className={`relative flex jarvis-viewport-h w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${
-          isNativeMobile
-            ? ""
-            : "max-w-[430px] sm:border-x sm:border-[#E5E7EB] dark:sm:border-white/10 shadow-xl"
-        }`}
-      >
+    <div className="jarvis-app-shell w-full bg-[#F6F8FC] text-[#111827] dark:bg-[#0B1120] dark:text-[#F1F5F9] overflow-x-hidden">
+      <div className="relative flex jarvis-viewport-h w-full overflow-hidden bg-white dark:bg-[#0F172A]">
         {authLoading ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 pt-[var(--jarvis-safe-top)] pb-[var(--jarvis-safe-bottom)] text-center">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 pt-[var(--jarvis-safe-top)] pb-[var(--jarvis-safe-bottom)] text-center">
             <div className="flex h-11 w-11 items-center justify-center rounded-full border border-zinc-200 bg-zinc-50 font-display text-base font-semibold text-zinc-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white">
               J
             </div>
@@ -1482,198 +1543,74 @@ export default function App() {
             </p>
           </div>
         ) : !authUser ? (
-          <AuthFlowScreens
-            screen={authScreen}
-            pendingUser={null}
-            sessionNotice={authSessionNotice}
-            onNavigate={(next) => {
-              setAuthSessionNotice(null);
-              setAuthScreen(next);
-            }}
-            onAuthenticated={(user) => {
-              setAuthSessionNotice(null);
-              setAuthUser(user);
-              if (user.isAnonymous || user.emailVerified) {
-                resetToHome();
-              } else {
-                setAuthScreen("verify_email");
-              }
-            }}
-            onLogout={handleLogout}
-          />
+          <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
+            <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
+              <AuthFlowScreens
+                screen={authScreen}
+                pendingUser={null}
+                sessionNotice={authSessionNotice}
+                onNavigate={(next) => {
+                  setAuthSessionNotice(null);
+                  setAuthScreen(next);
+                }}
+                onAuthenticated={(user) => {
+                  setAuthSessionNotice(null);
+                  setAuthUser(user);
+                  if (user.isAnonymous || user.emailVerified) {
+                    resetToHome();
+                  } else {
+                    setAuthScreen("verify_email");
+                  }
+                }}
+                onLogout={handleLogout}
+              />
+            </div>
+          </div>
         ) : !authUser.isAnonymous && !authUser.emailVerified ? (
-          <AuthFlowScreens
-            screen="verify_email"
-            pendingUser={authUser}
-            onNavigate={setAuthScreen}
-            onAuthenticated={(user) => {
-              setAuthUser(user);
-              if (user.emailVerified) {
-                resetToHome();
-              }
-            }}
-            onLogout={handleLogout}
-          />
+          <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
+            <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
+              <AuthFlowScreens
+                screen="verify_email"
+                pendingUser={authUser}
+                onNavigate={setAuthScreen}
+                onAuthenticated={(user) => {
+                  setAuthUser(user);
+                  if (user.emailVerified) {
+                    resetToHome();
+                  }
+                }}
+                onLogout={handleLogout}
+              />
+            </div>
+          </div>
         ) : screen === "upgrade" ? (
-          <AuthFlowScreens
-            screen="upgrade"
-            pendingUser={authUser}
-            onNavigate={setAuthScreen}
-            onCancelUpgrade={() => goBack()}
-            onAuthenticated={(upgradedUser) => {
-              setAuthUser(upgradedUser);
-              if (upgradedUser.emailVerified) {
-                resetToHome();
-              } else {
-                setAuthScreen("verify_email");
-              }
-            }}
-            onLogout={handleLogout}
-          />
+          <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
+            <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
+              <AuthFlowScreens
+                screen="upgrade"
+                pendingUser={authUser}
+                onNavigate={setAuthScreen}
+                onCancelUpgrade={() => goBack()}
+                onAuthenticated={(upgradedUser) => {
+                  setAuthUser(upgradedUser);
+                  if (upgradedUser.emailVerified) {
+                    resetToHome();
+                  } else {
+                    setAuthScreen("verify_email");
+                  }
+                }}
+                onLogout={handleLogout}
+              />
+            </div>
+          </div>
         ) : (
-          <>
-            {screen === "chat" && (
-              <ChatWorkspace
-                uid={activeUid}
-                messages={activeMessages}
-                settings={settings}
-                activeProviderInfo={activeProviderInfo}
-                universalProviders={universalProviders}
-                capabilityDefaults={capabilityDefaults}
-                isGenerating={isGenerating}
-                isSpeaking={isSpeaking}
-                voiceError={voiceError}
-                selectedOverrideInstanceId={chatProviderOverride}
-                selectedOverrideModelId={chatModelOverride}
-                reasoningMode={chatReasoningMode}
-                onOverrideProviderChange={handleSelectChatProviderOverride}
-                onOverrideModelChange={handleSelectChatModelOverride}
-                onToggleReasoningMode={handleToggleChatReasoningMode}
-                onRetryLastUserPrompt={() => void handleRetryLastUserPrompt()}
-                onOpenMenu={() => setDrawerOpen(true)}
-                onOpenAiProvider={() =>
-                  navigateTo("settings", { settingsSection: "ai_provider" })
-                }
-                onNewChat={handleNewChat}
-                onSendMessage={(text, opts) => handleSendMessage(text, opts)}
-                onStopGeneration={handleStopGeneration}
-                onRegenerateMessage={handleRegenerateMessage}
-                onRetryFailedMessage={handleRetryFailedMessage}
-                onEnterVoiceMode={handleEnterVoiceMode}
-                onSpeakMessage={(text) => handleSpeak(text)}
-                onStopSpeaking={handleStopSpeaking}
-              />
-            )}
-
-            {screen === "voice" && (
-              <VoiceOnlyScreen
-                mode={voiceModeState}
-                useRingEmblem={settings.useRingEmblem}
-                liveCaption={voiceCaption}
-                voiceError={voiceError}
-                onToggleMic={handleToggleVoiceMic}
-                onStopSpeaking={handleStopSpeaking}
-                onEndSession={handleEndVoiceSession}
-              />
-            )}
-
-            {screen === "settings" && (
-              <SettingsView
-                user={authUser}
-                settings={settings}
-                colorMode={colorMode}
-                accentColor={accentColor}
-                onChangeColorMode={handleChangeColorMode}
-                onChangeAccentColor={handleChangeAccentColor}
-                providers={providers}
-                providersLoading={providersLoading}
-                providersError={providersError}
-                providersLoaded={providersLoaded}
-                capabilityDefaults={capabilityDefaults}
-                section={settingsSection}
-                threadCount={threads.length}
-                isSpeaking={isSpeaking}
-                voiceError={voiceError}
-                closeModalRef={settingsCloseModalRef}
-                onSelectSection={(sec) =>
-                  navigateTo("settings", { settingsSection: sec })
-                }
-                onBack={() => goBack()}
-                onOpenProfile={() => navigateTo("profile")}
-                onStartUpgrade={() => navigateTo("upgrade")}
-                onOpenAbout={() => navigateTo("about")}
-                onUpdateSettings={handleUpdateSettings}
-                onRetryProviders={refreshProviders}
-                onSelectProvider={handleSelectProvider}
-                onConfigureProvider={handleConfigureProvider}
-                onTestProvider={handleTestProvider}
-                onRemoveProviderKey={handleRemoveProviderKey}
-                onPreviewVoice={(profile, overrideVoiceSettings) => {
-                  setVoiceError(null);
-                  speakText(
-                    `Hello ${settings.userName || authUser.displayName || "there"}, this is JARVIS, your personal AI assistant.`,
-                    profile,
-                    () => setIsSpeaking(true),
-                    () => setIsSpeaking(false),
-                    {
-                      uid: activeUid,
-                      voiceApiSettings: overrideVoiceSettings || voiceApiSettings,
-                      onError: (msg) => setVoiceError(msg),
-                    }
-                  );
-                }}
-                onStopSpeaking={handleStopSpeaking}
-                onVoiceSettingsChanged={(next) => setVoiceApiSettings(next)}
-                onImageFileSettingsChanged={(next) => {
-                  setImageFileSettings(next);
-                  if (activeUid) {
-                    void refreshUniversalState(activeUid);
-                  }
-                }}
-                onUniversalStateChanged={() => {
-                  if (activeUid) {
-                    void refreshUniversalState(activeUid);
-                    void refreshProviders();
-                    clearTrailingThreadErrors(activeThreadId);
-                  }
-                }}
-                onRestoreComplete={() => {
-                  if (activeUid) {
-                    setVoiceApiSettings(getVoiceApiSettings(activeUid));
-                    setImageFileSettings(getImageFileSettings(activeUid));
-                    void refreshUniversalState(activeUid);
-                    void refreshProviders();
-                  }
-                }}
-                onClearAllHistory={handleClearAllHistory}
-                onLogout={handleLogout}
-              />
-            )}
-
-            {screen === "profile" && (
-              <AccountProfileScreen
-                user={authUser}
-                displayName={settings.userName || authUser.displayName}
-                onUpdateDisplayName={handleUpdateDisplayName}
-                onStartUpgrade={() => navigateTo("upgrade")}
-                onLogout={handleLogout}
-                onBack={() => goBack()}
-              />
-            )}
-
-            {screen === "about" && (
-              <AboutScreen
-                useRingEmblem={settings.useRingEmblem}
-                onBack={() => goBack()}
-                onOpenUpdates={() =>
-                  navigateTo("settings", { settingsSection: "updates" })
-                }
-              />
-            )}
-
+          <div className="flex h-full w-full min-w-0 overflow-hidden">
             <MobileDrawer
               open={drawerOpen}
               onClose={() => setDrawerOpen(false)}
+              desktopOpen={desktopSidebarOpen}
+              onToggleDesktop={handleToggleDesktopSidebar}
+              forceOverlay={isNativeMobile}
               user={authUser}
               displayName={settings.userName || authUser.displayName}
               threads={threads}
@@ -1693,6 +1630,7 @@ export default function App() {
                 setActiveThreadId(id);
                 resetToHome();
               }}
+              onRenameThread={handleRenameThread}
               onDeleteThread={handleDeleteThread}
               onNewChat={handleNewChat}
               onOpenProfile={() => navigateTo("profile")}
@@ -1703,7 +1641,150 @@ export default function App() {
               onOpenAbout={() => navigateTo("about")}
               onLogout={handleLogout}
             />
-          </>
+
+            <main className="relative flex h-full flex-1 min-w-0 flex-col overflow-hidden">
+              {screen === "chat" && (
+                <ChatWorkspace
+                  uid={activeUid}
+                  messages={activeMessages}
+                  activeThreadTitle={activeThreadTitle}
+                  settings={settings}
+                  activeProviderInfo={activeProviderInfo}
+                  universalProviders={universalProviders}
+                  capabilityDefaults={capabilityDefaults}
+                  isGenerating={isGenerating}
+                  isSpeaking={isSpeaking}
+                  voiceError={voiceError}
+                  selectedOverrideInstanceId={chatProviderOverride}
+                  selectedOverrideModelId={chatModelOverride}
+                  reasoningMode={chatReasoningMode}
+                  sidebarOpen={!isNativeMobile && desktopSidebarOpen}
+                  onOverrideProviderChange={handleSelectChatProviderOverride}
+                  onOverrideModelChange={handleSelectChatModelOverride}
+                  onToggleReasoningMode={handleToggleChatReasoningMode}
+                  onRetryLastUserPrompt={() => void handleRetryLastUserPrompt()}
+                  onOpenMenu={handleToggleSidebar}
+                  onOpenAiProvider={() =>
+                    navigateTo("settings", { settingsSection: "ai_provider" })
+                  }
+                  onNewChat={handleNewChat}
+                  onSendMessage={(text, opts) => handleSendMessage(text, opts)}
+                  onStopGeneration={handleStopGeneration}
+                  onRegenerateMessage={handleRegenerateMessage}
+                  onRetryFailedMessage={handleRetryFailedMessage}
+                  onEnterVoiceMode={handleEnterVoiceMode}
+                  onSpeakMessage={(text) => handleSpeak(text)}
+                  onStopSpeaking={handleStopSpeaking}
+                />
+              )}
+
+              {screen === "voice" && (
+                <VoiceOnlyScreen
+                  mode={voiceModeState}
+                  useRingEmblem={settings.useRingEmblem}
+                  liveCaption={voiceCaption}
+                  voiceError={voiceError}
+                  onToggleMic={handleToggleVoiceMic}
+                  onStopSpeaking={handleStopSpeaking}
+                  onEndSession={handleEndVoiceSession}
+                />
+              )}
+
+              {screen === "settings" && (
+                <SettingsView
+                  user={authUser}
+                  settings={settings}
+                  colorMode={colorMode}
+                  accentColor={accentColor}
+                  onChangeColorMode={handleChangeColorMode}
+                  onChangeAccentColor={handleChangeAccentColor}
+                  providers={providers}
+                  providersLoading={providersLoading}
+                  providersError={providersError}
+                  providersLoaded={providersLoaded}
+                  capabilityDefaults={capabilityDefaults}
+                  section={settingsSection}
+                  threadCount={threads.length}
+                  isSpeaking={isSpeaking}
+                  voiceError={voiceError}
+                  closeModalRef={settingsCloseModalRef}
+                  onSelectSection={(sec) =>
+                    navigateTo("settings", { settingsSection: sec })
+                  }
+                  onBack={() => goBack()}
+                  onOpenProfile={() => navigateTo("profile")}
+                  onStartUpgrade={() => navigateTo("upgrade")}
+                  onOpenAbout={() => navigateTo("about")}
+                  onUpdateSettings={handleUpdateSettings}
+                  onRetryProviders={refreshProviders}
+                  onSelectProvider={handleSelectProvider}
+                  onConfigureProvider={handleConfigureProvider}
+                  onTestProvider={handleTestProvider}
+                  onRemoveProviderKey={handleRemoveProviderKey}
+                  onPreviewVoice={(profile, overrideVoiceSettings) => {
+                    setVoiceError(null);
+                    speakText(
+                      `Hello ${settings.userName || authUser.displayName || "there"}, this is JARVIS, your personal AI assistant.`,
+                      profile,
+                      () => setIsSpeaking(true),
+                      () => setIsSpeaking(false),
+                      {
+                        uid: activeUid,
+                        voiceApiSettings: overrideVoiceSettings || voiceApiSettings,
+                        onError: (msg) => setVoiceError(msg),
+                      }
+                    );
+                  }}
+                  onStopSpeaking={handleStopSpeaking}
+                  onVoiceSettingsChanged={(next) => setVoiceApiSettings(next)}
+                  onImageFileSettingsChanged={(next) => {
+                    setImageFileSettings(next);
+                    if (activeUid) {
+                      void refreshUniversalState(activeUid);
+                    }
+                  }}
+                  onUniversalStateChanged={() => {
+                    if (activeUid) {
+                      void refreshUniversalState(activeUid);
+                      void refreshProviders();
+                      clearTrailingThreadErrors(activeThreadId);
+                    }
+                  }}
+                  onRestoreComplete={() => {
+                    if (activeUid) {
+                      setVoiceApiSettings(getVoiceApiSettings(activeUid));
+                      setImageFileSettings(getImageFileSettings(activeUid));
+                      void refreshUniversalState(activeUid);
+                      void refreshProviders();
+                    }
+                  }}
+                  onClearAllHistory={handleClearAllHistory}
+                  onLogout={handleLogout}
+                />
+              )}
+
+              {screen === "profile" && (
+                <AccountProfileScreen
+                  user={authUser}
+                  displayName={settings.userName || authUser.displayName}
+                  onUpdateDisplayName={handleUpdateDisplayName}
+                  onStartUpgrade={() => navigateTo("upgrade")}
+                  onLogout={handleLogout}
+                  onBack={() => goBack()}
+                />
+              )}
+
+              {screen === "about" && (
+                <AboutScreen
+                  useRingEmblem={settings.useRingEmblem}
+                  onBack={() => goBack()}
+                  onOpenUpdates={() =>
+                    navigateTo("settings", { settingsSection: "updates" })
+                  }
+                />
+              )}
+            </main>
+          </div>
         )}
 
         {exitToastVisible && (
