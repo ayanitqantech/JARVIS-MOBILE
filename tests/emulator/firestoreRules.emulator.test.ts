@@ -710,3 +710,80 @@ test("admin, moderator, inactive super_admin, old Owner, wrong Owner UID, and un
     assert.ok(label);
   }
 });
+
+test("Phase 2 server-mediated user subcollections allow owner reads only and deny all client writes", async () => {
+  const userSubcollections: Array<{ col: string; docId: string; ownerField?: string; listAllowed: boolean }> = [
+    { col: "quota_daily", docId: "2026-06-10", ownerField: "uid", listAllowed: true },
+    { col: "quota_monthly", docId: "2026-06", ownerField: "uid", listAllowed: true },
+    { col: "quota_rate", docId: "sliding_window", listAllowed: false },
+    { col: "quota_reservations", docId: "qres_1", ownerField: "uid", listAllowed: true },
+    { col: "usage_ledger", docId: "led_1", ownerField: "uid", listAllowed: true },
+    { col: "reward_sessions", docId: "rses_1", ownerField: "uid", listAllowed: true },
+    { col: "reward_history", docId: "rhist_1", ownerField: "uid", listAllowed: true },
+    { col: "reward_state", docId: "summary", listAllowed: false },
+    { col: "uploads", docId: "upl_1", ownerField: "ownerUid", listAllowed: true },
+    { col: "devices", docId: "dev_1", ownerField: "uid", listAllowed: true },
+    { col: "notification_prefs", docId: "settings", listAllowed: false },
+    { col: "notifications", docId: "ntf_1", ownerField: "uid", listAllowed: true },
+  ];
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    for (const item of userSubcollections) {
+      const payload: Record<string, unknown> = { ok: true };
+      if (item.ownerField) payload[item.ownerField] = USER_A_UID;
+      await setDoc(doc(db, "users", USER_A_UID, item.col, item.docId), payload);
+    }
+    await setDoc(doc(db, "platform_config", "v2"), { schemaVersion: 2 });
+    await setDoc(doc(db, "reward_transactions", "tx_1"), { uid: USER_A_UID });
+    await setDoc(doc(db, "notification_targets", USER_A_UID), { hasActiveDevices: true });
+  });
+
+  const userA = userDb(USER_A_UID, "usera@example.com", true);
+  const userB = userDb(USER_B_UID, "userb@example.com", true);
+  const owner = ownerDb();
+
+  for (const item of userSubcollections) {
+    // Owner can get own doc; another user and even Owner (non-self) cannot
+    await assertSucceeds(getDoc(doc(userA, "users", USER_A_UID, item.col, item.docId)));
+    await assertFails(getDoc(doc(userB, "users", USER_A_UID, item.col, item.docId)));
+    await assertFails(getDoc(doc(owner, "users", USER_A_UID, item.col, item.docId)));
+
+    // List follows exact rule (owner-filtered where allowed, denied otherwise)
+    if (item.listAllowed && item.ownerField) {
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(userA, "users", USER_A_UID, item.col),
+            where(item.ownerField, "==", USER_A_UID)
+          )
+        )
+      );
+      await assertFails(
+        getDocs(
+          query(
+            collection(userB, "users", USER_A_UID, item.col),
+            where(item.ownerField, "==", USER_A_UID)
+          )
+        )
+      );
+    } else {
+      await assertFails(getDocs(collection(userA, "users", USER_A_UID, item.col)));
+    }
+
+    // Zero client writes even by owner or verified Owner account
+    await assertFails(setDoc(doc(userA, "users", USER_A_UID, item.col, item.docId), { tampered: true }));
+    await assertFails(setDoc(doc(owner, "users", USER_A_UID, item.col, item.docId), { tampered: true }));
+  }
+
+  // Internal backend-only collections deny BOTH reads and writes for everyone including Owner
+  for (const [colName, docId] of [
+    ["platform_config", "v2"],
+    ["reward_transactions", "tx_1"],
+    ["notification_targets", USER_A_UID],
+  ] as const) {
+    await assertFails(getDoc(doc(userA, colName, docId)));
+    await assertFails(getDoc(doc(owner, colName, docId)));
+    await assertFails(setDoc(doc(owner, colName, docId), { tampered: true }));
+  }
+});

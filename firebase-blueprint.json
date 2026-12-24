@@ -453,6 +453,84 @@
         }
       },
       "required": ["id", "category", "enabled", "notes", "updatedAt", "updatedBy"]
+    },
+    "PlatformConfigV2": {
+      "title": "PlatformConfigV2",
+      "description": "Server-authoritative versioned platform configuration (feature flags, models, quotas, ad policy, upload policy, announcements).",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "integer", "enum": [2] },
+        "configVersion": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schemaVersion", "configVersion", "updatedAt"]
+    },
+    "QuotaDailyBucket": {
+      "title": "QuotaDailyBucket",
+      "description": "Server-maintained UTC daily AI request/token usage counter scoped to UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dailyUsed": { "type": "integer" },
+        "dailyRewardBonus": { "type": "integer" },
+        "activeCount": { "type": "integer" }
+      },
+      "required": ["uid", "dateKey", "dailyUsed", "dailyRewardBonus", "activeCount"]
+    },
+    "RewardTransaction": {
+      "title": "RewardTransaction",
+      "description": "Server-verified reward grant record with global transactionId idempotency lock.",
+      "type": "object",
+      "properties": {
+        "transactionId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["granted", "rejected_duplicate", "rejected_invalid"] },
+        "rewardAmount": { "type": "integer" }
+      },
+      "required": ["transactionId", "uid", "sessionId", "status", "rewardAmount"]
+    },
+    "UploadMetadataRecord": {
+      "title": "UploadMetadataRecord",
+      "description": "Server-verified file upload metadata with SHA-256 digest and retention expiry.",
+      "type": "object",
+      "properties": {
+        "fileId": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "sizeBytes": { "type": "integer" },
+        "sha256": { "type": "string", "maxLength": 64 },
+        "storageBackend": { "type": "string", "enum": ["local_sandbox", "firebase_storage", "firebase_storage_contract"] },
+        "status": { "type": "string", "enum": ["active", "deleted", "expired"] }
+      },
+      "required": ["fileId", "ownerUid", "mimeType", "sizeBytes", "sha256", "storageBackend", "status"]
+    },
+    "NotificationDevice": {
+      "title": "NotificationDevice",
+      "description": "Registered push notification device token scoped to UID (server-managed).",
+      "type": "object",
+      "properties": {
+        "deviceId": { "type": "string", "maxLength": 120 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "platform": { "type": "string", "enum": ["android", "ios", "web"] },
+        "active": { "type": "boolean" }
+      },
+      "required": ["deviceId", "uid", "platform", "active"]
+    },
+    "NotificationHistory": {
+      "title": "NotificationHistory",
+      "description": "Delivered or queued notification entry scoped to UID.",
+      "type": "object",
+      "properties": {
+        "notificationId": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "enum": ["announcements", "app_updates", "quota_alerts", "reward_alerts", "system_alerts"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "body": { "type": "string", "maxLength": 500 },
+        "read": { "type": "boolean" }
+      },
+      "required": ["notificationId", "uid", "category", "title", "body", "read"]
     }
   },
   "firestore": {
@@ -503,6 +581,34 @@
     "/admin_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AdminSetting" },
       "description": "Strictly non-secret operational settings for admins only (zero API keys or secrets)."
+    },
+    "/platform_config/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfigV2" },
+      "description": "Server-only versioned remote configuration document (v2)."
+    },
+    "/reward_transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/RewardTransaction" },
+      "description": "Global server-only idempotency index preventing duplicate/cross-user reward grants."
+    },
+    "/notification_targets/{targetUid}": {
+      "schema": { "$ref": "#/entities/NotificationDevice" },
+      "description": "Server-only index of users with active registered push devices for bounded broadcasts."
+    },
+    "/users/{userId}/quota_daily/{dateKey}": {
+      "schema": { "$ref": "#/entities/QuotaDailyBucket" },
+      "description": "Server-maintained UTC daily quota counter isolated per userId."
+    },
+    "/users/{userId}/uploads/{fileId}": {
+      "schema": { "$ref": "#/entities/UploadMetadataRecord" },
+      "description": "Server-verified upload metadata records isolated per userId."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/NotificationDevice" },
+      "description": "Registered push notification device records isolated per userId."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/NotificationHistory" },
+      "description": "Notification history records isolated per userId."
     }
   }
 }

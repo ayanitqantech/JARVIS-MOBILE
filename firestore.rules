@@ -264,6 +264,79 @@ service cloud.firestore {
 
         allow delete: if isValidId(userId) && isValidId(documentId) && isAuthorizedOwner(userId);
       }
+
+      // Phase 2 server-mediated collections: strictly UID-isolated owner read, zero client writes.
+      match /quota_daily/{dateKey} {
+        allow get: if isValidId(userId) && isValidId(dateKey) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /quota_monthly/{monthKey} {
+        allow get: if isValidId(userId) && isValidId(monthKey) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /quota_rate/{windowId} {
+        allow get: if isValidId(userId) && isValidId(windowId) && isAuthorizedOwner(userId);
+        allow list: if false;
+        allow write: if false;
+      }
+
+      match /quota_reservations/{reservationId} {
+        allow get: if isValidId(userId) && isValidId(reservationId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /usage_ledger/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /reward_sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /reward_history/{entryId} {
+        allow get: if isValidId(userId) && isValidId(entryId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /reward_state/{stateId} {
+        allow get: if isValidId(userId) && isValidId(stateId) && isAuthorizedOwner(userId);
+        allow list: if false;
+        allow write: if false;
+      }
+
+      match /uploads/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.ownerUid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
+
+      match /notification_prefs/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && isAuthorizedOwner(userId);
+        allow list: if false;
+        allow write: if false;
+      }
+
+      match /notifications/{notificationId} {
+        allow get: if isValidId(userId) && isValidId(notificationId) && isAuthorizedOwner(userId);
+        allow list: if isValidId(userId) && isAuthorizedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow write: if false;
+      }
     }
 
     function isValidMemoryItem(data, userId, memoryId) {
@@ -666,6 +739,19 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
 
       allow delete: if false;
+    }
+
+    // Phase 2 strictly server-mediated backend collections (accessed exclusively via Admin SDK).
+    match /platform_config/{configId} {
+      allow read, write: if false;
+    }
+
+    match /reward_transactions/{transactionId} {
+      allow read, write: if false;
+    }
+
+    match /notification_targets/{targetUid} {
+      allow read, write: if false;
     }
   }
 }

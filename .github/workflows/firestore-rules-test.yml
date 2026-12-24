@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "firestore.rules"
+      - "firestore.indexes.json"
+      - "storage.rules"
       - "firebase.json"
       - "eslint.config.js"
       - "tests/emulator/**"
@@ -13,6 +15,8 @@ on:
   pull_request:
     paths:
       - "firestore.rules"
+      - "firestore.indexes.json"
+      - "storage.rules"
       - "firebase.json"
       - "eslint.config.js"
       - "tests/emulator/**"
@@ -28,7 +32,7 @@ concurrency:
 
 jobs:
   firestore-rules-emulator:
-    name: Lint & Run Firestore Rules Emulator Tests
+    name: Lint & Run Firestore + Storage Rules Emulator Tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -69,11 +73,11 @@ jobs:
       - name: Lint Firestore Security Rules
         run: npx eslint firestore.rules
 
-      - name: Run Firestore Rules Emulator tests (offline demo project)
+      - name: Run Firestore & Storage Rules Emulator tests (offline demo project)
         shell: bash
         run: |
           set -euo pipefail
           npx --yes firebase-tools@15 emulators:exec \
-            --only firestore \
+            --only firestore,storage \
             --project demo-jarvis-rules \
-            "node --import tsx --test --test-force-exit tests/emulator/firestoreRules.emulator.test.ts"
+            "node --import tsx --test --test-force-exit tests/emulator/firestoreRules.emulator.test.ts tests/emulator/storageRules.emulator.test.ts"

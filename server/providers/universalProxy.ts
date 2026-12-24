@@ -1,10 +1,19 @@
 import { Router, type Response } from "express";
 import {
+  isAdminFirebaseCaller,
   requireAuthorizedFirebaseUser,
   type AuthenticatedRequest,
 } from "../auth/firebaseAdminAuth";
-import { sanitizeServerMessage, ServerGeminiError } from "../gemini/geminiClient";
+import { sharedCentralConfigStore } from "../config/configStore";
+import { ServerGeminiError, sanitizeServerMessage } from "../gemini/geminiClient";
 import { validateServerBase64ImageIntegrity } from "../gemini/imageEngine";
+import { sharedQuotaService } from "../quota/quotaService";
+import {
+  logStructured,
+  resolveRequestId,
+  sharedProviderCircuitBreaker,
+  type TracedRequest,
+} from "../reliability/providerReliability";
 
 const MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_PROXY_TIMEOUT_MS = 65_000;
@@ -364,11 +373,48 @@ function sendProxyError(res: Response, err: unknown): void {
   }
 }
 
+const CANONICAL_PROVIDER_HOSTS: Record<string, string> = {
+  "api.groq.com": "groq",
+  "generativelanguage.googleapis.com": "gemini",
+  "openrouter.ai": "openrouter",
+  "api.cloudflare.com": "cloudflare",
+};
+
+export function deriveCanonicalProviderKey(params: {
+  serverAuthKind?: string;
+  url?: string;
+  providerId?: string;
+}): string {
+  if (params.serverAuthKind === "cloudflare_env") {
+    return "cloudflare";
+  }
+  if (typeof params.url === "string" && params.url.trim()) {
+    try {
+      const hostname = new URL(params.url.trim()).hostname.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(CANONICAL_PROVIDER_HOSTS, hostname)) {
+        return CANONICAL_PROVIDER_HOSTS[hostname];
+      }
+      if (hostname) {
+        return hostname.slice(0, 64);
+      }
+    } catch {
+      // fall through to caller hint only if URL unparseable
+    }
+  }
+  if (typeof params.providerId === "string" && params.providerId.trim()) {
+    return params.providerId.trim().toLowerCase().slice(0, 40);
+  }
+  return "";
+}
+
 export function createUniversalProviderRouter(): Router {
   const router = Router();
   router.use(requireAuthorizedFirebaseUser);
 
-  router.post("/proxy", async (req: AuthenticatedRequest, res: Response) => {
+  router.post("/proxy", async (req: AuthenticatedRequest & TracedRequest, res: Response) => {
+    const requestId = req.requestId || resolveRequestId(req.headers["x-request-id"]);
+    res.setHeader("X-Request-Id", requestId);
+
     const abortCtrl = new AbortController();
     req.on("close", () => {
       if (!req.readableEnded && !req.complete) {
@@ -376,7 +422,23 @@ export function createUniversalProviderRouter(): Router {
       }
     });
 
+    let reservationId: string | null = null;
+    const uid = req.authUser?.uid || "";
+    const tier = isAdminFirebaseCaller(req.authUser) ? "admin" : "user";
+    let providerKey = "";
+
     try {
+      const maintenance = sharedCentralConfigStore.getConfig().maintenance;
+      if (maintenance.enabled && tier !== "admin") {
+        res.status(503).json({
+          error: maintenance.message,
+          errorType: "other",
+          maintenance: true,
+          requestId,
+        });
+        return;
+      }
+
       const body = (req.body || {}) as {
         url?: string;
         method?: string;
@@ -386,8 +448,75 @@ export function createUniversalProviderRouter(): Router {
         responseMode?: "json" | "text" | "binary_base64" | "stream";
         serverAuthKind?: "cloudflare_env";
         cloudflareModelId?: string;
+        providerId?: string;
+        modelId?: string;
       };
 
+      // Derive canonical provider key from target host/serverAuthKind to prevent spoofing.
+      providerKey = deriveCanonicalProviderKey({
+        serverAuthKind: body.serverAuthKind,
+        url: body.url,
+        providerId: body.providerId,
+      });
+
+      const nestedModel =
+        body.body &&
+        typeof body.body === "object" &&
+        !Array.isArray(body.body) &&
+        typeof (body.body as Record<string, unknown>).model === "string"
+          ? ((body.body as Record<string, unknown>).model as string).trim()
+          : "";
+
+      const modelId =
+        typeof body.modelId === "string" && body.modelId.trim()
+          ? body.modelId.trim().slice(0, 128)
+          : typeof body.cloudflareModelId === "string" && body.cloudflareModelId.trim()
+            ? body.cloudflareModelId.trim().slice(0, 128)
+            : nestedModel.slice(0, 128);
+
+      if (providerKey && modelId) {
+        const availability = sharedCentralConfigStore.isModelAvailable(
+          modelId,
+          providerKey,
+          tier
+        );
+        if (!availability.allowed) {
+          res.status(403).json({
+            error: availability.reason || "Requested model is currently unavailable.",
+            errorType: "model",
+            replacementModelId: availability.replacementModelId,
+            requestId,
+          });
+          return;
+        }
+      }
+
+      if (providerKey && !sharedProviderCircuitBreaker.canExecute(providerKey)) {
+        res.status(503).json({
+          error: `Provider "${providerKey}" is temporarily cooling down after repeated errors. Please try a fallback provider.`,
+          errorType: "network",
+          requestId,
+        });
+        return;
+      }
+
+      // Always reserve server-side quota atomically for authenticated tracked requests.
+      if (uid && providerKey) {
+        const reserve = await sharedQuotaService.reserveQuota({
+          uid,
+          tier,
+          providerId: providerKey,
+          modelId: modelId || "default",
+          requestId,
+        });
+        if (!reserve.ok) {
+          res.status(reserve.statusCode).json(reserve.payload);
+          return;
+        }
+        reservationId = reserve.reservation.reservationId;
+      }
+
+      const startedAt = Date.now();
       const result = await executeSafeUniversalProxy({
         url: body.url || "",
         method: body.method,
@@ -399,6 +528,15 @@ export function createUniversalProviderRouter(): Router {
         cloudflareModelId: body.cloudflareModelId,
         signal: abortCtrl.signal,
       });
+      const latencyMs = Date.now() - startedAt;
+
+      if (providerKey) {
+        if (result.ok) {
+          sharedProviderCircuitBreaker.recordSuccess(providerKey, latencyMs);
+        } else if (result.status >= 500 || result.status === 429) {
+          sharedProviderCircuitBreaker.recordFailure(providerKey);
+        }
+      }
 
       if (result.rateLimitHeaders) {
         for (const [k, v] of Object.entries(result.rateLimitHeaders)) {
@@ -413,19 +551,62 @@ export function createUniversalProviderRouter(): Router {
         res.setHeader("X-Accel-Buffering", "no");
 
         const reader = result.upstreamResponse.body.getReader();
-        while (true) {
-          if (abortCtrl.signal.aborted) {
-            await reader.cancel().catch(() => {});
-            break;
+        let receivedBytes = 0;
+        let streamErrorCode: string | null = null;
+        try {
+          while (true) {
+            if (abortCtrl.signal.aborted) {
+              await reader.cancel().catch(() => {});
+              streamErrorCode = "client_aborted";
+              break;
+            }
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              receivedBytes += value.byteLength;
+              res.write(Buffer.from(value));
+            }
           }
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (value) {
-            res.write(Buffer.from(value));
+        } catch (streamErr) {
+          streamErrorCode = streamErr instanceof Error ? streamErr.name : "stream_error";
+        } finally {
+          if (reservationId && uid) {
+            if (result.ok && receivedBytes > 0) {
+              await sharedQuotaService.commitQuota({
+                uid,
+                reservationId,
+              });
+            } else {
+              await sharedQuotaService.releaseQuota({
+                uid,
+                reservationId,
+                errorCode: streamErrorCode || (result.ok ? "empty_stream" : `http_${result.status}`),
+              });
+            }
+            reservationId = null;
           }
+          res.end();
         }
-        res.end();
         return;
+      }
+
+      if (reservationId && uid) {
+        if (result.ok) {
+          const usage = (result.data as { usage?: { prompt_tokens?: number; completion_tokens?: number } } | undefined)?.usage;
+          await sharedQuotaService.commitQuota({
+            uid,
+            reservationId,
+            promptTokens: usage?.prompt_tokens ?? 0,
+            completionTokens: usage?.completion_tokens ?? 0,
+          });
+        } else {
+          await sharedQuotaService.releaseQuota({
+            uid,
+            reservationId,
+            errorCode: `http_${result.status}`,
+          });
+        }
+        reservationId = null;
       }
 
       if (result.base64Data && result.dataUrl) {
@@ -448,6 +629,22 @@ export function createUniversalProviderRouter(): Router {
         .type(result.contentType || "text/plain")
         .send(result.text || "");
     } catch (err) {
+      if (providerKey) {
+        sharedProviderCircuitBreaker.recordFailure(providerKey);
+      }
+      if (reservationId && uid) {
+        await sharedQuotaService.releaseQuota({
+          uid,
+          reservationId,
+          errorCode: err instanceof Error ? err.name : "proxy_error",
+        });
+        reservationId = null;
+      }
+      logStructured("warn", "universal_proxy_error", {
+        requestId,
+        providerId: providerKey || "unknown",
+        error: err instanceof Error ? err.message : "proxy_error",
+      });
       sendProxyError(res, err);
     }
   });

@@ -16,6 +16,14 @@ import {
   type ManagedQuotaTierConfig,
   type WorkerPlatformConfigEnv,
 } from "./platformConfig";
+import {
+  generateWorkerRequestId,
+  reserveWorkerQuotaDistributed,
+} from "./quotaTracker";
+import {
+  QuotaLedgerDurableObject,
+  type DurableObjectNamespaceLike,
+} from "./quotaLedgerDo";
 import { checkSlidingWindowRateLimit } from "./rateLimit";
 import {
   copySafeRateLimitHeaders,
@@ -23,6 +31,8 @@ import {
   sanitizeErrorText,
   safeUpstreamErrorMessage,
 } from "./sanitize";
+
+export { QuotaLedgerDurableObject };
 
 export interface WorkerEnv extends WorkerPlatformConfigEnv {
   /** Stored exclusively as a Cloudflare Worker Secret. */
@@ -33,6 +43,8 @@ export interface WorkerEnv extends WorkerPlatformConfigEnv {
   ALLOW_ANONYMOUS_USERS?: string;
   /** Optional comma-separated extra allowed web origins. */
   ALLOWED_CORS_ORIGINS?: string;
+  /** Optional SQLite-backed Durable Object binding for distributed quota/rate-limit state. */
+  QUOTA_LEDGER_DO?: DurableObjectNamespaceLike;
 }
 
 const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0699154599";
@@ -51,10 +63,14 @@ function jsonResponse(params: {
   body: unknown;
   cors: { origin: string | null; allowed: boolean };
   extraHeaders?: Headers;
+  requestId?: string;
 }): Response {
   const headers = params.extraHeaders ? new Headers(params.extraHeaders) : new Headers();
   headers.set("Content-Type", "application/json; charset=utf-8");
   headers.set("Cache-Control", "no-store");
+  if (params.requestId) {
+    headers.set("X-Request-Id", params.requestId);
+  }
   applyCorsHeaders(headers, params.cors);
   return new Response(JSON.stringify(params.body), {
     status: params.status,
@@ -276,6 +292,10 @@ export async function handleWorkerRequest(
   const cors = resolveCorsOrigin(request, env.ALLOWED_CORS_ORIGINS);
   const url = new URL(request.url);
   const pathname = normalizePathname(url.pathname);
+  const incomingReqId = (request.headers.get("X-Request-Id") || "").trim();
+  const requestId = /^[A-Za-z0-9._:-]{8,96}$/.test(incomingReqId)
+    ? incomingReqId
+    : generateWorkerRequestId();
 
   const platformConfig = resolveWorkerPlatformConfig(env);
 
@@ -288,8 +308,10 @@ export async function handleWorkerRequest(
         company: platformConfig.identity.company,
         product: platformConfig.identity.product,
         maintenance: platformConfig.maintenance.enabled,
+        requestId,
       },
       cors,
+      requestId,
     });
   }
 
@@ -301,6 +323,7 @@ export async function handleWorkerRequest(
       status: 404,
       body: { error: "Not found.", errorType: "model" },
       cors,
+      requestId,
     });
   }
 
@@ -309,6 +332,7 @@ export async function handleWorkerRequest(
       status: 405,
       body: { error: "Method not allowed.", errorType: "unsupported" },
       cors,
+      requestId,
     });
   }
   if (isChatRoute && request.method !== "POST") {
@@ -316,6 +340,7 @@ export async function handleWorkerRequest(
       status: 405,
       body: { error: "Method not allowed.", errorType: "unsupported" },
       cors,
+      requestId,
     });
   }
 
@@ -327,6 +352,7 @@ export async function handleWorkerRequest(
       status: 403,
       body: { error: "Origin not allowed.", errorType: "auth" },
       cors,
+      requestId,
     });
   }
 
@@ -374,6 +400,7 @@ export async function handleWorkerRequest(
         status: err.status,
         body: { error: err.message, errorType: "auth" },
         cors,
+        requestId,
       });
     }
     console.warn(
@@ -386,6 +413,7 @@ export async function handleWorkerRequest(
         errorType: "other",
       },
       cors,
+      requestId,
     });
   }
 
@@ -403,6 +431,7 @@ export async function handleWorkerRequest(
         maintenance: true,
       },
       cors,
+      requestId,
     });
   }
 
@@ -418,20 +447,67 @@ export async function handleWorkerRequest(
         errorType: "other",
       },
       cors,
+      requestId,
     });
   }
 
   const rateLimitPerMin = isModelsRoute
     ? quotaTier.modelsRequestsPerMinute
     : quotaTier.requestsPerMinute;
-  const rate = checkSlidingWindowRateLimit({
-    key: `${pathname}:${caller.uid}`,
-    limit: rateLimitPerMin,
-    windowMs: 60_000,
-  });
-  if (!rate.allowed) {
+  let rateAllowed = true;
+  let retryAfterSeconds = 0;
+  if (env.QUOTA_LEDGER_DO) {
+    try {
+      const stub = env.QUOTA_LEDGER_DO.get(env.QUOTA_LEDGER_DO.idFromName(caller.uid));
+      const rateRes = await stub.fetch("https://quota-ledger.internal/rate-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          routeKey: pathname,
+          limit: rateLimitPerMin,
+          windowMs: 60_000,
+        }),
+      });
+      if (!rateRes.ok && rateRes.status !== 429) {
+        return jsonResponse({
+          status: 503,
+          body: {
+            error: "Rate limiter is temporarily unavailable. Please retry shortly.",
+            errorType: "other",
+          },
+          cors,
+          requestId,
+        });
+      }
+      const rateBody = (await rateRes.json().catch(() => ({}))) as {
+        allowed?: boolean;
+        retryAfterSeconds?: number;
+      };
+      rateAllowed = Boolean(rateBody.allowed);
+      retryAfterSeconds = Number(rateBody.retryAfterSeconds ?? 1);
+    } catch {
+      return jsonResponse({
+        status: 503,
+        body: {
+          error: "Rate limiter is temporarily unavailable. Please retry shortly.",
+          errorType: "other",
+        },
+        cors,
+        requestId,
+      });
+    }
+  } else {
+    const rate = checkSlidingWindowRateLimit({
+      key: `${pathname}:${caller.uid}`,
+      limit: rateLimitPerMin,
+      windowMs: 60_000,
+    });
+    rateAllowed = rate.allowed;
+    retryAfterSeconds = rate.retryAfterSeconds;
+  }
+  if (!rateAllowed) {
     const headers = new Headers();
-    headers.set("Retry-After", String(rate.retryAfterSeconds));
+    headers.set("Retry-After", String(retryAfterSeconds));
     return jsonResponse({
       status: 429,
       body: {
@@ -440,6 +516,7 @@ export async function handleWorkerRequest(
       },
       cors,
       extraHeaders: headers,
+      requestId,
     });
   }
 
@@ -515,6 +592,7 @@ export async function handleWorkerRequest(
       status: 415,
       body: { error: "Content-Type must be application/json.", errorType: "unsupported" },
       cors,
+      requestId,
     });
   }
 
@@ -524,6 +602,7 @@ export async function handleWorkerRequest(
       status: bodyRead.status,
       body: { error: bodyRead.message, errorType: "unsupported" },
       cors,
+      requestId,
     });
   }
 
@@ -535,6 +614,7 @@ export async function handleWorkerRequest(
       status: 400,
       body: { error: "Request body must contain valid JSON.", errorType: "unsupported" },
       cors,
+      requestId,
     });
   }
 
@@ -544,6 +624,7 @@ export async function handleWorkerRequest(
       status: 400,
       body: { error: validated.message, errorType: "unsupported" },
       cors,
+      requestId,
     });
   }
 
@@ -554,6 +635,35 @@ export async function handleWorkerRequest(
     platformConfig.identity
   );
 
+  // Atomic UTC quota reservation (Durable Object when bound, isolate-local fallback otherwise)
+  // so failed upstream calls never consume user quota.
+  const quotaReservation = await reserveWorkerQuotaDistributed({
+    uid: caller.uid,
+    dailyLimit: quotaTier.dailyRequests,
+    monthlyLimit: quotaTier.monthlyRequests,
+    reservationId: requestId,
+    ledgerNamespace: env.QUOTA_LEDGER_DO,
+  });
+  if (!quotaReservation.ok) {
+    return jsonResponse({
+      status: 429,
+      body: {
+        error:
+          quotaReservation.scope === "daily"
+            ? "Daily AI request quota exceeded. Quota resets at 00:00 UTC."
+            : "Monthly AI request quota exceeded.",
+        code: "quota_exceeded",
+        errorType: "quota",
+        scope: quotaReservation.scope,
+        limit: quotaReservation.limit,
+        resetAt: quotaReservation.resetAt,
+        requestId,
+      },
+      cors,
+      requestId,
+    });
+  }
+
   const timeoutCtrl = new AbortController();
   const timer = setTimeout(() => timeoutCtrl.abort(), CHAT_CONNECT_TIMEOUT_MS);
   try {
@@ -563,6 +673,7 @@ export async function handleWorkerRequest(
         Authorization: `Bearer ${groqApiKey}`,
         "Content-Type": "application/json",
         Accept: validated.stream ? "text/event-stream" : "application/json",
+        "X-Request-Id": requestId,
       },
       body: JSON.stringify(validated.payload),
       signal: combineSignals(request.signal, timeoutCtrl.signal),
@@ -570,20 +681,23 @@ export async function handleWorkerRequest(
 
     const passthroughHeaders = new Headers();
     copySafeRateLimitHeaders(upstream.headers, passthroughHeaders);
+    passthroughHeaders.set("X-Request-Id", requestId);
 
     if (!upstream.ok) {
+      await quotaReservation.release();
       const errPayload = await upstream
         .json()
         .catch(async () => await upstream.text().catch(() => ""));
       const mappedStatus = mapUpstreamErrorStatus(upstream.status);
       const safeMsg = safeUpstreamErrorMessage(upstream.status, errPayload, [groqApiKey]);
       console.warn(
-        `[jarvis-managed-ai] upstream /chat/completions error upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} model=${validated.payload.model} detail=${sanitizeErrorText(safeMsg, [groqApiKey])}`
+        `[jarvis-managed-ai] upstream /chat/completions error requestId=${requestId} upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} model=${validated.payload.model} detail=${sanitizeErrorText(safeMsg, [groqApiKey])}`
       );
       return jsonResponse({
         status: mappedStatus,
         body: {
           error: safeMsg,
+          requestId,
           errorType:
             upstream.status === 429
               ? "quota"
@@ -595,8 +709,11 @@ export async function handleWorkerRequest(
         },
         cors,
         extraHeaders: passthroughHeaders,
+        requestId,
       });
     }
+
+    await quotaReservation.commit();
 
     const upstreamContentType = (upstream.headers.get("Content-Type") || "").toLowerCase();
     if (upstreamContentType.includes("text/event-stream") && upstream.body) {
@@ -617,11 +734,13 @@ export async function handleWorkerRequest(
       body: data,
       cors,
       extraHeaders: passthroughHeaders,
+      requestId,
     });
   } catch (err) {
+    await quotaReservation.release();
     const isTimeout = err instanceof Error && err.name === "AbortError";
     console.warn(
-      `[jarvis-managed-ai] upstream /chat/completions fetch failed isTimeout=${isTimeout} model=${validated.payload.model}`
+      `[jarvis-managed-ai] upstream /chat/completions fetch failed requestId=${requestId} isTimeout=${isTimeout} model=${validated.payload.model}`
     );
     return jsonResponse({
       status: isTimeout ? 504 : 502,
@@ -630,8 +749,10 @@ export async function handleWorkerRequest(
           ? "JARVIS AI request timed out. Please retry."
           : "Unable to reach JARVIS AI upstream service.",
         errorType: "network",
+        requestId,
       },
       cors,
+      requestId,
     });
   } finally {
     clearTimeout(timer);

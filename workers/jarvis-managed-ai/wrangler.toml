@@ -23,3 +23,15 @@ ADMIN_UIDS = "sm5n8s1P24Q33sosr2tLVR0fEVv2"
 #   MAINTENANCE_MODE = "false"
 #   MAINTENANCE_MESSAGE = ""
 #   APP_UPDATE_JSON = '{"latestVersion":"","minSupportedVersion":"","releaseNotes":"","downloadUrl":"https://github.com/ayanitqantech/JARVIS-MOBILE/releases/latest"}'
+#
+# Optional Cloudflare Workers Free SQLite-backed Durable Object binding for
+# strongly consistent, cross-edge quota reservation and rate limiting.
+# Uncomment ONLY when ready to deploy after reviewing migrations:
+#
+# [[durable_objects.bindings]]
+# name = "QUOTA_LEDGER_DO"
+# class_name = "QuotaLedgerDurableObject"
+#
+# [[migrations]]
+# tag = "v1"
+# new_sqlite_classes = ["QuotaLedgerDurableObject"]

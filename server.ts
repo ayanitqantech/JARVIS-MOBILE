@@ -5,6 +5,18 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
+import { createCentralConfigRouter } from "./server/config/routes";
+import { createQuotaRouter } from "./server/quota/routes";
+import { createRewardedAdsRouter } from "./server/ads/routes";
+import { createUploadsRouter } from "./server/uploads/routes";
+import { createNotificationsRouter } from "./server/notifications/routes";
+import { initializePlatformServices } from "./server/storage/bootstrap";
+import {
+  normalizeApiError,
+  requestTracingMiddleware,
+  resolveRequestId,
+  type TracedRequest,
+} from "./server/reliability/providerReliability";
 import { createGeminiRouter } from "./server/gemini/routes";
 import { createImageRouter } from "./server/image/routes";
 import { createUniversalProviderRouter } from "./server/providers/universalProxy";
@@ -72,8 +84,11 @@ function isOriginAllowed(origin: string, req: Request): boolean {
 }
 
 async function startServer() {
+  const platformServices = await initializePlatformServices();
   const app = express();
   app.set("trust proxy", 1);
+
+  app.use("/api", requestTracingMiddleware);
 
   app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
@@ -81,11 +96,12 @@ async function startServer() {
       if (isOriginAllowed(origin, req)) {
         res.setHeader("Access-Control-Allow-Origin", origin);
         res.setHeader("Vary", "Origin");
-        res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "Content-Type, Authorization"
+          "Content-Type, Authorization, X-Request-Id"
         );
+        res.setHeader("Access-Control-Expose-Headers", "X-Request-Id, Retry-After");
         res.setHeader("Access-Control-Max-Age", "86400");
       } else {
         console.warn(
@@ -114,40 +130,30 @@ async function startServer() {
   });
 
   app.get("/api/config", (_req: Request, res: Response) => {
+    const current = platformServices.configStore.getPublicPayload({ isAdmin: false });
     res.setHeader("Cache-Control", "no-store");
     res.json({
       schemaVersion: 1,
-      identity: {
-        creator: "Ajmain Adil",
-        founderAndCeo: "Ajmain Adil",
-        company: "Ayan Itqan Tech",
-        product: "JARVIS AI",
-        project: "JARVIS Mobile",
-        attribution: "Developed by Ayan Itqan Tech",
-      },
+      configVersion: current.configVersion,
+      identity: current.identity,
       models: {
-        defaultModel: (process.env.DEFAULT_MODEL || "").trim(),
-        fallbackModel: (process.env.FALLBACK_MODEL || "").trim(),
+        defaultModel: (process.env.DEFAULT_MODEL || current.models.defaultModel || "").trim(),
+        fallbackModel: (process.env.FALLBACK_MODEL || current.models.fallbackModel || "").trim(),
       },
-      maintenance: {
-        enabled: (process.env.MAINTENANCE_MODE || "").trim().toLowerCase() === "true",
-        message:
-          (process.env.MAINTENANCE_MESSAGE || "").trim() ||
-          "JARVIS AI is currently undergoing scheduled maintenance. Please try again shortly.",
-      },
-      appUpdate: {
-        latestVersion: "",
-        minSupportedVersion: "",
-        releaseNotes: "",
-        downloadUrl: "https://github.com/ayanitqantech/JARVIS-MOBILE/releases/latest",
-      },
-      upstreamNotice:
-        "Usage quotas are configurable early-launch allowances. Actual throughput remains subject to upstream AI provider rate limits and free-tier restrictions.",
+      maintenance: current.maintenance,
+      appUpdate: current.appUpdate,
+      featureFlags: current.featureFlags,
+      upstreamNotice: current.upstreamNotice,
     });
   });
 
   app.use(express.json({ limit: "25mb" }));
 
+  app.use("/api/platform/config", createCentralConfigRouter(platformServices.configStore));
+  app.use("/api/quota", createQuotaRouter(platformServices.quotaService));
+  app.use("/api/ads", createRewardedAdsRouter(platformServices.rewardService));
+  app.use("/api/uploads", createUploadsRouter(platformServices.uploadService));
+  app.use("/api/notifications", createNotificationsRouter(platformServices.notificationService));
   app.use("/api/gemini", createGeminiRouter());
   app.use("/api/image", createImageRouter());
   app.use("/api/providers", createUniversalProviderRouter());
@@ -157,6 +163,62 @@ async function startServer() {
       error: "Not found",
     });
   });
+
+  app.use(
+    "/api",
+    (
+      err: { type?: string; status?: number; statusCode?: number; message?: string },
+      req: TracedRequest,
+      res: Response,
+      next: NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const requestId = req.requestId || resolveRequestId(req.headers["x-request-id"]);
+      res.setHeader("X-Request-Id", requestId);
+      if (err?.type === "entity.too.large" || err?.status === 413 || err?.statusCode === 413) {
+        res.status(413).json(
+          normalizeApiError({
+            message: "Request payload exceeds the maximum allowed size.",
+            code: "payload_too_large",
+            statusCode: 413,
+            requestId,
+            errorType: "unsupported",
+            retryable: false,
+          })
+        );
+        return;
+      }
+      if (
+        err?.type === "entity.parse.failed" ||
+        (err instanceof SyntaxError && (err as { status?: number }).status === 400)
+      ) {
+        res.status(400).json(
+          normalizeApiError({
+            message: "Malformed JSON request payload.",
+            code: "invalid_json",
+            statusCode: 400,
+            requestId,
+            errorType: "unsupported",
+            retryable: false,
+          })
+        );
+        return;
+      }
+      res.status(500).json(
+        normalizeApiError({
+          message: "Internal server error.",
+          code: "internal_error",
+          statusCode: 500,
+          requestId,
+          errorType: "other",
+          retryable: false,
+        })
+      );
+    }
+  );
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");

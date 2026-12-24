@@ -1,0 +1,22 @@
+rules_version = '2';
+
+// Firebase Cloud Storage Security Rules for JARVIS Mobile.
+// NOTE: Cloud Storage for Firebase requires the Blaze plan for `*.firebasestorage.app` buckets.
+// All uploads are server-mediated through Express (magic-byte sniffing, MIME/extension match,
+// per-user quotas, and short-lived signed download links), so direct client writes are denied.
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default-deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // Strictly UID-isolated user uploads (read-only for owning authenticated user; writes server-only)
+    match /users/{userId}/uploads/{fileName} {
+      allow read: if request.auth != null &&
+        request.auth.uid == userId &&
+        fileName.matches('^[a-zA-Z0-9_\\-]+\\.(png|jpg|jpeg|webp|pdf|txt|md|json)$');
+      allow write: if false;
+    }
+  }
+}
