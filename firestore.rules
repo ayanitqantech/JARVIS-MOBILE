@@ -394,7 +394,8 @@ service cloud.firestore {
     function isOwnerAccount() {
       return isVerifiedEmailAuth() &&
         request.auth.uid == 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
-        request.auth.token.email == 'ajmainadil2000@gmail.com';
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'ajmainadil2000@gmail.com';
     }
 
     function isSuperAdmin() {
@@ -612,7 +613,8 @@ service cloud.firestore {
         roleUserId != request.auth.uid &&
         (isOwnerAccount() || (
           roleUserId != 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
-          incoming().email != 'ajmainadil2000@gmail.com' &&
+          incoming().email is string &&
+          incoming().email.lower() != 'ajmainadil2000@gmail.com' &&
           incoming().role in ['admin', 'moderator']
         )) &&
         isValidAdminRole(incoming(), roleUserId) &&
@@ -625,7 +627,8 @@ service cloud.firestore {
         roleUserId != request.auth.uid &&
         (isOwnerAccount() || (
           roleUserId != 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
-          existing().email != 'ajmainadil2000@gmail.com' &&
+          existing().email is string &&
+          existing().email.lower() != 'ajmainadil2000@gmail.com' &&
           existing().role in ['admin', 'moderator'] &&
           incoming().role in ['admin', 'moderator']
         )) &&
@@ -641,7 +644,8 @@ service cloud.firestore {
         roleUserId != request.auth.uid &&
         (isOwnerAccount() || (
           roleUserId != 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
-          existing().email != 'ajmainadil2000@gmail.com' &&
+          existing().email is string &&
+          existing().email.lower() != 'ajmainadil2000@gmail.com' &&
           existing().role in ['admin', 'moderator']
         ));
     }

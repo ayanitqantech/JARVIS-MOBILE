@@ -275,6 +275,17 @@ test.beforeEach(async () => {
         updatedAt: seedTs,
       })
     );
+    await setDoc(
+      doc(db, "admin_roles", "uid_mixed_case_owner_email"),
+      makeAdminRole({
+        uid: "uid_mixed_case_owner_email",
+        email: "AjmainAdil2000@gmail.com",
+        role: "admin",
+        grantedBy: OWNER_UID,
+        createdAt: seedTs,
+        updatedAt: seedTs,
+      })
+    );
     await setDoc(doc(db, "app_config", "public"), makePublicConfig(OWNER_UID, seedTs));
     await setDoc(doc(db, "admin_settings", "groq_route"), makeAdminSetting("groq_route", OWNER_UID, seedTs));
     await setDoc(doc(db, "users", USER_A_UID), makeUserProfile(USER_A_UID, "usera@example.com", seedTs));
@@ -461,15 +472,34 @@ test("app_config/public read/write and admin_settings access follow intended rol
   await assertFails(deleteDoc(doc(owner, "admin_settings", "groq_route")));
 });
 
-test("Owner can manage all roles (super_admin, admin, moderator) but cannot modify own role", async () => {
+test("Owner can manage all roles (super_admin, admin, moderator) and promote admin to super_admin, but cannot modify own role", async () => {
   const owner = ownerDb();
 
-  // Create super_admin, admin, moderator
+  // Create super_admin, admin, and moderator roles
   await assertSucceeds(
     setDoc(
       doc(owner, "admin_roles", NEW_TARGET_UID),
       makeAdminRole({ uid: NEW_TARGET_UID, email: "newsa@example.com", role: "super_admin", grantedBy: OWNER_UID })
     )
+  );
+  await assertSucceeds(
+    setDoc(
+      doc(owner, "admin_roles", "uid_owner_new_admin"),
+      makeAdminRole({ uid: "uid_owner_new_admin", email: "newadmin@example.com", role: "admin", grantedBy: OWNER_UID })
+    )
+  );
+  await assertSucceeds(
+    setDoc(
+      doc(owner, "admin_roles", "uid_owner_new_mod"),
+      makeAdminRole({ uid: "uid_owner_new_mod", email: "newmod@example.com", role: "moderator", grantedBy: OWNER_UID })
+    )
+  );
+  // Promote existing admin -> super_admin
+  await assertSucceeds(
+    updateDoc(doc(owner, "admin_roles", ADMIN_UID), {
+      role: "super_admin",
+      updatedAt: serverTimestamp(),
+    })
   );
   // Demote super_admin -> admin
   await assertSucceeds(
@@ -478,7 +508,7 @@ test("Owner can manage all roles (super_admin, admin, moderator) but cannot modi
       updatedAt: serverTimestamp(),
     })
   );
-  // Promote admin -> super_admin
+  // Deactivate existing super_admin
   await assertSucceeds(
     updateDoc(doc(owner, "admin_roles", SUPER_ADMIN_1_UID), {
       active: false,
@@ -487,6 +517,21 @@ test("Owner can manage all roles (super_admin, admin, moderator) but cannot modi
   );
   // Delete another super_admin
   await assertSucceeds(deleteDoc(doc(owner, "admin_roles", SUPER_ADMIN_2_UID)));
+
+  // Owner with mixed-case email claim still matches Owner UID + normalized email
+  const mixedCaseOwner = testEnv
+    .authenticatedContext(OWNER_UID, {
+      email: "AjmainAdil2000@gmail.com",
+      email_verified: true,
+      firebase: { sign_in_provider: "google.com" },
+    })
+    .firestore();
+  await assertSucceeds(
+    updateDoc(doc(mixedCaseOwner, "admin_roles", "uid_owner_new_mod"), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    })
+  );
 
   // Owner cannot modify or delete own role document
   await assertFails(
@@ -573,6 +618,26 @@ test("delegated super_admin can manage admin/moderator only and cannot touch sup
       makeAdminRole({ uid: "uid_spoof_owner_email", email: OWNER_EMAIL, role: "admin", grantedBy: SUPER_ADMIN_1_UID })
     )
   );
+  // Denied: mixed-case Owner email variations on create, update, and delete
+  await assertFails(
+    setDoc(
+      doc(sa, "admin_roles", "uid_spoof_owner_mixed"),
+      makeAdminRole({ uid: "uid_spoof_owner_mixed", email: "AjmainAdil2000@gmail.com", role: "admin", grantedBy: SUPER_ADMIN_1_UID })
+    )
+  );
+  await assertFails(
+    setDoc(
+      doc(sa, "admin_roles", "uid_spoof_owner_upper"),
+      makeAdminRole({ uid: "uid_spoof_owner_upper", email: "AJMAINADIL2000@GMAIL.COM", role: "moderator", grantedBy: SUPER_ADMIN_1_UID })
+    )
+  );
+  await assertFails(
+    updateDoc(doc(sa, "admin_roles", "uid_mixed_case_owner_email"), {
+      active: false,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(deleteDoc(doc(sa, "admin_roles", "uid_mixed_case_owner_email")));
 
   // Denied: immutable field mutation (email / grantedBy)
   await assertFails(

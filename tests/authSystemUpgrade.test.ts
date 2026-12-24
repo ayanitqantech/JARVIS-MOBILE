@@ -138,7 +138,7 @@ test("Firestore rules allow authenticated unverified owners while keeping admin 
   assert.equal(rules.includes("ajmainadilyt2@gmail.com"), false);
   assert.ok(
     rules.includes(
-      "function isOwnerAccount() {\n      return isVerifiedEmailAuth() &&\n        request.auth.uid == 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&\n        request.auth.token.email == 'ajmainadil2000@gmail.com';\n    }"
+      "function isOwnerAccount() {\n      return isVerifiedEmailAuth() &&\n        request.auth.uid == 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&\n        request.auth.token.email is string &&\n        request.auth.token.email.lower() == 'ajmainadil2000@gmail.com';\n    }"
     )
   );
   assert.ok(
@@ -154,7 +154,7 @@ test("Firestore rules allow authenticated unverified owners while keeping admin 
   assert.ok(rules.includes("!isAnonymousAuth() &&"));
 
   // Extract /admin_roles block and verify all mutations require isSuperAdmin(),
-  // block self-modification (roleUserId != request.auth.uid), and protect Owner UID & email
+  // block self-modification (roleUserId != request.auth.uid), and protect Owner UID & email (case-insensitive)
   const adminRolesStart = rules.indexOf("match /admin_roles/{roleUserId}");
   const adminSettingsStart = rules.indexOf("match /admin_settings/{settingId}");
   assert.ok(adminRolesStart > 0 && adminSettingsStart > adminRolesStart);
@@ -163,7 +163,7 @@ test("Firestore rules allow authenticated unverified owners while keeping admin 
   for (const op of ["allow create:", "allow update:", "allow delete:"]) {
     const idx = adminRolesBlock.indexOf(op);
     assert.ok(idx >= 0, `Missing ${op} in /admin_roles`);
-    const nextSection = adminRolesBlock.slice(idx, idx + 520);
+    const nextSection = adminRolesBlock.slice(idx, idx + 560);
     assert.ok(
       nextSection.includes("isSuperAdmin()"),
       `${op} must require isSuperAdmin()`
@@ -196,12 +196,15 @@ test("Firestore rules allow authenticated unverified owners while keeping admin 
   const deleteBlock = adminRolesBlock.slice(
     adminRolesBlock.indexOf("allow delete:")
   );
-  assert.ok(createBlock.includes("incoming().email != 'ajmainadil2000@gmail.com'"));
+  assert.ok(createBlock.includes("incoming().email is string"));
+  assert.ok(createBlock.includes("incoming().email.lower() != 'ajmainadil2000@gmail.com'"));
   assert.ok(createBlock.includes("incoming().role in ['admin', 'moderator']"));
-  assert.ok(updateBlock.includes("existing().email != 'ajmainadil2000@gmail.com'"));
+  assert.ok(updateBlock.includes("existing().email is string"));
+  assert.ok(updateBlock.includes("existing().email.lower() != 'ajmainadil2000@gmail.com'"));
   assert.ok(updateBlock.includes("existing().role in ['admin', 'moderator']"));
   assert.ok(updateBlock.includes("incoming().role in ['admin', 'moderator']"));
-  assert.ok(deleteBlock.includes("existing().email != 'ajmainadil2000@gmail.com'"));
+  assert.ok(deleteBlock.includes("existing().email is string"));
+  assert.ok(deleteBlock.includes("existing().email.lower() != 'ajmainadil2000@gmail.com'"));
   assert.ok(deleteBlock.includes("existing().role in ['admin', 'moderator']"));
   assert.ok(adminRolesBlock.includes("incoming().uid == existing().uid"));
   assert.ok(adminRolesBlock.includes("incoming().email == existing().email"));
