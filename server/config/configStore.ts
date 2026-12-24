@@ -110,13 +110,13 @@ export const DEFAULT_MODEL_AVAILABILITY: ModelAvailabilityEntry[] = [
 
 export const DEFAULT_ADS_CONFIG: RewardedAdsConfig = {
   enabled: false,
-  providerMode: "adsense_policy_blocked",
+  providerMode: "disabled",
   rewardRequestsPerCompletion: 10,
   maxRewardsPerDay: 5,
   sessionTtlSeconds: 300,
   cooldownSeconds: 60,
   policyNotice:
-    "Google AdSense prohibits incentivized/rewarded ad clicks inside WebViews and cannot provide server-side reward verification. Rewarded quota grants stay disabled until a server-verifiable provider (such as AdMob SSV) and REWARD_SIGNING_SECRET are configured.",
+    "Advertising is disabled in this development phase. Google AdSense is not used inside WebViews, and bonus quota rewards stay disabled until a server-verifiable mobile ad provider (such as AdMob SSV) is implemented and configured.",
 };
 
 export const DEFAULT_UPLOAD_POLICY: UploadPolicyConfig = {
@@ -197,7 +197,10 @@ export function createDefaultCentralConfig(): CentralPlatformConfigV2 {
     ads: {
       ...DEFAULT_ADS_CONFIG,
       enabled: rewardSecretSet && process.env.REWARDED_ADS_ENABLED === "true",
-      providerMode: rewardSecretSet ? "ssv_hmac" : "adsense_policy_blocked",
+      providerMode:
+        rewardSecretSet && process.env.REWARDED_ADS_ENABLED === "true"
+          ? "ssv_hmac"
+          : "disabled",
     },
     notifications: {
       enabled: true,
@@ -644,26 +647,28 @@ export class CentralConfigStore {
         next.ads.providerMode = ads.providerMode;
       }
       if (typeof ads.enabled === "boolean") {
-        // Security invariant: never allow enabling rewarded ads while AdSense policy block or disabled mode is active.
+        // Security invariant: never allow enabling rewarded ads unless a live server-verifiable adapter is implemented.
         if (
           ads.enabled &&
           (next.ads.providerMode === "adsense_policy_blocked" ||
-            next.ads.providerMode === "disabled")
+            next.ads.providerMode === "disabled" ||
+            next.ads.providerMode === "admob_ssv_contract")
         ) {
           return {
             ok: false,
             error:
               "Cannot enable rewarded ads with providerMode=" +
               next.ads.providerMode +
-              ". Configure a server-verifiable provider (ssv_hmac or admob_ssv_contract).",
+              ". No live AdMob SSV verifier is implemented yet; advertising must remain disabled until server-side verification is ready.",
           };
         }
         next.ads.enabled = ads.enabled;
       } else if (
         next.ads.providerMode === "adsense_policy_blocked" ||
-        next.ads.providerMode === "disabled"
+        next.ads.providerMode === "disabled" ||
+        next.ads.providerMode === "admob_ssv_contract"
       ) {
-        // Security invariant: switching into a blocked/disabled mode automatically disables ads.
+        // Security invariant: switching into a disabled, blocked, or unimplemented mode automatically disables ads.
         next.ads.enabled = false;
       }
       next.ads.rewardRequestsPerCompletion = clampInt(

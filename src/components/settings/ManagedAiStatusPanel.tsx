@@ -13,6 +13,7 @@ import {
   getPersonalUsageSnapshot,
 } from "../../services/managed/managedUsageService";
 import type { AiExecutionMode } from "../../types/jarvis";
+import { AdPlacementContainer } from "../ads/AdPlacementContainer";
 
 interface ManagedAiStatusPanelProps {
   uid: string;
@@ -288,6 +289,9 @@ export function ManagedAiStatusPanel({
           {personalUsage.totalRequests} req
         </span>
       </div>
+
+      {/* Reserved Future Rewarded Ad Placement (disabled, non-interactive placeholder) */}
+      <AdPlacementContainer placementId="managed_ai_rewarded_slot" mode="placeholder" />
 
       {/* Honest Security & Upstream Rate-Limit Note */}
       <div className="flex items-start gap-2.5 rounded-2xl border border-zinc-200 bg-zinc-50 p-3.5 text-xs leading-relaxed text-zinc-600 dark:border-white/10 dark:bg-[#171a22]/80 dark:text-zinc-300">

@@ -62,6 +62,34 @@ export const adSensePolicyBlockedAdapter: AdProviderAdapter = {
   },
 };
 
+/**
+ * Default adapter while advertising is disabled for the current development phase.
+ */
+export const disabledAdAdapter: AdProviderAdapter = {
+  id: "disabled",
+  verifyCompletion() {
+    return {
+      valid: false,
+      reason: "Advertising is disabled in this development phase. No rewards can be granted.",
+    };
+  },
+};
+
+/**
+ * Contract-only placeholder for future Google AdMob SSV (ECDSA) verification.
+ * Always rejects claims until a live Google public-key ECDSA verifier is implemented.
+ */
+export const adMobSsvContractAdapter: AdProviderAdapter = {
+  id: "admob_ssv_contract",
+  verifyCompletion() {
+    return {
+      valid: false,
+      reason:
+        "AdMob SSV verification is preserved as a contract only and is not yet implemented.",
+    };
+  },
+};
+
 export interface VerifyRewardResult {
   ok: boolean;
   statusCode: number;
@@ -144,7 +172,13 @@ export class RewardedAdService {
     if (mode === "ssv_hmac") {
       return createHmacSsvAdapter(() => this.getSigningSecret());
     }
-    return adSensePolicyBlockedAdapter;
+    if (mode === "admob_ssv_contract") {
+      return adMobSsvContractAdapter;
+    }
+    if (mode === "adsense_policy_blocked") {
+      return adSensePolicyBlockedAdapter;
+    }
+    return disabledAdAdapter;
   }
 
   private countGrantedToday(uid: string, dateKey: string): number {
@@ -172,7 +206,11 @@ export class RewardedAdService {
         error: cfg.ads.policyNotice,
       };
     }
-    if (cfg.ads.providerMode === "adsense_policy_blocked" || cfg.ads.providerMode === "disabled") {
+    if (
+      cfg.ads.providerMode === "adsense_policy_blocked" ||
+      cfg.ads.providerMode === "disabled" ||
+      cfg.ads.providerMode === "admob_ssv_contract"
+    ) {
       return {
         ok: false,
         statusCode: 503,
@@ -241,7 +279,11 @@ export class RewardedAdService {
     if (!cfg.featureFlags.rewardedAdsEnabled || !cfg.ads.enabled) {
       return { ok: false, statusCode: 503, error: cfg.ads.policyNotice };
     }
-    if (cfg.ads.providerMode === "adsense_policy_blocked" || cfg.ads.providerMode === "disabled") {
+    if (
+      cfg.ads.providerMode === "adsense_policy_blocked" ||
+      cfg.ads.providerMode === "disabled" ||
+      cfg.ads.providerMode === "admob_ssv_contract"
+    ) {
       return { ok: false, statusCode: 503, error: cfg.ads.policyNotice };
     }
     if (cfg.ads.providerMode === "ssv_hmac" && !this.getSigningSecret()) {
@@ -323,7 +365,8 @@ export class RewardedAdService {
         !cfg.featureFlags.rewardedAdsEnabled ||
         !cfg.ads.enabled ||
         cfg.ads.providerMode === "adsense_policy_blocked" ||
-        cfg.ads.providerMode === "disabled"
+        cfg.ads.providerMode === "disabled" ||
+        cfg.ads.providerMode === "admob_ssv_contract"
       ) {
         return {
           ok: false,
