@@ -139,10 +139,8 @@ export const DEFAULT_UPLOAD_POLICY: UploadPolicyConfig = {
 };
 
 export function createDefaultCentralConfig(): CentralPlatformConfigV2 {
-  const fcmConfigured = Boolean(
-    (process.env.FCM_PROJECT_ID || "").trim() &&
-      (process.env.FCM_SERVICE_ACCOUNT_JSON || process.env.GOOGLE_APPLICATION_CREDENTIALS || "").trim()
-  );
+  // Env vars alone do not mean a live FCM sender adapter is implemented or wired.
+  const fcmConfigured = false;
   const rewardSecretSet = Boolean((process.env.REWARD_SIGNING_SECRET || "").trim());
   const defaultModel = (process.env.DEFAULT_MODEL || "llama-3.3-70b-versatile").trim();
   const fallbackModel = (process.env.FALLBACK_MODEL || "gemini-2.5-flash").trim();
@@ -392,13 +390,24 @@ export class CentralConfigStore {
   private config: CentralPlatformConfigV2;
   private versionCounter = 0;
   private readonly configRepo?: ConfigRepository;
+  private fcmAdapterConfigured = false;
 
   constructor(
     initial?: CentralPlatformConfigV2,
-    options?: { configRepo?: ConfigRepository }
+    options?: { configRepo?: ConfigRepository; fcmAdapterConfigured?: boolean }
   ) {
     this.config = initial ? structuredClone(initial) : createDefaultCentralConfig();
     this.configRepo = options?.configRepo;
+    this.fcmAdapterConfigured = Boolean(options?.fcmAdapterConfigured);
+  }
+
+  /**
+   * Authoritatively reflects whether a live push dispatch adapter is wired and ready.
+   * Prevents advertising FCM availability solely from environment variables or stale DB docs.
+   */
+  setFcmDispatchAvailable(available: boolean): void {
+    this.fcmAdapterConfigured = Boolean(available);
+    this.config.notifications.fcmConfigured = this.fcmAdapterConfigured;
   }
 
   async hydrateFromRepository(): Promise<boolean> {
@@ -481,7 +490,7 @@ export class CentralConfigStore {
       ads: { ...c.ads },
       notifications: {
         enabled: c.notifications.enabled,
-        fcmAvailable: c.notifications.fcmConfigured,
+        fcmAvailable: this.fcmAdapterConfigured,
         categories: { ...c.notifications.categories },
         maxDevicesPerUser: c.notifications.maxDevicesPerUser,
         historyRetentionCount: c.notifications.historyRetentionCount,

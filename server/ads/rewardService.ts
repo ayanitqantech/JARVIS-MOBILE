@@ -429,6 +429,7 @@ export class RewardedAdService {
           maxRewardsPerDay: cfg.ads.maxRewardsPerDay,
           cooldownSeconds: cfg.ads.cooldownSeconds,
           maxHistoryPerUser: 100,
+          creditDailyQuotaBonus: true,
         });
         if (!claimed.ok) {
           return {
@@ -439,11 +440,14 @@ export class RewardedAdService {
           };
         }
 
-        const bonusBalanceToday = await this.quotaService.grantRewardBonusRequests(
-          params.uid,
-          claimed.session.rewardAmount,
-          nowMs
-        );
+        const bonusBalanceToday =
+          typeof claimed.bonusBalanceToday === "number"
+            ? claimed.bonusBalanceToday
+            : await this.quotaService.grantRewardBonusRequests(
+                params.uid,
+                claimed.session.rewardAmount,
+                nowMs
+              );
         return {
           ok: true,
           statusCode: 200,
@@ -541,7 +545,12 @@ export class RewardedAdService {
         };
       }
 
-      // Reserve idempotency state & transaction record atomically before async quota credit.
+      // Reserve idempotency state & transaction record before async quota credit;
+      // roll back cleanly if crediting throws so a reward is never burned without credit.
+      const prevStatus = session.status;
+      const prevLastRewardMs = this.lastRewardAtByUid.get(params.uid);
+      const prevHistory = (this.historyByUid.get(params.uid) || []).slice();
+
       session.status = "verified";
       this.usedTransactionIds.add(cleanTxId);
       this.lastRewardAtByUid.set(params.uid, nowMs);
@@ -559,11 +568,28 @@ export class RewardedAdService {
       };
       this.recordTransaction(granted);
 
-      const bonusBalanceToday = await this.quotaService.grantRewardBonusRequests(
-        params.uid,
-        session.rewardAmount,
-        nowMs
-      );
+      let bonusBalanceToday: number;
+      try {
+        bonusBalanceToday = await this.quotaService.grantRewardBonusRequests(
+          params.uid,
+          session.rewardAmount,
+          nowMs
+        );
+      } catch {
+        session.status = prevStatus;
+        this.usedTransactionIds.delete(cleanTxId);
+        if (prevLastRewardMs === undefined) {
+          this.lastRewardAtByUid.delete(params.uid);
+        } else {
+          this.lastRewardAtByUid.set(params.uid, prevLastRewardMs);
+        }
+        this.historyByUid.set(params.uid, prevHistory);
+        return {
+          ok: false,
+          statusCode: 500,
+          error: "Unable to credit bonus quota right now. Please retry.",
+        };
+      }
 
       return {
         ok: true,

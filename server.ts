@@ -156,7 +156,13 @@ async function startServer() {
   app.use("/api/notifications", createNotificationsRouter(platformServices.notificationService));
   app.use("/api/gemini", createGeminiRouter());
   app.use("/api/image", createImageRouter());
-  app.use("/api/providers", createUniversalProviderRouter());
+  app.use(
+    "/api/providers",
+    createUniversalProviderRouter({
+      configStore: platformServices.configStore,
+      quotaService: platformServices.quotaService,
+    })
+  );
 
   app.use("/api", (_req: Request, res: Response) => {
     res.status(404).json({
@@ -243,4 +249,10 @@ async function startServer() {
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error(
+    "[startup] Fatal server startup error:",
+    sanitizeServerLogText(err instanceof Error ? err.message : String(err))
+  );
+  process.exit(1);
+});

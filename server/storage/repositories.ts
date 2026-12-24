@@ -153,6 +153,8 @@ export interface RewardRepository {
   /**
    * Atomically verifies session ownership/state, idempotency of `transactionId`,
    * daily cap, and cooldown, then marks session verified + records granted transaction.
+   * When `creditDailyQuotaBonus` is true, also increments `users/{uid}/quota_daily/{dateKey}`
+   * inside the same transaction so a crash cannot burn a reward without crediting quota.
    */
   claimVerifiedRewardAtomic(params: {
     uid: string;
@@ -163,8 +165,14 @@ export interface RewardRepository {
     maxRewardsPerDay: number;
     cooldownSeconds: number;
     maxHistoryPerUser: number;
+    creditDailyQuotaBonus?: boolean;
   }): Promise<
-    | { ok: true; session: RewardedAdSession; transaction: RewardTransactionRecord }
+    | {
+        ok: true;
+        session: RewardedAdSession;
+        transaction: RewardTransactionRecord;
+        bonusBalanceToday?: number;
+      }
     | {
         ok: false;
         statusCode: 404 | 409 | 410 | 429;

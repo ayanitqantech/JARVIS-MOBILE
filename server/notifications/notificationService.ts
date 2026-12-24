@@ -116,6 +116,10 @@ export class NotificationInfrastructureService {
     this.notificationRepo = options?.notificationRepo;
   }
 
+  get isFcmConfigured(): boolean {
+    return this.dispatchAdapter.isConfigured;
+  }
+
   registerDeviceToken(params: {
     uid: string;
     deviceId: string;

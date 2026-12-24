@@ -772,16 +772,23 @@ export class FirestoreRewardRepository implements RewardRepository {
     maxRewardsPerDay: number;
     cooldownSeconds: number;
     maxHistoryPerUser: number;
+    creditDailyQuotaBonus?: boolean;
   }) {
     const sRef = this.sessionRef(params.uid, params.sessionId);
     const txRef = this.globalTxRef(params.transactionId);
     const sumRef = this.summaryRef(params.uid);
+    const dailyQuotaRef = params.creditDailyQuotaBonus
+      ? this.db.doc(
+          `users/${safeFirestoreSegment(params.uid)}/quota_daily/${assertSafeDocId(params.dateKey, "dateKey")}`
+        )
+      : null;
 
     return this.db.runTransaction(async (tx) => {
-      const [sSnap, txSnap, sumSnap] = await Promise.all([
+      const [sSnap, txSnap, sumSnap, dailyQuotaSnap] = await Promise.all([
         tx.get(sRef),
         tx.get(txRef),
         tx.get(sumRef),
+        dailyQuotaRef ? tx.get(dailyQuotaRef) : Promise.resolve(null),
       ]);
 
       if (!sSnap.exists) {
@@ -857,17 +864,32 @@ export class FirestoreRewardRepository implements RewardRepository {
         };
       }
 
+      const safeRewardAmount = Math.max(0, Math.min(100, Math.floor(session.rewardAmount)));
       const granted: RewardTransactionRecord = {
         transactionId: params.transactionId,
         uid: params.uid,
         sessionId: session.sessionId,
         provider: session.provider,
         rewardType: "ai_quota_requests",
-        rewardAmount: session.rewardAmount,
+        rewardAmount: safeRewardAmount,
         status: "granted",
         dateKey: params.dateKey,
         verifiedAt: new Date(params.nowMs).toISOString(),
       };
+
+      let bonusBalanceToday: number | undefined;
+      if (dailyQuotaRef && safeRewardAmount > 0) {
+        const daily = coerceDailyDoc(
+          dailyQuotaSnap && dailyQuotaSnap.exists ? dailyQuotaSnap.data() : undefined,
+          params.uid,
+          params.dateKey,
+          params.nowMs
+        );
+        daily.dailyRewardBonus += safeRewardAmount;
+        daily.updatedAtMs = params.nowMs;
+        bonusBalanceToday = daily.dailyRewardBonus;
+        tx.set(dailyQuotaRef, daily as unknown as Record<string, unknown>);
+      }
 
       tx.set(sRef, { ...session, status: "verified" });
       tx.set(txRef, {
@@ -890,6 +912,7 @@ export class FirestoreRewardRepository implements RewardRepository {
         ok: true as const,
         session: { ...session, status: "verified" as const },
         transaction: granted,
+        ...(bonusBalanceToday !== undefined ? { bonusBalanceToday } : {}),
       };
     });
   }

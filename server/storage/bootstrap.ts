@@ -25,6 +25,9 @@ export interface PlatformServicesBundle {
 export async function initializePlatformServices(): Promise<PlatformServicesBundle> {
   const repos = getConfiguredPlatformRepositories();
   if (!repos) {
+    sharedCentralConfigStore.setFcmDispatchAvailable(
+      sharedNotificationService.isFcmConfigured
+    );
     return {
       mode: "memory",
       configStore: sharedCentralConfigStore,
@@ -68,6 +71,7 @@ export async function initializePlatformServices(): Promise<PlatformServicesBund
     configStore,
     notificationRepo: repos.notifications,
   });
+  configStore.setFcmDispatchAvailable(notificationService.isFcmConfigured);
 
   return {
     mode: "firestore",

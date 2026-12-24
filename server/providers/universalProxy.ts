@@ -4,10 +4,10 @@ import {
   requireAuthorizedFirebaseUser,
   type AuthenticatedRequest,
 } from "../auth/firebaseAdminAuth";
-import { sharedCentralConfigStore } from "../config/configStore";
+import { CentralConfigStore, sharedCentralConfigStore } from "../config/configStore";
 import { ServerGeminiError, sanitizeServerMessage } from "../gemini/geminiClient";
 import { validateServerBase64ImageIntegrity } from "../gemini/imageEngine";
-import { sharedQuotaService } from "../quota/quotaService";
+import { ServerQuotaService, sharedQuotaService } from "../quota/quotaService";
 import {
   logStructured,
   resolveRequestId,
@@ -407,7 +407,16 @@ export function deriveCanonicalProviderKey(params: {
   return "";
 }
 
-export function createUniversalProviderRouter(): Router {
+export interface UniversalProviderRouterOptions {
+  configStore?: CentralConfigStore;
+  quotaService?: ServerQuotaService;
+}
+
+export function createUniversalProviderRouter(
+  options?: UniversalProviderRouterOptions
+): Router {
+  const configStore = options?.configStore || sharedCentralConfigStore;
+  const quotaService = options?.quotaService || sharedQuotaService;
   const router = Router();
   router.use(requireAuthorizedFirebaseUser);
 
@@ -428,7 +437,7 @@ export function createUniversalProviderRouter(): Router {
     let providerKey = "";
 
     try {
-      const maintenance = sharedCentralConfigStore.getConfig().maintenance;
+      const maintenance = configStore.getConfig().maintenance;
       if (maintenance.enabled && tier !== "admin") {
         res.status(503).json({
           error: maintenance.message,
@@ -475,7 +484,7 @@ export function createUniversalProviderRouter(): Router {
             : nestedModel.slice(0, 128);
 
       if (providerKey && modelId) {
-        const availability = sharedCentralConfigStore.isModelAvailable(
+        const availability = configStore.isModelAvailable(
           modelId,
           providerKey,
           tier
@@ -502,7 +511,7 @@ export function createUniversalProviderRouter(): Router {
 
       // Always reserve server-side quota atomically for authenticated tracked requests.
       if (uid && providerKey) {
-        const reserve = await sharedQuotaService.reserveQuota({
+        const reserve = await quotaService.reserveQuota({
           uid,
           tier,
           providerId: providerKey,
@@ -572,12 +581,12 @@ export function createUniversalProviderRouter(): Router {
         } finally {
           if (reservationId && uid) {
             if (result.ok && receivedBytes > 0) {
-              await sharedQuotaService.commitQuota({
+              await quotaService.commitQuota({
                 uid,
                 reservationId,
               });
             } else {
-              await sharedQuotaService.releaseQuota({
+              await quotaService.releaseQuota({
                 uid,
                 reservationId,
                 errorCode: streamErrorCode || (result.ok ? "empty_stream" : `http_${result.status}`),
@@ -593,14 +602,14 @@ export function createUniversalProviderRouter(): Router {
       if (reservationId && uid) {
         if (result.ok) {
           const usage = (result.data as { usage?: { prompt_tokens?: number; completion_tokens?: number } } | undefined)?.usage;
-          await sharedQuotaService.commitQuota({
+          await quotaService.commitQuota({
             uid,
             reservationId,
             promptTokens: usage?.prompt_tokens ?? 0,
             completionTokens: usage?.completion_tokens ?? 0,
           });
         } else {
-          await sharedQuotaService.releaseQuota({
+          await quotaService.releaseQuota({
             uid,
             reservationId,
             errorCode: `http_${result.status}`,
@@ -633,7 +642,7 @@ export function createUniversalProviderRouter(): Router {
         sharedProviderCircuitBreaker.recordFailure(providerKey);
       }
       if (reservationId && uid) {
-        await sharedQuotaService.releaseQuota({
+        await quotaService.releaseQuota({
           uid,
           reservationId,
           errorCode: err instanceof Error ? err.name : "proxy_error",
