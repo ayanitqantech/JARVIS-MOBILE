@@ -340,7 +340,7 @@ test("isAdminCaller rejects anonymous and unverified emails while trusting verif
       { uid: "owner_2", email: ADMIN_EMAIL.toUpperCase(), emailVerified: true, isAnonymous: false, signInProvider: "google.com" },
       cfg
     ),
-    true
+    false
   );
   assert.equal(
     isAdminCaller(
@@ -370,7 +370,7 @@ test("Worker GET /config hides secrets and admin tier from non-admins; verified 
     GROQ_API_KEY: FAKE_GROQ_SECRET,
     FIREBASE_PROJECT_ID: PROJECT_ID,
     ALLOWED_CORS_ORIGINS: "https://app.example.com",
-    ADMIN_EMAILS: ADMIN_EMAIL,
+    ADMIN_UIDS: "uid_admin_1",
     MAINTENANCE_MODE: "true",
     MAINTENANCE_MESSAGE: "Scheduled upgrade in progress.",
   };

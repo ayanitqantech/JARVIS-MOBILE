@@ -129,8 +129,6 @@ test("Worker CORS allows Android, iOS, and web origins and blocks untrusted orig
     "capacitor://localhost",
     "https://gen-lang-client-0699154599.web.app",
     "http://localhost:3000",
-    "https://ais-dev-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
-    "https://ais-pre-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
   ];
 
   for (const origin of allowedOrigins) {
@@ -155,6 +153,8 @@ test("Worker CORS allows Android, iOS, and web origins and blocks untrusted orig
   for (const untrustedOrigin of [
     "https://evil.example.com",
     "https://untrusted-other-service.asia-east1.run.app",
+    "https://ais-dev-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
+    "https://ais-pre-j7i5h5typgflodu3u7rth3-531603639687.asia-east1.run.app",
   ]) {
     const blocked = await handleWorkerRequest(
       new Request(`${WORKER_ORIGIN}/models`, {

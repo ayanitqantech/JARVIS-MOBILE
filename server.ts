@@ -154,8 +154,20 @@ async function startServer() {
   app.use("/api/ads", createRewardedAdsRouter(platformServices.rewardService));
   app.use("/api/uploads", createUploadsRouter(platformServices.uploadService));
   app.use("/api/notifications", createNotificationsRouter(platformServices.notificationService));
-  app.use("/api/gemini", createGeminiRouter());
-  app.use("/api/image", createImageRouter());
+  app.use(
+    "/api/gemini",
+    createGeminiRouter({
+      configStore: platformServices.configStore,
+      quotaService: platformServices.quotaService,
+    })
+  );
+  app.use(
+    "/api/image",
+    createImageRouter({
+      configStore: platformServices.configStore,
+      quotaService: platformServices.quotaService,
+    })
+  );
   app.use(
     "/api/providers",
     createUniversalProviderRouter({

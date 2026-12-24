@@ -14,7 +14,7 @@ ADMIN_UIDS = "sm5n8s1P24Q33sosr2tLVR0fEVv2"
 #   ALLOWED_CORS_ORIGINS = "https://your-custom-domain.example"
 #
 # Optional non-secret Central Admin Portal / early-launch overrides (JSON strings):
-#   ADMIN_EMAILS = "admin@example.com"
+#   Note: Email-only admin authorization (ADMIN_EMAILS) is disabled. Use ADMIN_UIDS only.
 #   COMPANY_IDENTITY_JSON = '{"creator":"Ajmain Adil","founderAndCeo":"Ajmain Adil","company":"Ayan Itqan Tech","product":"JARVIS AI","project":"JARVIS Mobile"}'
 #   MANAGED_USER_QUOTAS_JSON = '{"dailyRequests":500,"monthlyRequests":10000,"perChatRequests":250,"requestsPerMinute":60}'
 #   MANAGED_ADMIN_QUOTAS_JSON = '{"dailyRequests":2000,"monthlyRequests":50000,"perChatRequests":1000,"requestsPerMinute":120}'
@@ -24,9 +24,14 @@ ADMIN_UIDS = "sm5n8s1P24Q33sosr2tLVR0fEVv2"
 #   MAINTENANCE_MESSAGE = ""
 #   APP_UPDATE_JSON = '{"latestVersion":"","minSupportedVersion":"","releaseNotes":"","downloadUrl":"https://github.com/ayanitqantech/JARVIS-MOBILE/releases/latest"}'
 #
-# Optional Cloudflare Workers Free SQLite-backed Durable Object binding for
-# strongly consistent, cross-edge quota reservation and rate limiting.
-# Uncomment ONLY when ready to deploy after reviewing migrations:
+# Durable Object binding for strongly consistent, cross-edge quota reservation
+# and rate limiting (Workers Free SQLite-backed Durable Objects).
+# WITHOUT this binding enabled, quota tracking falls back to isolate-local memory,
+# which resets on cold starts and is NOT shared across global edge isolates.
+# Before enabling in production:
+#   1. Confirm Workers SQLite Durable Objects are enabled on the Cloudflare account.
+#   2. Uncomment BOTH sections below (tag must remain unique per schema migration).
+#   3. Run `wrangler deploy --dry-run` in staging before deploying live.
 #
 # [[durable_objects.bindings]]
 # name = "QUOTA_LEDGER_DO"

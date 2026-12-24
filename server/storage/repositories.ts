@@ -145,6 +145,21 @@ export interface QuotaRepository {
 export interface RewardRepository {
   getSession(uid: string, sessionId: string): Promise<RewardedAdSession | null>;
   saveSession(session: RewardedAdSession): Promise<void>;
+  /**
+   * Atomically enforces daily reward limits, active-session limits, and cooldown,
+   * then writes the new session and updates the active-session tracker inside one transaction.
+   */
+  issueSessionAtomic(params: {
+    session: RewardedAdSession;
+    dateKey: string;
+    nowMs: number;
+    maxRewardsPerDay: number;
+    maxActiveSessions: number;
+    cooldownSeconds: number;
+  }): Promise<
+    | { ok: true; session: RewardedAdSession }
+    | { ok: false; statusCode: 429; error: string }
+  >;
   countActiveIssuedSessions(uid: string, nowMs: number): Promise<number>;
   countGrantedToday(uid: string, dateKey: string): Promise<number>;
   getLastRewardAtMs(uid: string): Promise<number>;

@@ -122,6 +122,8 @@ export class SecureUploadService {
   private readonly uploadRepo?: UploadRepository;
   private readonly binaryStore?: FileBinaryStorageProvider;
 
+  private static readonly MIN_SIGNING_SECRET_LENGTH = 32;
+
   constructor(options?: {
     rootDir?: string;
     configStore?: CentralConfigStore;
@@ -141,12 +143,45 @@ export class SecureUploadService {
     this.fallbackEphemeralSecret = crypto.randomBytes(32).toString("hex");
   }
 
-  private getSigningSecret(): string {
-    return (
+  getBinaryBackendName(): "local_sandbox" | "firebase_storage" {
+    return this.binaryStore?.backendName || "local_sandbox";
+  }
+
+  assertSigningSecretConfigured(): void {
+    const isProd = (process.env.NODE_ENV || "").trim().toLowerCase() === "production";
+    if (!isProd) return;
+    const configured = (
       this.signingSecretProvider?.() ||
-      (process.env.UPLOAD_SIGNING_SECRET || "").trim() ||
-      this.fallbackEphemeralSecret
-    );
+      (process.env.UPLOAD_SIGNING_SECRET || "")
+    ).trim();
+    if (!configured || configured.length < SecureUploadService.MIN_SIGNING_SECRET_LENGTH) {
+      throw new Error(
+        `Production startup refused: UPLOAD_SIGNING_SECRET must be set and at least ${SecureUploadService.MIN_SIGNING_SECRET_LENGTH} characters long.`
+      );
+    }
+  }
+
+  private getSigningSecret(): string {
+    const configured = (
+      this.signingSecretProvider?.() ||
+      (process.env.UPLOAD_SIGNING_SECRET || "")
+    ).trim();
+    if (configured) {
+      const isProd = (process.env.NODE_ENV || "").trim().toLowerCase() === "production";
+      if (isProd && configured.length < SecureUploadService.MIN_SIGNING_SECRET_LENGTH) {
+        throw new Error(
+          `UPLOAD_SIGNING_SECRET must be at least ${SecureUploadService.MIN_SIGNING_SECRET_LENGTH} characters in production.`
+        );
+      }
+      return configured;
+    }
+    const isProd = (process.env.NODE_ENV || "").trim().toLowerCase() === "production";
+    if (isProd) {
+      throw new Error(
+        `UPLOAD_SIGNING_SECRET is required in production (minimum ${SecureUploadService.MIN_SIGNING_SECRET_LENGTH} characters).`
+      );
+    }
+    return this.fallbackEphemeralSecret;
   }
 
   private ensureRootDir(): string {

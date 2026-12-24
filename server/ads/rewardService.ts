@@ -295,35 +295,6 @@ export class RewardedAdService {
     }
 
     const bucket = getUtcQuotaBucket(nowMs);
-    const [grantedToday, activeCount, lastRewardMs] = await Promise.all([
-      this.rewardRepo.countGrantedToday(uid, bucket.dateKey),
-      this.rewardRepo.countActiveIssuedSessions(uid, nowMs),
-      this.rewardRepo.getLastRewardAtMs(uid),
-    ]);
-    if (grantedToday >= cfg.ads.maxRewardsPerDay) {
-      return {
-        ok: false,
-        statusCode: 429,
-        error: `Daily reward limit reached (${cfg.ads.maxRewardsPerDay}/day). Resets at 00:00 UTC.`,
-      };
-    }
-    if (activeCount >= RewardedAdService.MAX_ACTIVE_SESSIONS_PER_USER) {
-      return {
-        ok: false,
-        statusCode: 429,
-        error: "Too many active rewarded ad sessions. Please finish or wait for them to expire.",
-      };
-    }
-    const cooldownMs = cfg.ads.cooldownSeconds * 1000;
-    if (cooldownMs > 0 && lastRewardMs > 0 && nowMs - lastRewardMs < cooldownMs) {
-      const waitSec = Math.ceil((cooldownMs - (nowMs - lastRewardMs)) / 1000);
-      return {
-        ok: false,
-        statusCode: 429,
-        error: `Please wait ${waitSec}s before starting another rewarded ad.`,
-      };
-    }
-
     const session: RewardedAdSession = {
       sessionId: `adses_${crypto.randomBytes(10).toString("hex")}`,
       uid,
@@ -334,8 +305,15 @@ export class RewardedAdService {
       expiresAt: new Date(nowMs + cfg.ads.sessionTtlSeconds * 1000).toISOString(),
       status: "issued",
     };
-    await this.rewardRepo.saveSession(session);
-    return { ok: true, session };
+
+    return this.rewardRepo.issueSessionAtomic({
+      session,
+      dateKey: bucket.dateKey,
+      nowMs,
+      maxRewardsPerDay: cfg.ads.maxRewardsPerDay,
+      maxActiveSessions: RewardedAdService.MAX_ACTIVE_SESSIONS_PER_USER,
+      cooldownSeconds: cfg.ads.cooldownSeconds,
+    });
   }
 
   async verifyAndGrantReward(params: {

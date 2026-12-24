@@ -10,6 +10,12 @@ import {
 } from "../../src/services/image/imageModelRegistry";
 import { sanitizeServerMessage, ServerGeminiError } from "../gemini/geminiClient";
 import { validateServerBase64ImageIntegrity } from "../gemini/imageEngine";
+import {
+  assertNoUnsafeRedirect,
+  assertSafeHttpsUrl,
+  assertSafeResolvedHostname,
+  hasCustomDnsLookupForTests,
+} from "../security/ssrfGuard";
 
 const CLOUDFLARE_API_ORIGIN = "https://api.cloudflare.com/client/v4";
 const MAX_RESPONSE_BYTES = 15 * 1024 * 1024;
@@ -28,48 +34,7 @@ function getFetchImpl(): CloudflareFetchFn {
 }
 
 export function assertSafeHttpsEndpoint(rawUrl: string): URL {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new ServerGeminiError("Custom Cloudflare Worker URL is empty.", {
-      errorType: "unsupported",
-      statusCode: 400,
-    });
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new ServerGeminiError("Cloudflare Worker URL is malformed.", {
-      errorType: "unsupported",
-      statusCode: 400,
-    });
-  }
-  if (parsed.protocol !== "https:") {
-    throw new ServerGeminiError(
-      "Cloudflare endpoints strictly require HTTPS.",
-      { errorType: "unsupported", statusCode: 400 }
-    );
-  }
-  const host = parsed.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "[::1]" ||
-    host.endsWith(".local") ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^fc00:/i.test(host) ||
-    /^fe80:/i.test(host)
-  ) {
-    throw new ServerGeminiError(
-      "Local or private-network URLs are blocked for Cloudflare proxy requests.",
-      { errorType: "unsupported", statusCode: 400 }
-    );
-  }
-  return parsed;
+  return assertSafeHttpsUrl(rawUrl, "Cloudflare");
 }
 
 export function getCloudflareImageServerStatus(): {
@@ -444,6 +409,9 @@ export async function testCloudflareImageConnection(params: {
   try {
     if (mode === "custom_worker") {
       const parsed = assertSafeHttpsEndpoint(params.customWorkerUrl || "");
+      await assertSafeResolvedHostname(parsed, {
+        skipDnsLookup: Boolean(customCloudflareFetch) && !hasCustomDnsLookupForTests(),
+      });
       const headers: Record<string, string> = {};
       if (params.byokApiToken?.trim()) {
         headers.Authorization = `Bearer ${params.byokApiToken.trim()}`;
@@ -451,14 +419,17 @@ export async function testCloudflareImageConnection(params: {
       const resp = await getFetchImpl()(parsed.toString(), {
         method: "OPTIONS",
         headers,
+        redirect: "manual",
         signal: params.signal,
       }).catch(async () => {
         return await getFetchImpl()(parsed.toString(), {
           method: "GET",
           headers,
+          redirect: "manual",
           signal: params.signal,
         });
       });
+      assertNoUnsafeRedirect(resp, parsed);
       return {
         ok: resp.status < 500,
         latencyMs: Date.now() - start,
@@ -492,13 +463,19 @@ export async function testCloudflareImageConnection(params: {
     const verifyUrl = `${CLOUDFLARE_API_ORIGIN}/accounts/${encodeURIComponent(
       accountId
     )}/ai/models/search?per_page=5&task=Text-to-Image`;
-    const resp = await getFetchImpl()(verifyUrl, {
+    const parsedVerifyUrl = assertSafeHttpsEndpoint(verifyUrl);
+    await assertSafeResolvedHostname(parsedVerifyUrl, {
+      skipDnsLookup: Boolean(customCloudflareFetch) && !hasCustomDnsLookupForTests(),
+    });
+    const resp = await getFetchImpl()(parsedVerifyUrl.toString(), {
       method: "GET",
       headers: {
         Authorization: `Bearer ${apiToken}`,
       },
+      redirect: "manual",
       signal: params.signal,
     });
+    assertNoUnsafeRedirect(resp, parsedVerifyUrl);
 
     if (!resp.ok) {
       const txt = await resp.text().catch(() => "");
@@ -594,12 +571,19 @@ export async function executeCloudflareImageGeneration(params: {
         : {}),
     };
 
-    const resp = await getFetchImpl()(execConfig.endpointUrl, {
+    const parsedEndpoint = assertSafeHttpsEndpoint(execConfig.endpointUrl);
+    await assertSafeResolvedHostname(parsedEndpoint, {
+      skipDnsLookup: Boolean(customCloudflareFetch) && !hasCustomDnsLookupForTests(),
+    });
+
+    const resp = await getFetchImpl()(parsedEndpoint.toString(), {
       method: "POST",
       headers,
       body: built.body,
+      redirect: "manual",
       signal: timeoutController.signal,
     });
+    assertNoUnsafeRedirect(resp, parsedEndpoint);
 
     const parsed = await parseCloudflareImageResponse(resp);
     return {

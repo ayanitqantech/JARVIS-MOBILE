@@ -723,6 +723,109 @@ export class FirestoreRewardRepository implements RewardRepository {
     );
   }
 
+  private coerceActiveSessions(
+    raw: unknown,
+    nowMs: number
+  ): Array<{ sessionId: string; expiresAtMs: number }> {
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: Array<{ sessionId: string; expiresAtMs: number }> = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      const id = typeof obj.sessionId === "string" ? obj.sessionId : "";
+      const exp = Number(obj.expiresAtMs || 0);
+      if (!id || seen.has(id) || !Number.isFinite(exp) || exp < nowMs) continue;
+      seen.add(id);
+      out.push({ sessionId: id, expiresAtMs: exp });
+    }
+    return out;
+  }
+
+  async issueSessionAtomic(params: {
+    session: RewardedAdSession;
+    dateKey: string;
+    nowMs: number;
+    maxRewardsPerDay: number;
+    maxActiveSessions: number;
+    cooldownSeconds: number;
+  }): Promise<
+    | { ok: true; session: RewardedAdSession }
+    | { ok: false; statusCode: 429; error: string }
+  > {
+    const uid = params.session.uid;
+    const sumRef = this.summaryRef(uid);
+    const sRef = this.sessionRef(uid, params.session.sessionId);
+    const expiresAtMs = Date.parse(params.session.expiresAt);
+
+    return this.db.runTransaction(async (tx) => {
+      const sumSnap = await tx.get(sumRef);
+      const sumData = sumSnap.exists ? sumSnap.data() : undefined;
+
+      const grantedToday =
+        sumData?.lastDateKey === params.dateKey
+          ? Math.max(0, Number(sumData.grantedToday || 0))
+          : 0;
+      if (grantedToday >= params.maxRewardsPerDay) {
+        return {
+          ok: false as const,
+          statusCode: 429 as const,
+          error: `Daily reward limit reached (${params.maxRewardsPerDay}/day). Resets at 00:00 UTC.`,
+        };
+      }
+
+      const activeSessions = this.coerceActiveSessions(
+        sumData?.activeSessions,
+        params.nowMs
+      );
+      if (activeSessions.length >= params.maxActiveSessions) {
+        return {
+          ok: false as const,
+          statusCode: 429 as const,
+          error: "Too many active rewarded ad sessions. Please finish or wait for them to expire.",
+        };
+      }
+
+      const lastRewardMs = Math.max(0, Number(sumData?.lastRewardAtMs || 0));
+      const cooldownMs = params.cooldownSeconds * 1000;
+      if (cooldownMs > 0 && lastRewardMs > 0 && params.nowMs - lastRewardMs < cooldownMs) {
+        const waitSec = Math.ceil((cooldownMs - (params.nowMs - lastRewardMs)) / 1000);
+        return {
+          ok: false as const,
+          statusCode: 429 as const,
+          error: `Please wait ${waitSec}s before starting another rewarded ad.`,
+        };
+      }
+
+      const nextActiveSessions = [
+        ...activeSessions,
+        { sessionId: params.session.sessionId, expiresAtMs },
+      ];
+
+      tx.set(
+        sRef,
+        stripUndefined(params.session as unknown as Record<string, unknown>)
+      );
+      tx.set(sumRef, {
+        uid,
+        lastDateKey:
+          typeof sumData?.lastDateKey === "string"
+            ? sumData.lastDateKey
+            : params.dateKey,
+        grantedToday:
+          sumData?.lastDateKey === params.dateKey ? grantedToday : 0,
+        lastRewardAtMs: lastRewardMs,
+        activeSessions: nextActiveSessions,
+        updatedAtMs: params.nowMs,
+      });
+
+      return {
+        ok: true as const,
+        session: { ...params.session },
+      };
+    });
+  }
+
   async countActiveIssuedSessions(uid: string, nowMs: number): Promise<number> {
     const snap = await this.db
       .collection(`users/${safeFirestoreSegment(uid)}/reward_sessions`)
@@ -808,7 +911,21 @@ export class FirestoreRewardRepository implements RewardRepository {
       }
 
       if (Date.parse(session.expiresAt) < params.nowMs) {
+        const expiredActive = this.coerceActiveSessions(
+          sumSnap.exists ? sumSnap.data()?.activeSessions : undefined,
+          params.nowMs
+        ).filter((item) => item.sessionId !== session.sessionId);
         tx.set(sRef, { ...session, status: "expired" });
+        if (sumSnap.exists) {
+          tx.set(
+            sumRef,
+            {
+              ...(sumSnap.data() || {}),
+              activeSessions: expiredActive,
+              updatedAtMs: params.nowMs,
+            }
+          );
+        }
         return {
           ok: false as const,
           statusCode: 410 as const,
@@ -900,11 +1017,17 @@ export class FirestoreRewardRepository implements RewardRepository {
         ...granted,
         verifiedAtMs: params.nowMs,
       });
+      const remainingActiveSessions = this.coerceActiveSessions(
+        sumData?.activeSessions,
+        params.nowMs
+      ).filter((item) => item.sessionId !== session.sessionId);
+
       tx.set(sumRef, {
         uid: params.uid,
         lastDateKey: params.dateKey,
         grantedToday: grantedToday + 1,
         lastRewardAtMs: params.nowMs,
+        activeSessions: remainingActiveSessions,
         updatedAtMs: params.nowMs,
       });
 

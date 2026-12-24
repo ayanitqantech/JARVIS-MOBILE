@@ -142,11 +142,20 @@ export function getConfiguredStorageBackendMode(): "memory" | "firestore" {
 
 export function getConfiguredUploadBinaryBackendMode(): "local_sandbox" | "firebase_storage" {
   const raw = (process.env.UPLOAD_STORAGE_BACKEND || "").trim().toLowerCase();
-  if (!raw || raw === "local_sandbox") {
-    return "local_sandbox";
-  }
+  const isProd = (process.env.NODE_ENV || "").trim().toLowerCase() === "production";
+  const allowLocalSandbox =
+    (process.env.ALLOW_LOCAL_SANDBOX_UPLOADS || "").trim().toLowerCase() === "true";
+
   if (raw === "firebase_storage") {
     return "firebase_storage";
+  }
+  if (!raw || raw === "local_sandbox") {
+    if (isProd && !allowLocalSandbox) {
+      throw new Error(
+        "Production startup refused: UPLOAD_STORAGE_BACKEND must be set to 'firebase_storage' for durable binary persistence (or set ALLOW_LOCAL_SANDBOX_UPLOADS=true explicitly for ephemeral single-node deployments)."
+      );
+    }
+    return "local_sandbox";
   }
   throw new Error(
     `Invalid UPLOAD_STORAGE_BACKEND value "${raw}". Expected "local_sandbox" or "firebase_storage".`

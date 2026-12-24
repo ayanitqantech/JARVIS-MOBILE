@@ -474,7 +474,7 @@ describe("Phase 1.3 — Compiled Production Server Startup", () => {
     assert.notEqual(failExitCode, 0);
     assert.notEqual(failExitCode, -1);
 
-    // 2. Valid production startup with explicit single-node opt-in flag serves HTTP 200.
+    // 2. Valid production startup with explicit single-node opt-in flag & strong signing secret serves HTTP 200.
     const port = 34567;
     const child = spawn(process.execPath, [serverJsPath], {
       env: {
@@ -482,6 +482,7 @@ describe("Phase 1.3 — Compiled Production Server Startup", () => {
         NODE_ENV: "production",
         STORAGE_BACKEND: "memory",
         ALLOW_IN_MEMORY_STORAGE: "true",
+        UPLOAD_SIGNING_SECRET: "0123456789abcdef0123456789abcdef0123456789abcdef",
         PORT: String(port),
       },
       stdio: ["ignore", "pipe", "pipe"],

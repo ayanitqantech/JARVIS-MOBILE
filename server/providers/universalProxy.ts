@@ -14,6 +14,12 @@ import {
   sharedProviderCircuitBreaker,
   type TracedRequest,
 } from "../reliability/providerReliability";
+import {
+  assertNoUnsafeRedirect,
+  assertSafeHttpsUrl,
+  assertSafeResolvedHostname,
+  hasCustomDnsLookupForTests,
+} from "../security/ssrfGuard";
 
 const MAX_PROXY_RESPONSE_BYTES = 16 * 1024 * 1024;
 const DEFAULT_PROXY_TIMEOUT_MS = 65_000;
@@ -32,72 +38,8 @@ function getProxyFetch(): UniversalProxyFetchFn {
   return customProxyFetch || globalThis.fetch;
 }
 
-const DISALLOWED_HOST_PATTERNS: RegExp[] = [
-  /^localhost$/i,
-  /^127\./,
-  /^0\.0\.0\.0$/,
-  /^::1$/,
-  /^\[::1\]$/,
-  /^0:0:0:0:0:0:0:1$/,
-  /\.local$/i,
-  /\.internal$/i,
-  /\.localhost$/i,
-  /^10\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^169\.254\./,
-  /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./,
-  /^fc00:/i,
-  /^fd[0-9a-f]{2}:/i,
-  /^fe80:/i,
-  /^::ffff:127\./i,
-  /^::ffff:10\./i,
-  /^::ffff:192\.168\./i,
-  /^::ffff:169\.254\./i,
-];
-
 export function assertSafeProxyTargetUrl(rawUrl: string): URL {
-  const trimmed = (rawUrl || "").trim();
-  if (!trimmed) {
-    throw new ServerGeminiError("Target provider URL is required.", {
-      errorType: "unsupported",
-      statusCode: 400,
-    });
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new ServerGeminiError("Provider URL is malformed.", {
-      errorType: "unsupported",
-      statusCode: 400,
-    });
-  }
-
-  if (parsed.protocol !== "https:") {
-    throw new ServerGeminiError(
-      "External AI provider endpoints strictly require HTTPS.",
-      { errorType: "unsupported", statusCode: 400 }
-    );
-  }
-
-  if (parsed.username || parsed.password) {
-    throw new ServerGeminiError(
-      "Embedded URL credentials are not permitted.",
-      { errorType: "unsupported", statusCode: 400 }
-    );
-  }
-
-  const host = parsed.hostname.toLowerCase();
-  if (!host || DISALLOWED_HOST_PATTERNS.some((re) => re.test(host))) {
-    throw new ServerGeminiError(
-      "Local, loopback, metadata, or private-network URLs are blocked.",
-      { errorType: "unsupported", statusCode: 400 }
-    );
-  }
-
-  return parsed;
+  return assertSafeHttpsUrl(rawUrl, "External AI provider");
 }
 
 const SAFE_OUTBOUND_HEADERS_BLOCKLIST = new Set([
@@ -193,6 +135,9 @@ export async function executeSafeUniversalProxy(params: {
   }
 
   const parsed = assertSafeProxyTargetUrl(targetUrl);
+  await assertSafeResolvedHostname(parsed, {
+    skipDnsLookup: Boolean(customProxyFetch) && !hasCustomDnsLookupForTests(),
+  });
   const method =
     (params.method || "POST").toUpperCase() === "GET" ? "GET" : "POST";
 
@@ -221,8 +166,10 @@ export async function executeSafeUniversalProxy(params: {
       method,
       headers: outboundHeaders,
       body: serializedBody,
+      redirect: "manual",
       signal: timeoutController.signal,
     });
+    assertNoUnsafeRedirect(resp, parsed);
 
     const contentType = (resp.headers.get("content-type") || "").toLowerCase();
     const rateLimitHeaders = collectSafeRateLimitHeaders(resp.headers);

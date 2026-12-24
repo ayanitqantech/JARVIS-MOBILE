@@ -25,8 +25,15 @@ export interface PlatformServicesBundle {
 export async function initializePlatformServices(): Promise<PlatformServicesBundle> {
   const repos = getConfiguredPlatformRepositories();
   if (!repos) {
+    // Even if metadata runs in explicit memory mode, production still requires
+    // an explicit durable upload binary backend (or ALLOW_LOCAL_SANDBOX_UPLOADS=true)
+    // and a strong UPLOAD_SIGNING_SECRET.
+    sharedUploadService.assertSigningSecretConfigured();
     sharedCentralConfigStore.setFcmDispatchAvailable(
       sharedNotificationService.isFcmConfigured
+    );
+    console.info(
+      `[storage] metadataBackend=memory binaryUploadBackend=${sharedUploadService.getBinaryBackendName()}`
     );
     return {
       mode: "memory",
@@ -67,11 +74,17 @@ export async function initializePlatformServices(): Promise<PlatformServicesBund
     uploadRepo: repos.uploads,
     binaryStore: repos.binaryStore,
   });
+  uploadService.assertSigningSecretConfigured();
+
   const notificationService = new NotificationInfrastructureService({
     configStore,
     notificationRepo: repos.notifications,
   });
   configStore.setFcmDispatchAvailable(notificationService.isFcmConfigured);
+
+  console.info(
+    `[storage] metadataBackend=firestore binaryUploadBackend=${uploadService.getBinaryBackendName()}`
+  );
 
   return {
     mode: "firestore",

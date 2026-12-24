@@ -74,6 +74,7 @@ export interface CloudStoragePolicyConfig {
 
 export interface WorkerPlatformConfigEnv {
   ADMIN_UIDS?: string;
+  /** @deprecated Ignored: email-only admin authorization is disabled in favor of verified UID checks. */
   ADMIN_EMAILS?: string;
   COMPANY_IDENTITY_JSON?: string;
   MANAGED_USER_QUOTAS_JSON?: string;
@@ -110,9 +111,13 @@ export interface ResolvedWorkerPlatformConfig {
   maintenance: MaintenanceConfig;
   appUpdate: AppUpdateInfoConfig;
   adminUids: Set<string>;
+  /** @deprecated Always empty; email-only admin authorization is disabled. */
   adminEmails: Set<string>;
   updatedAt: string | null;
 }
+
+export const OFFICIAL_OWNER_UID = "sm5n8s1P24Q33sosr2tLVR0fEVv2";
+export const OFFICIAL_OWNER_EMAIL = "ajmainadil2000@gmail.com";
 
 export const OFFICIAL_IDENTITY_MARKER = "[JARVIS_OFFICIAL_IDENTITY]";
 
@@ -537,14 +542,16 @@ export function resolveWorkerPlatformConfig(
     },
     appUpdate,
     adminUids: parseCsvSet(env.ADMIN_UIDS, false),
-    adminEmails: parseCsvSet(env.ADMIN_EMAILS, true),
+    adminEmails: new Set<string>(),
     updatedAt: typeof bundle?.updatedAt === "string" ? bundle.updatedAt.slice(0, 64) : null,
   };
 }
 
 /**
  * Verifies administrator status from a cryptographically verified Firebase token.
- * Anonymous and unverified email accounts can never match administrator privileges.
+ * Requires non-anonymous auth and email_verified === true.
+ * Email alone never grants privileges: Owner must match both UID and lowercase email,
+ * and additional admins must be listed explicitly by UID in ADMIN_UIDS.
  */
 export function isAdminCaller(
   caller: VerifiedFirebaseToken | null,
@@ -553,8 +560,13 @@ export function isAdminCaller(
   if (!caller || !caller.uid || caller.isAnonymous || caller.emailVerified !== true) {
     return false;
   }
-  if (config.adminUids.has(caller.uid)) return true;
-  if (caller.email && config.adminEmails.has(caller.email.trim().toLowerCase())) {
+  if (
+    caller.uid === OFFICIAL_OWNER_UID &&
+    (caller.email || "").trim().toLowerCase() === OFFICIAL_OWNER_EMAIL
+  ) {
+    return true;
+  }
+  if (config.adminUids.has(caller.uid)) {
     return true;
   }
   return false;

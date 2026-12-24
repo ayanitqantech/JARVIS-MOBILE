@@ -11,15 +11,22 @@ import {
   GEMINI_IMAGE_MODELS,
 } from "../../src/services/image/imageModelRegistry";
 import {
+  isAdminFirebaseCaller,
   requireAuthorizedFirebaseUser,
   type AuthenticatedRequest,
 } from "../auth/firebaseAdminAuth";
+import { CentralConfigStore, sharedCentralConfigStore } from "../config/configStore";
 import { classifyServerGeminiError, ServerGeminiError } from "../gemini/geminiClient";
 import {
   executeServerImageGeneration,
   getServerImageStatus,
   testServerImageAvailability,
 } from "../gemini/imageEngine";
+import { ServerQuotaService, sharedQuotaService } from "../quota/quotaService";
+import {
+  resolveRequestId,
+  type TracedRequest,
+} from "../reliability/providerReliability";
 import {
   executeCloudflareImageGeneration,
   getCloudflareImageServerStatus,
@@ -42,10 +49,24 @@ const VALID_QUALITIES: ReadonlySet<string> = new Set([
 
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 20;
+const MAX_TRACKED_UIDS = 500;
 const uidRequestTimestamps = new Map<string, number[]>();
+
+function pruneStaleRateLimitEntries(now: number): void {
+  if (uidRequestTimestamps.size <= MAX_TRACKED_UIDS) return;
+  for (const [key, list] of uidRequestTimestamps.entries()) {
+    const active = list.filter((ts) => now - ts < RATE_WINDOW_MS);
+    if (active.length === 0) {
+      uidRequestTimestamps.delete(key);
+    } else {
+      uidRequestTimestamps.set(key, active);
+    }
+  }
+}
 
 function checkAndRecordRateLimit(uid: string): boolean {
   const now = Date.now();
+  pruneStaleRateLimitEntries(now);
   const prev = (uidRequestTimestamps.get(uid) || []).filter(
     (ts) => now - ts < RATE_WINDOW_MS
   );
@@ -56,6 +77,15 @@ function checkAndRecordRateLimit(uid: string): boolean {
   prev.push(now);
   uidRequestTimestamps.set(uid, prev);
   return true;
+}
+
+export interface ImageRouterOptions {
+  configStore?: CentralConfigStore;
+  quotaService?: ServerQuotaService;
+  engines?: {
+    executeGeminiImage?: typeof executeServerImageGeneration;
+    executeCloudflareImage?: typeof executeCloudflareImageGeneration;
+  };
 }
 
 function createRequestAbortSignal(req: AuthenticatedRequest): AbortController {
@@ -71,11 +101,16 @@ function createRequestAbortSignal(req: AuthenticatedRequest): AbortController {
 function sendImageRouteError(
   res: Response,
   err: unknown,
-  fallback: string
+  fallback: string,
+  requestId: string
 ): void {
   if (err instanceof DOMException && err.name === "AbortError") {
     if (!res.headersSent) {
-      res.status(499).json({ error: "Request cancelled.", errorType: "network" });
+      res.status(499).json({
+        error: "Request cancelled.",
+        errorType: "network",
+        requestId,
+      });
     }
     return;
   }
@@ -85,13 +120,46 @@ function sendImageRouteError(
       error: clean.message,
       errorType: clean.errorType,
       statusCode: clean.statusCode,
+      requestId,
     });
   }
 }
 
-export function createImageRouter(): Router {
+export function createImageRouter(options?: ImageRouterOptions): Router {
+  const configStore = options?.configStore || sharedCentralConfigStore;
+  const quotaService = options?.quotaService || sharedQuotaService;
+  const executeGeminiImageFn =
+    options?.engines?.executeGeminiImage || executeServerImageGeneration;
+  const executeCloudflareImageFn =
+    options?.engines?.executeCloudflareImage || executeCloudflareImageGeneration;
+
   const router = Router();
+  router.use((req: TracedRequest, res, next) => {
+    const requestId = req.requestId || resolveRequestId(req.headers["x-request-id"]);
+    req.requestId = requestId;
+    res.setHeader("X-Request-Id", requestId);
+    next();
+  });
   router.use(requireAuthorizedFirebaseUser);
+
+  const checkMaintenance = (
+    req: AuthenticatedRequest & TracedRequest,
+    res: Response
+  ): boolean => {
+    const requestId = req.requestId || resolveRequestId(req.headers["x-request-id"]);
+    const tier = isAdminFirebaseCaller(req.authUser) ? "admin" : "user";
+    const maintenance = configStore.getConfig().maintenance;
+    if (maintenance.enabled && tier !== "admin") {
+      res.status(503).json({
+        error: maintenance.message,
+        errorType: "other",
+        maintenance: true,
+        requestId,
+      });
+      return false;
+    }
+    return true;
+  };
 
   router.get("/status", (_req, res) => {
     const gemini = getServerImageStatus();
@@ -120,8 +188,10 @@ export function createImageRouter(): Router {
     });
   });
 
-  router.post("/test", async (req: AuthenticatedRequest, res) => {
+  router.post("/test", async (req: AuthenticatedRequest & TracedRequest, res) => {
+    if (!checkMaintenance(req, res)) return;
     const ctrl = createRequestAbortSignal(req);
+    const requestId = req.requestId || resolveRequestId(req.headers["x-request-id"]);
     try {
       const body = (req.body || {}) as {
         providerId?: ImageProviderId;
@@ -144,23 +214,24 @@ export function createImageRouter(): Router {
       const result = await testServerImageAvailability(ctrl.signal);
       res.json(result);
     } catch (err) {
-      sendImageRouteError(res, err, "Image provider connection test failed.");
+      sendImageRouteError(
+        res,
+        err,
+        "Image provider connection test failed.",
+        requestId
+      );
     }
   });
 
-  router.post("/generate", async (req: AuthenticatedRequest, res) => {
+  router.post("/generate", async (req: AuthenticatedRequest & TracedRequest, res) => {
     const ctrl = createRequestAbortSignal(req);
+    const requestId = req.requestId || resolveRequestId(req.headers["x-request-id"]);
+    let reservationId: string | null = null;
+    const uid = req.authUser?.uid || "";
+    const tier: "user" | "admin" = isAdminFirebaseCaller(req.authUser) ? "admin" : "user";
+
     try {
-      const uid = req.authUser?.uid || "anonymous";
-      if (!checkAndRecordRateLimit(uid)) {
-        res.status(429).json({
-          error:
-            "Too many image generation requests in the last minute. Please wait a moment.",
-          errorType: "quota",
-          statusCode: 429,
-        });
-        return;
-      }
+      if (!checkMaintenance(req, res)) return;
 
       const body = (req.body || {}) as {
         providerId?: ImageProviderId;
@@ -180,6 +251,10 @@ export function createImageRouter(): Router {
 
       const providerId: ImageProviderId =
         body.providerId === "cloudflare" ? "cloudflare" : "google_gemini";
+      const canonicalProviderKey = providerId === "cloudflare" ? "cloudflare" : "gemini";
+      const requestedModelId =
+        typeof body.modelId === "string" ? body.modelId.trim().slice(0, 128) : "";
+
       const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
       const attachments = Array.isArray(body.attachments)
         ? body.attachments
@@ -202,6 +277,50 @@ export function createImageRouter(): Router {
         );
       }
 
+      if (requestedModelId) {
+        const availability = configStore.isModelAvailable(
+          requestedModelId,
+          canonicalProviderKey,
+          tier
+        );
+        if (!availability.allowed) {
+          res.status(403).json({
+            error: availability.reason || "Requested model is currently unavailable.",
+            errorType: "model",
+            replacementModelId: availability.replacementModelId,
+            requestId,
+          });
+          return;
+        }
+      }
+
+      if (!checkAndRecordRateLimit(uid || "anonymous")) {
+        res.status(429).json({
+          error:
+            "Too many image generation requests in the last minute. Please wait a moment.",
+          errorType: "quota",
+          statusCode: 429,
+          requestId,
+        });
+        return;
+      }
+
+      const reserve = await quotaService.reserveQuota({
+        uid,
+        tier,
+        providerId: canonicalProviderKey,
+        modelId: requestedModelId || "default",
+        requestId,
+      });
+      if (!reserve.ok) {
+        res.status(reserve.statusCode).json({
+          ...reserve.payload,
+          requestId,
+        });
+        return;
+      }
+      reservationId = reserve.reservation.reservationId;
+
       const aspectRatio: ImageAspectRatio =
         body.aspectRatio && VALID_ASPECT_RATIOS.has(body.aspectRatio)
           ? (body.aspectRatio as ImageAspectRatio)
@@ -221,9 +340,9 @@ export function createImageRouter(): Router {
               }
             : undefined);
 
-        const result = await executeCloudflareImageGeneration({
+        const result = await executeCloudflareImageFn({
           prompt,
-          modelId: typeof body.modelId === "string" ? body.modelId : undefined,
+          modelId: requestedModelId || undefined,
           quality,
           aspectRatio,
           mode: body.mode,
@@ -234,17 +353,22 @@ export function createImageRouter(): Router {
           customWorkerUrl: body.cloudflareWorkerUrl,
           signal: ctrl.signal,
         });
+        await quotaService.commitQuota({
+          uid,
+          reservationId,
+          inputChars: prompt.length,
+        });
+        reservationId = null;
         res.json(result);
         return;
       }
 
-      const result = await executeServerImageGeneration({
+      const result = await executeGeminiImageFn({
         prompt,
         attachments,
         mode: body.mode,
         aspectRatio,
-        preferredModelId:
-          typeof body.modelId === "string" ? body.modelId : undefined,
+        preferredModelId: requestedModelId || undefined,
         quality,
         previousInteractionId:
           typeof body.previousInteractionId === "string"
@@ -259,12 +383,27 @@ export function createImageRouter(): Router {
         signal: ctrl.signal,
       });
 
+      await quotaService.commitQuota({
+        uid,
+        reservationId,
+        inputChars: prompt.length,
+      });
+      reservationId = null;
+
       res.json({
         ...result,
         providerId: "google_gemini",
       });
     } catch (err) {
-      sendImageRouteError(res, err, "Image generation failed.");
+      if (reservationId && uid) {
+        await quotaService.releaseQuota({
+          uid,
+          reservationId,
+          errorCode: err instanceof Error ? err.name : "image_generation_error",
+        });
+        reservationId = null;
+      }
+      sendImageRouteError(res, err, "Image generation failed.", requestId);
     }
   });
 

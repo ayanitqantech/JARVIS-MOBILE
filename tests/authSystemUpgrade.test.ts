@@ -334,7 +334,7 @@ test("Managed AI Worker grants admin privileges only for verified non-anonymous 
     ),
     false
   );
-  // Explicitly configured ADMIN_EMAILS: verified -> authorized, unverified -> denied
+  // Email-only ADMIN_EMAILS is ignored and must NEVER grant admin privileges
   const emailConfig = resolveWorkerPlatformConfig({
     ADMIN_EMAILS: "ops-email@example.com",
     ADMIN_UIDS: "",
@@ -350,7 +350,7 @@ test("Managed AI Worker grants admin privileges only for verified non-anonymous 
       },
       emailConfig
     ),
-    true
+    false
   );
   assert.equal(
     isAdminCaller(
