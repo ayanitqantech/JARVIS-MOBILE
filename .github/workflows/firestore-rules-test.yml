@@ -7,12 +7,14 @@ on:
     paths:
       - "firestore.rules"
       - "firebase.json"
+      - "eslint.config.js"
       - "tests/emulator/**"
       - ".github/workflows/firestore-rules-test.yml"
   pull_request:
     paths:
       - "firestore.rules"
       - "firebase.json"
+      - "eslint.config.js"
       - "tests/emulator/**"
       - ".github/workflows/firestore-rules-test.yml"
   workflow_dispatch:

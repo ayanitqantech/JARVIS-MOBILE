@@ -22,7 +22,7 @@ import {
   where,
 } from "firebase/firestore";
 
-const PROJECT_ID = "gen-lang-client-0699154599";
+const PROJECT_ID = "demo-jarvis-rules";
 const OWNER_UID = "sm5n8s1P24Q33sosr2tLVR0fEVv2";
 const OWNER_EMAIL = "ajmainadil2000@gmail.com";
 const OLD_OWNER_EMAIL = "ajmainadilyt2@gmail.com";
