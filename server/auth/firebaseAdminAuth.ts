@@ -37,7 +37,7 @@ function loadFirebaseProjectId(): string {
   );
 }
 
-function getFirebaseAdminAuth() {
+export function getFirebaseAdminAuth() {
   const projectId = loadFirebaseProjectId();
   const app = getApps().length
     ? getApp()
@@ -68,14 +68,6 @@ export async function requireAuthorizedFirebaseUser(
     const isAnonymous = signInProvider === "anonymous";
     const emailVerified = decoded.email_verified === true;
 
-    if (!isAnonymous && !emailVerified) {
-      res.status(403).json({
-        error: "Please verify your email address before making AI requests.",
-        errorType: "auth",
-      });
-      return;
-    }
-
     req.authUser = {
       uid: decoded.uid,
       email: decoded.email || "",
@@ -94,3 +86,4 @@ export async function requireAuthorizedFirebaseUser(
     });
   }
 }
+

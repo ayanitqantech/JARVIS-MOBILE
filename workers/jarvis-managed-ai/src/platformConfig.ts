@@ -550,10 +550,12 @@ export function isAdminCaller(
   caller: VerifiedFirebaseToken | null,
   config: ResolvedWorkerPlatformConfig
 ): boolean {
-  if (!caller || caller.isAnonymous) return false;
+  if (!caller || !caller.uid || caller.isAnonymous || caller.emailVerified !== true) {
+    return false;
+  }
   if (config.adminUids.has(caller.uid)) return true;
-  if (caller.emailVerified && caller.email) {
-    return config.adminEmails.has(caller.email.trim().toLowerCase());
+  if (caller.email && config.adminEmails.has(caller.email.trim().toLowerCase())) {
+    return true;
   }
   return false;
 }

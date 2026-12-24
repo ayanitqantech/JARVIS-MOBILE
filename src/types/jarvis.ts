@@ -165,8 +165,7 @@ export type AuthScreen =
   | "welcome"
   | "login"
   | "signup"
-  | "forgot_password"
-  | "verify_email";
+  | "forgot_password";
 
 export type MobileScreen =
   | "chat"

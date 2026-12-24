@@ -178,7 +178,7 @@ export function SettingsView({
   const [durableStats, setDurableStats] = useState<DurableStorageStats | null>(null);
   const [cloudSyncOn, setCloudSyncOn] = useState<boolean>(() =>
     isCloudSyncEnabled(user.uid, {
-      isAuthenticatedNonAnonymous: !user.isAnonymous && user.emailVerified,
+      isAuthenticatedNonAnonymous: !user.isAnonymous,
     })
   );
   const [syncSnapshot, setSyncSnapshot] = useState<CloudSyncStatusSnapshot | null>(null);
@@ -190,11 +190,11 @@ export function SettingsView({
 
   const refreshSyncSnapshot = useCallback(() => {
     void getCloudSyncStatus(user.uid, {
-      isAuthenticatedNonAnonymous: !user.isAnonymous && user.emailVerified,
+      isAuthenticatedNonAnonymous: !user.isAnonymous,
     })
       .then(setSyncSnapshot)
       .catch(() => undefined);
-  }, [user.uid, user.isAnonymous, user.emailVerified]);
+  }, [user.uid, user.isAnonymous]);
 
   useEffect(() => {
     if (section === "privacy") {
@@ -827,7 +827,7 @@ export function SettingsView({
                     onClick={() => {
                       setSyncingNow(true);
                       void runIncrementalCloudSync(user.uid, {
-                        isAuthenticatedNonAnonymous: !user.isAnonymous && user.emailVerified,
+                        isAuthenticatedNonAnonymous: !user.isAnonymous,
                         includeLifetimePush: true,
                       })
                         .then((r) => {

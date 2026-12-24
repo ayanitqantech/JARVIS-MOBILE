@@ -73,7 +73,7 @@ function isOriginAllowed(origin: string, req: Request): boolean {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: "25mb" }));
+  app.set("trust proxy", 1);
 
   app.use("/api", (req: Request, res: Response, next: NextFunction) => {
     const origin = req.headers.origin;
@@ -145,6 +145,8 @@ async function startServer() {
         "Usage quotas are configurable early-launch allowances. Actual throughput remains subject to upstream AI provider rate limits and free-tier restrictions.",
     });
   });
+
+  app.use(express.json({ limit: "25mb" }));
 
   app.use("/api/gemini", createGeminiRouter());
   app.use("/api/image", createImageRouter());

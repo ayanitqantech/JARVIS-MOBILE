@@ -251,13 +251,7 @@ export async function verifyFirebaseIdToken(params: {
 
   if (isAnonymous && !allowAnonymous) {
     throw new FirebaseAuthError(
-      "Guest access is disabled for JARVIS Managed AI. Please sign in with a verified account.",
-      403
-    );
-  }
-  if (!isAnonymous && !emailVerified) {
-    throw new FirebaseAuthError(
-      "Please verify your email address before using JARVIS AI.",
+      "Guest access is disabled for JARVIS Managed AI. Please sign in with an account.",
       403
     );
   }

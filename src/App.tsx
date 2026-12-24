@@ -255,9 +255,7 @@ export default function App() {
     return false;
   }, [authScreen]);
 
-  const isAuthenticatedShell = Boolean(
-    !authLoading && authUser && (authUser.isAnonymous || authUser.emailVerified)
-  );
+  const isAuthenticatedShell = Boolean(!authLoading && authUser);
 
   const {
     screen,
@@ -278,18 +276,11 @@ export default function App() {
     const unsubscribe = subscribeToAuthState((user) => {
       setAuthUser(user);
       setAuthLoading(false);
-      if (user && !user.isAnonymous && !user.emailVerified) {
-        setAuthScreen("verify_email");
-      }
     });
     return () => unsubscribe();
   }, []);
 
-  const isAuthorizedSession = Boolean(
-    authUser &&
-      (authUser.isAnonymous || authUser.emailVerified) &&
-      screen !== "upgrade"
-  );
+  const isAuthorizedSession = Boolean(authUser && screen !== "upgrade");
   const activeUid = isAuthorizedSession ? authUser!.uid : null;
   const [tokenReadyUid, setTokenReadyUid] = useState<string | null>(null);
   const [authSessionNotice, setAuthSessionNotice] = useState<string | null>(null);
@@ -319,10 +310,6 @@ export default function App() {
           void logoutUser();
           return;
         }
-        if (sessionCheck.status === "unverified") {
-          setTokenReadyUid(null);
-          return;
-        }
         setAuthSessionNotice(null);
         setVoiceApiSettings(getVoiceApiSettings(activeUid));
         setImageFileSettings(getImageFileSettings(activeUid));
@@ -342,7 +329,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeUid, authUser?.isAnonymous, authUser?.emailVerified]);
+  }, [activeUid, authUser?.isAnonymous]);
 
   const syncedUid =
     activeUid && tokenReadyUid === activeUid ? activeUid : null;
@@ -543,16 +530,14 @@ export default function App() {
         // Non-fatal fallback
       });
 
-    // Auto-sync & restore for verified cloud accounts unless user opted out
-    const isVerifiedCloudAccount = Boolean(
-      authUser && !authUser.isAnonymous && authUser.emailVerified
-    );
+    // Auto-sync & restore for authenticated non-anonymous cloud accounts unless user opted out
+    const isCloudAccount = Boolean(authUser && !authUser.isAnonymous);
     const syncAllowed = isCloudSyncEnabled(syncedUid, {
-      isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+      isAuthenticatedNonAnonymous: isCloudAccount,
     });
     let unsubThreads = () => {};
     if (syncAllowed) {
-      if (isVerifiedCloudAccount && !getLastCloudRestoreMs(syncedUid)) {
+      if (isCloudAccount && !getLastCloudRestoreMs(syncedUid)) {
         void restoreCloudAccountData(syncedUid).then(() => {
           if (!cancelled) {
             void listLocalConversations(syncedUid).then((nextLocal) => {
@@ -562,7 +547,7 @@ export default function App() {
         });
       }
       void runIncrementalCloudSync(syncedUid, {
-        isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+        isAuthenticatedNonAnonymous: isCloudAccount,
       });
       unsubThreads = subscribeToUserThreads(syncedUid, (nextThreads) => {
         setThreads(nextThreads);
@@ -578,11 +563,11 @@ export default function App() {
     const handleReconnectSync = () => {
       if (
         isCloudSyncEnabled(syncedUid, {
-          isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+          isAuthenticatedNonAnonymous: isCloudAccount,
         })
       ) {
         void runIncrementalCloudSync(syncedUid, {
-          isAuthenticatedNonAnonymous: isVerifiedCloudAccount,
+          isAuthenticatedNonAnonymous: isCloudAccount,
         });
       }
     };
@@ -602,7 +587,6 @@ export default function App() {
     activeUid,
     authUser?.isAnonymous,
     authUser?.email,
-    authUser?.emailVerified,
     refreshProviders,
   ]);
 
@@ -1670,11 +1654,7 @@ export default function App() {
                   onAuthenticated={(user) => {
                     setAuthSessionNotice(null);
                     setAuthUser(user);
-                    if (user.isAnonymous || user.emailVerified) {
-                      resetToHome();
-                    } else {
-                      setAuthScreen("verify_email");
-                    }
+                    resetToHome();
                   }}
                   onLogout={handleLogout}
                   onOpenPrivacy={() => setSignedOutLegalDoc("privacy")}
@@ -1683,23 +1663,6 @@ export default function App() {
               </div>
             </div>
           )
-        ) : !authUser.isAnonymous && !authUser.emailVerified ? (
-          <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
-            <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
-              <AuthFlowScreens
-                screen="verify_email"
-                pendingUser={authUser}
-                onNavigate={setAuthScreen}
-                onAuthenticated={(user) => {
-                  setAuthUser(user);
-                  if (user.emailVerified) {
-                    resetToHome();
-                  }
-                }}
-                onLogout={handleLogout}
-              />
-            </div>
-          </div>
         ) : screen === "upgrade" ? (
           <div className="flex h-full w-full justify-center bg-[#F6F8FC] dark:bg-[#0B1120]">
             <div className={`flex h-full w-full flex-col overflow-hidden bg-white dark:bg-[#0F172A] ${isNativeMobile ? "" : "max-w-[460px] md:border-x md:border-zinc-200 dark:md:border-white/8"}`}>
@@ -1710,11 +1673,7 @@ export default function App() {
                 onCancelUpgrade={() => goBack()}
                 onAuthenticated={(upgradedUser) => {
                   setAuthUser(upgradedUser);
-                  if (upgradedUser.emailVerified) {
-                    resetToHome();
-                  } else {
-                    setAuthScreen("verify_email");
-                  }
+                  resetToHome();
                 }}
                 onLogout={handleLogout}
               />

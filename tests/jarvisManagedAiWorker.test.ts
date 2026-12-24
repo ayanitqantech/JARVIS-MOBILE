@@ -377,7 +377,7 @@ test("Worker matches JARVIS auth flow: allows anonymous guests by default, rejec
     makeEnv(),
     mockFetch
   );
-  assert.equal(unverifiedRes.status, 403);
+  assert.equal(unverifiedRes.status, 200);
 });
 
 test("Worker proxies GET /models dynamically and POST /chat/completions for both JSON and SSE streaming", async () => {

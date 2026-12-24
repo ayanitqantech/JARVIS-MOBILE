@@ -34,9 +34,7 @@ service cloud.firestore {
     }
 
     function isAuthorizedOwner(userId) {
-      return isSignedIn() &&
-        request.auth.uid == userId &&
-        (isAnonymousAuth() || isVerifiedEmailAuth());
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function isValidUserEmail(emailValue) {
@@ -133,7 +131,7 @@ service cloud.firestore {
             ])
           ) ||
           (
-            isVerifiedEmailAuth() &&
+            !isAnonymousAuth() &&
             existing().email == '' &&
             incoming().email == request.auth.token.email &&
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -393,9 +391,26 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
+    function isOwnerAccount() {
+      return isVerifiedEmailAuth() &&
+        request.auth.uid == 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
+        request.auth.token.email == 'ajmainadil2000@gmail.com';
+    }
+
+    function isSuperAdmin() {
+      return isVerifiedEmailAuth() && (
+        isOwnerAccount() ||
+        (
+          exists(/databases/$(database)/documents/admin_roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data.active == true &&
+          get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data.role == 'super_admin'
+        )
+      );
+    }
+
     function isVerifiedAdmin() {
       return isVerifiedEmailAuth() && (
-        request.auth.token.email == 'ajmainadilyt2@gmail.com' ||
+        isOwnerAccount() ||
         (
           exists(/databases/$(database)/documents/admin_roles/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/admin_roles/$(request.auth.uid)).data.active == true &&
@@ -569,7 +584,7 @@ service cloud.firestore {
     }
 
     match /app_config/{configId} {
-      allow get: if configId == 'public' && (isAnonymousAuth() || isVerifiedEmailAuth());
+      allow get: if configId == 'public' && isSignedIn();
       allow list: if false;
 
       allow create: if configId == 'public' &&
@@ -593,22 +608,42 @@ service cloud.firestore {
       allow list: if isVerifiedAdmin();
 
       allow create: if isValidId(roleUserId) &&
-        isVerifiedAdmin() &&
+        isSuperAdmin() &&
+        roleUserId != request.auth.uid &&
+        (isOwnerAccount() || (
+          roleUserId != 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
+          incoming().email != 'ajmainadil2000@gmail.com' &&
+          incoming().role in ['admin', 'moderator']
+        )) &&
         isValidAdminRole(incoming(), roleUserId) &&
         incoming().grantedBy == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
       allow update: if isValidId(roleUserId) &&
-        isVerifiedAdmin() &&
+        isSuperAdmin() &&
+        roleUserId != request.auth.uid &&
+        (isOwnerAccount() || (
+          roleUserId != 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
+          existing().email != 'ajmainadil2000@gmail.com' &&
+          existing().role in ['admin', 'moderator'] &&
+          incoming().role in ['admin', 'moderator']
+        )) &&
         isValidAdminRole(incoming(), roleUserId) &&
         incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().grantedBy == existing().grantedBy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
 
       allow delete: if isValidId(roleUserId) &&
-        isVerifiedAdmin() &&
-        roleUserId != request.auth.uid;
+        isSuperAdmin() &&
+        roleUserId != request.auth.uid &&
+        (isOwnerAccount() || (
+          roleUserId != 'sm5n8s1P24Q33sosr2tLVR0fEVv2' &&
+          existing().email != 'ajmainadil2000@gmail.com' &&
+          existing().role in ['admin', 'moderator']
+        ));
     }
 
     match /admin_settings/{settingId} {

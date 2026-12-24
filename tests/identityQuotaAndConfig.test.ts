@@ -44,8 +44,8 @@ import { resetRateLimitBucketsForTests } from "../workers/jarvis-managed-ai/src/
 
 const PROJECT_ID = "gen-lang-client-0699154599";
 const FAKE_GROQ_SECRET = "gsk_worker_secret_cfg_test_1234567890abcdef";
-const ADMIN_EMAIL = "ajmainadilyt2@gmail.com";
-const ADMIN_UID = "uid_admin_owner";
+const ADMIN_EMAIL = "ajmainadil2000@gmail.com";
+const ADMIN_UID = "sm5n8s1P24Q33sosr2tLVR0fEVv2";
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
@@ -349,6 +349,20 @@ test("isAdminCaller rejects anonymous and unverified emails while trusting verif
     ),
     true
   );
+  assert.equal(
+    isAdminCaller(
+      { uid: ADMIN_UID, email: ADMIN_EMAIL, emailVerified: false, isAnonymous: false, signInProvider: "password" },
+      cfg
+    ),
+    false
+  );
+  assert.equal(
+    isAdminCaller(
+      { uid: ADMIN_UID, email: ADMIN_EMAIL, emailVerified: true, isAnonymous: true, signInProvider: "anonymous" },
+      cfg
+    ),
+    false
+  );
 });
 
 test("Worker GET /config hides secrets and admin tier from non-admins; verified admin sees admin tier and bypasses maintenance", async () => {
@@ -486,4 +500,78 @@ test("Worker GET /config hides secrets and admin tier from non-admins; verified 
   assert.ok(String(capturedGroqMessages[0]?.content).includes(WORKER_IDENTITY_MARKER));
   assert.ok(String(capturedGroqMessages[0]?.content).includes("Ajmain Adil"));
   assert.ok(String(capturedGroqMessages[0]?.content).includes("Ayan Itqan Tech"));
+});
+
+test("Worker GET /config enforces valid signature, non-anonymous, email_verified === true, and exact ADMIN_UIDS match", async () => {
+  const env: WorkerEnv = {
+    GROQ_API_KEY: FAKE_GROQ_SECRET,
+    FIREBASE_PROJECT_ID: PROJECT_ID,
+    ALLOWED_CORS_ORIGINS: "https://app.example.com",
+    ADMIN_UIDS: ADMIN_UID,
+    ADMIN_EMAILS: "",
+  };
+  const mockFetch: typeof fetch = async (input) => {
+    if (String(input) === JWKS_URL) {
+      return new Response(JSON.stringify({ keys: [signingKey.publicJwk] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${String(input)}`);
+  };
+
+  const cases = [
+    {
+      label: "Owner UID + verified email",
+      claims: makeClaims({ sub: ADMIN_UID, email: ADMIN_EMAIL, email_verified: true }),
+      expected: true,
+    },
+    {
+      label: "Owner UID + unverified email",
+      claims: makeClaims({ sub: ADMIN_UID, email: ADMIN_EMAIL, email_verified: false }),
+      expected: false,
+    },
+    {
+      label: "Wrong UID + Owner email",
+      claims: makeClaims({ sub: "uid_wrong_owner", email: ADMIN_EMAIL, email_verified: true }),
+      expected: false,
+    },
+    {
+      label: "Anonymous token with Owner UID",
+      claims: makeClaims({
+        sub: ADMIN_UID,
+        email: ADMIN_EMAIL,
+        email_verified: true,
+        firebase: { sign_in_provider: "anonymous" },
+      }),
+      expected: false,
+    },
+    {
+      label: "Ordinary verified user",
+      claims: makeClaims({ sub: "uid_regular_user_2", email: "user@example.com", email_verified: true }),
+      expected: false,
+    },
+  ];
+
+  for (const tc of cases) {
+    const token = await signJwt({
+      privateKey: signingKey.privateKey,
+      kid: "kid-platform-cfg-1",
+      claims: tc.claims,
+    });
+    const res = await handleWorkerRequest(
+      new Request("https://worker.example.com/config", {
+        method: "GET",
+        headers: {
+          Origin: "https://app.example.com",
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+      env,
+      mockFetch
+    );
+    assert.equal(res.status, 200, tc.label);
+    const body = (await res.json()) as { isAdmin: boolean };
+    assert.equal(body.isAdmin, tc.expected, tc.label);
+  }
 });

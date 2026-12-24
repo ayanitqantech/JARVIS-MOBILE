@@ -1,4 +1,11 @@
-import { ArrowLeft, CheckCircle2, Loader2, MailCheck, UserRound } from "lucide-react";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Loader2,
+  UserRound,
+} from "lucide-react";
 import { useState } from "react";
 import {
   APP_NAME,
@@ -6,15 +13,17 @@ import {
   COMPANY_ATTRIBUTION,
 } from "../constants/jarvisDefaults";
 import {
+  MIN_REGISTRATION_PASSWORD_LENGTH,
   formatAuthError,
+  isValidEmailAddress,
   loginWithEmail,
-  refreshCurrentUser,
   registerWithEmail,
-  resendVerificationEmail,
   sendPasswordReset,
   signInAsGuest,
   signInWithGoogle,
   upgradeGuestWithEmail,
+  upgradeGuestWithGoogle,
+  validateRegistrationPassword,
 } from "../services/authRepository";
 import type { AuthenticatedUser, AuthScreen } from "../types/jarvis";
 import { JarvisOrb } from "./JarvisOrb";
@@ -33,11 +42,9 @@ interface AuthFlowScreensProps {
 
 export function AuthFlowScreens({
   screen,
-  pendingUser,
   sessionNotice,
   onNavigate,
   onAuthenticated,
-  onLogout,
   onCancelUpgrade,
   onOpenPrivacy,
   onOpenTerms,
@@ -46,6 +53,9 @@ export function AuthFlowScreens({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const [guestBusy, setGuestBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -74,10 +84,15 @@ export function AuthFlowScreens({
     resetMessages();
     setGoogleBusy(true);
     try {
-      const googleUser = await signInWithGoogle();
+      const googleUser =
+        screen === "upgrade"
+          ? await upgradeGuestWithGoogle()
+          : await signInWithGoogle();
       onAuthenticated(googleUser);
     } catch (err) {
-      setError(formatAuthError(err, "google"));
+      setError(
+        formatAuthError(err, screen === "upgrade" ? "upgrade" : "google")
+      );
     } finally {
       setGoogleBusy(false);
     }
@@ -90,12 +105,13 @@ export function AuthFlowScreens({
       setError("Please enter your name.");
       return;
     }
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+    if (!isValidEmailAddress(email)) {
+      setError("Please enter a valid email address.");
       return;
     }
-    if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+    const passwordErr = validateRegistrationPassword(password, confirmPassword);
+    if (passwordErr) {
+      setError(passwordErr);
       return;
     }
 
@@ -105,7 +121,6 @@ export function AuthFlowScreens({
         screen === "upgrade"
           ? await upgradeGuestWithEmail(fullName, email, password)
           : await registerWithEmail(fullName, email, password);
-      setNotice("Verification email sent. Please check your inbox.");
       onAuthenticated(user);
     } catch (err) {
       setError(
@@ -119,6 +134,14 @@ export function AuthFlowScreens({
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
+    if (!isValidEmailAddress(email)) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+    if (!password) {
+      setError("Please enter your password.");
+      return;
+    }
     setBusy(true);
     try {
       const user = await loginWithEmail(email, password);
@@ -133,48 +156,29 @@ export function AuthFlowScreens({
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     resetMessages();
-    if (!email.trim()) {
-      setError("Please enter your email address.");
+    if (!isValidEmailAddress(email)) {
+      setError("Please enter a valid email address.");
       return;
     }
     setBusy(true);
     try {
       await sendPasswordReset(email);
-      setNotice("Password reset link sent. Check your email inbox.");
+      setNotice(
+        "If an account exists for that email address, a password reset link has been sent."
+      );
     } catch (err) {
-      setError(formatAuthError(err, "email"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCheckVerification = async () => {
-    resetMessages();
-    setBusy(true);
-    try {
-      const refreshed = await refreshCurrentUser();
-      if (refreshed?.emailVerified) {
-        onAuthenticated(refreshed);
-      } else {
-        setError(
-          "Your email is not verified yet. Open the verification link in your inbox, then tap Continue."
+      const code =
+        typeof err === "object" && err !== null && "code" in err
+          ? String((err as { code?: string }).code)
+          : "";
+      // Prevent email enumeration on password reset
+      if (code === "auth/user-not-found") {
+        setNotice(
+          "If an account exists for that email address, a password reset link has been sent."
         );
+      } else {
+        setError(formatAuthError(err, "email"));
       }
-    } catch (err) {
-      setError(formatAuthError(err, "email"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleResend = async () => {
-    resetMessages();
-    setBusy(true);
-    try {
-      await resendVerificationEmail();
-      setNotice("Verification email resent.");
-    } catch (err) {
-      setError(formatAuthError(err, "email"));
     } finally {
       setBusy(false);
     }
@@ -423,16 +427,41 @@ export function AuthFlowScreens({
                 >
                   Password
                 </label>
-                <input
-                  id="auth-password"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
-                />
+                <div className="relative">
+                  <input
+                    id="auth-password"
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={
+                      screen === "signup" || screen === "upgrade"
+                        ? MIN_REGISTRATION_PASSWORD_LENGTH
+                        : undefined
+                    }
+                    autoComplete={
+                      screen === "login" ? "current-password" : "new-password"
+                    }
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={
+                      screen === "login"
+                        ? "Enter your password"
+                        : `Minimum ${MIN_REGISTRATION_PASSWORD_LENGTH} characters`
+                    }
+                    className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white pl-3.5 pr-11 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -444,16 +473,35 @@ export function AuthFlowScreens({
                 >
                   Confirm Password
                 </label>
-                <input
-                  id="auth-confirm-password"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white px-3.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
-                />
+                <div className="relative">
+                  <input
+                    id="auth-confirm-password"
+                    type={showConfirmPassword ? "text" : "password"}
+                    required
+                    minLength={MIN_REGISTRATION_PASSWORD_LENGTH}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter password"
+                    className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white pl-3.5 pr-11 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-[var(--jarvis-accent)] focus:outline-none dark:border-white/12 dark:bg-[#171a22] dark:text-white dark:placeholder:text-zinc-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((prev) => !prev)}
+                    aria-label={
+                      showConfirmPassword
+                        ? "Hide confirm password"
+                        : "Show confirm password"
+                    }
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                  >
+                    {showConfirmPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               </div>
             )}
 
@@ -489,7 +537,7 @@ export function AuthFlowScreens({
               </span>
             </button>
 
-            {screen === "login" && (
+            {(screen === "login" || screen === "upgrade") && (
               <button
                 type="button"
                 disabled={busy || googleBusy}
@@ -502,7 +550,11 @@ export function AuthFlowScreens({
                   <GoogleMark />
                 )}
                 <span>
-                  {googleBusy ? "Connecting Google..." : "Continue with Google"}
+                  {googleBusy
+                    ? "Connecting Google..."
+                    : screen === "upgrade"
+                      ? "Link Guest Account with Google"
+                      : "Continue with Google"}
                 </span>
               </button>
             )}
@@ -546,80 +598,6 @@ export function AuthFlowScreens({
         </>
       )}
 
-      {screen === "verify_email" && (
-        <>
-          <div className="pt-4 text-center">
-            <h1 className="font-display text-2xl font-bold text-zinc-900 dark:text-white">
-              {APP_NAME}
-            </h1>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              {APP_SUBTITLE}
-            </p>
-          </div>
-
-          <div className="my-6 flex flex-col items-center text-center">
-            <div className="flex h-16 w-16 items-center justify-center rounded-3xl border border-[var(--jarvis-accent)]/25 bg-[var(--jarvis-accent-soft)] text-[var(--jarvis-accent-text)]">
-              <MailCheck className="h-8 w-8" />
-            </div>
-
-            <h2 className="mt-5 font-display text-xl font-semibold text-zinc-900 dark:text-white">
-              Verify your email
-            </h2>
-            <p className="mt-2 max-w-xs text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
-              We sent a verification link to{" "}
-              <span className="font-medium text-zinc-900 dark:text-white">
-                {pendingUser?.email || "your email"}
-              </span>
-              . Verify your address to protect your private data.
-            </p>
-
-            {error && (
-              <div className="mt-4 w-full rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-400/30 dark:bg-rose-500/10 dark:text-rose-200">
-                {error}
-              </div>
-            )}
-
-            {notice && (
-              <div className="mt-4 w-full rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-emerald-200">
-                {notice}
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleCheckVerification}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--jarvis-accent)] text-sm font-semibold text-white hover:bg-[var(--jarvis-accent-hover)] disabled:opacity-60 transition-colors"
-            >
-              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-              <span>I&apos;ve Verified — Continue</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleResend}
-              className="min-h-[46px] w-full rounded-2xl border border-zinc-200 bg-white text-sm font-medium text-zinc-900 hover:bg-zinc-100 dark:border-white/15 dark:bg-white/6 dark:text-white dark:hover:bg-white/12 transition-colors"
-            >
-              Resend Verification Email
-            </button>
-
-            <button
-              type="button"
-              onClick={onLogout}
-              className="min-h-[44px] w-full text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors"
-            >
-              Sign Out
-            </button>
-
-            <p className="pt-2 text-center text-xs text-zinc-500">
-              {COMPANY_ATTRIBUTION}
-            </p>
-          </div>
-        </>
-      )}
       </div>
     </div>
   );

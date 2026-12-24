@@ -2,7 +2,6 @@ import { Capacitor } from "@capacitor/core";
 import { initializeApp } from "firebase/app";
 import {
   browserLocalPersistence,
-  browserPopupRedirectResolver,
   getAuth,
   indexedDBLocalPersistence,
   initializeAuth,
@@ -25,7 +24,6 @@ function createFirebaseAuth(): Auth {
     if (Capacitor.isNativePlatform()) {
       return initializeAuth(app, {
         persistence: [indexedDBLocalPersistence, browserLocalPersistence],
-        popupRedirectResolver: browserPopupRedirectResolver,
       });
     }
   } catch {
