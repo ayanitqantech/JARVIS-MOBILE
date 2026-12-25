@@ -29,17 +29,30 @@ const VALID_PNG = Buffer.from([
   0x44, 0xae, 0x42, 0x60, 0x82,
 ]);
 
-/** Minimal in-memory SQLite-like adapter for testing QuotaLedgerDurableObject. */
-function createInMemorySqlStorage(): SqlStorageLike {
-  const buckets = new Map<string, number>();
-  const inflight = new Map<
+/** Minimal in-memory SQLite-like adapter with transactionSync rollback support. */
+function createInMemorySqlStorage(options?: {
+  failOnBucketInsertCall?: number;
+}): {
+  sql: SqlStorageLike;
+  transactionSync: <T>(callback: () => T) => T;
+  getState: () => {
+    buckets: Map<string, number>;
+    inflight: Map<string, { reservation_id: string; date_key: string; month_key: string; created_at_ms: number }>;
+    rateHits: Array<{ id: number; route_key: string; ts_ms: number }>;
+  };
+  setFailOnBucketInsertCall: (callNum: number | null) => void;
+} {
+  let buckets = new Map<string, number>();
+  let inflight = new Map<
     string,
     { reservation_id: string; date_key: string; month_key: string; created_at_ms: number }
   >();
   let nextHitId = 1;
-  const rateHits: Array<{ id: number; route_key: string; ts_ms: number }> = [];
+  let rateHits: Array<{ id: number; route_key: string; ts_ms: number }> = [];
+  let bucketInsertCalls = 0;
+  let failOnBucketInsertCall = options?.failOnBucketInsertCall ?? null;
 
-  return {
+  const sql: SqlStorageLike = {
     exec(query: string, ...bindings: unknown[]) {
       const q = query.replace(/\s+/g, " ").trim();
       if (q.startsWith("CREATE TABLE")) {
@@ -53,6 +66,10 @@ function createInMemorySqlStorage(): SqlStorageLike {
         };
       }
       if (q.startsWith("INSERT INTO quota_buckets")) {
+        bucketInsertCalls += 1;
+        if (failOnBucketInsertCall !== null && bucketInsertCalls === failOnBucketInsertCall) {
+          throw new Error("Injected SQLite write failure");
+        }
         const key = `${bindings[0]}::${bindings[1]}`;
         const delta = Number(bindings[2]);
         buckets.set(key, (buckets.get(key) || 0) + delta);
@@ -81,8 +98,9 @@ function createInMemorySqlStorage(): SqlStorageLike {
         }
         return { toArray: () => [{ cnt }] };
       }
-      if (q.startsWith("INSERT OR REPLACE INTO quota_inflight")) {
+      if (q.startsWith("INSERT INTO quota_inflight")) {
         const reservation_id = String(bindings[0]);
+        if (inflight.has(reservation_id)) throw new Error("UNIQUE constraint failed");
         inflight.set(reservation_id, {
           reservation_id,
           date_key: String(bindings[1]),
@@ -103,14 +121,41 @@ function createInMemorySqlStorage(): SqlStorageLike {
           toArray: () => (row ? [{ reservation_id: row.reservation_id }] : []),
         };
       }
+      if (
+        q.startsWith(
+          "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING date_key, month_key"
+        )
+      ) {
+        const id = String(bindings[0]);
+        const row = inflight.get(id);
+        inflight.delete(id);
+        return {
+          toArray: () => (row ? [{ date_key: row.date_key, month_key: row.month_key }] : []),
+        };
+      }
+      if (
+        q.startsWith(
+          "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING reservation_id"
+        )
+      ) {
+        const id = String(bindings[0]);
+        const row = inflight.get(id);
+        inflight.delete(id);
+        return {
+          toArray: () => (row ? [{ reservation_id: row.reservation_id }] : []),
+        };
+      }
       if (q.startsWith("DELETE FROM quota_inflight WHERE reservation_id = ?")) {
         inflight.delete(String(bindings[0]));
         return { toArray: () => [] };
       }
-      if (q.startsWith("DELETE FROM rate_hits WHERE ts_ms <= ?")) {
-        const cutoff = Number(bindings[0]);
+      if (q.startsWith("DELETE FROM rate_hits WHERE route_key = ? AND ts_ms <= ?")) {
+        const routeKey = String(bindings[0]);
+        const cutoff = Number(bindings[1]);
         for (let i = rateHits.length - 1; i >= 0; i--) {
-          if (rateHits[i].ts_ms <= cutoff) rateHits.splice(i, 1);
+          if (rateHits[i].route_key === routeKey && rateHits[i].ts_ms <= cutoff) {
+            rateHits.splice(i, 1);
+          }
         }
         return { toArray: () => [] };
       }
@@ -133,9 +178,215 @@ function createInMemorySqlStorage(): SqlStorageLike {
       throw new Error(`Unexpected SQL in test fake: ${q}`);
     },
   };
+
+  return {
+    sql,
+    transactionSync<T>(callback: () => T): T {
+      const prevBuckets = new Map(buckets);
+      const prevInflight = new Map(inflight);
+      const prevRateHits = rateHits.map((hit) => ({ ...hit }));
+      const prevNextHitId = nextHitId;
+      try {
+        return callback();
+      } catch (err) {
+        buckets = prevBuckets;
+        inflight = prevInflight;
+        rateHits = prevRateHits;
+        nextHitId = prevNextHitId;
+        throw err;
+      }
+    },
+    getState: () => ({ buckets, inflight, rateHits }),
+    setFailOnBucketInsertCall: (callNum: number | null) => {
+      failOnBucketInsertCall = callNum;
+      bucketInsertCalls = 0;
+    },
+  };
 }
 
 describe("Phase 2 — Durable Firestore Repository Persistence & Restart Survival", () => {
+  it("atomically enforces concurrent upload file-count and byte reservations", async () => {
+    const db = new FakeFirestoreClient();
+    const repos = createFirestorePlatformRepositories(db);
+    const emptySummary = (uid: string) => ({
+      uid,
+      fileCount: 0,
+      usedBytes: 0,
+      maxBytes: 10,
+      remainingBytes: 10,
+      maxFiles: 1,
+    });
+    const fileCountResults = await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        repos.uploads.reserveStorageQuota({
+          ownerUid: "uid_concurrent_file_limit",
+          reservationId: `file_${index}`,
+          sizeBytes: 1,
+          maxBytes: 10,
+          maxFiles: 1,
+          nowMs: Date.now(),
+          initialSummary: emptySummary("uid_concurrent_file_limit"),
+        })
+      )
+    );
+    assert.equal(fileCountResults.filter((result) => result === "reserved").length, 1);
+    assert.equal(fileCountResults.filter((result) => result === "file_limit").length, 7);
+    const reservedFileIndex = fileCountResults.indexOf("reserved");
+    await repos.uploads.releaseStorageReservation(
+      "uid_concurrent_file_limit",
+      `file_${reservedFileIndex}`
+    );
+    assert.equal(
+      await repos.uploads.reserveStorageQuota({
+        ownerUid: "uid_concurrent_file_limit",
+        reservationId: "file_after_release",
+        sizeBytes: 1,
+        maxBytes: 10,
+        maxFiles: 1,
+        nowMs: Date.now(),
+        initialSummary: emptySummary("uid_concurrent_file_limit"),
+      }),
+      "reserved"
+    );
+
+    const byteResults = await Promise.all(
+      Array.from({ length: 4 }, (_, index) =>
+        repos.uploads.reserveStorageQuota({
+          ownerUid: "uid_concurrent_byte_limit",
+          reservationId: `bytes_${index}`,
+          sizeBytes: 6,
+          maxBytes: 10,
+          maxFiles: 10,
+          nowMs: Date.now(),
+          initialSummary: emptySummary("uid_concurrent_byte_limit"),
+        })
+      )
+    );
+    assert.equal(byteResults.filter((result) => result === "reserved").length, 1);
+    assert.equal(byteResults.filter((result) => result === "byte_limit").length, 3);
+  });
+
+  it("enforces concurrent SecureUploadService limits and compensates failed writes/commits", async () => {
+    const db = new FakeFirestoreClient();
+    const repos = createFirestorePlatformRepositories(db);
+    const configStore = new CentralConfigStore(undefined, { configRepo: repos.config });
+    await configStore.applyAdminPatchAsync(
+      {
+        uploads: {
+          enabled: true,
+          maxFilesPerUser: 5,
+        },
+      },
+      "sm5n8s1P24Q33sosr2tLVR0fEVv2"
+    );
+    const storedObjects = new Map<string, Buffer>();
+    let failPutMode: "none" | "error" | "throw" = "none";
+    const binaryStore = {
+      backendName: "firebase_storage" as const,
+      async putObject(params: { ownerUid: string; fileId: string; ext: string; content: Buffer }) {
+        if (failPutMode === "throw") {
+          throw new Error("Simulated binary store crash");
+        }
+        if (failPutMode === "error") {
+          return { ok: false as const, statusCode: 502, error: "Simulated binary store error" };
+        }
+        storedObjects.set(`${params.ownerUid}/${params.fileId}${params.ext}`, params.content);
+        return { ok: true as const };
+      },
+      async getObject(params: { ownerUid: string; fileId: string; ext: string }) {
+        const buf = storedObjects.get(`${params.ownerUid}/${params.fileId}${params.ext}`);
+        return buf ? { ok: true as const, buffer: buf } : { ok: false as const, statusCode: 404, error: "Missing" };
+      },
+      async deleteObject(params: { ownerUid: string; fileId: string; ext: string }) {
+        return storedObjects.delete(`${params.ownerUid}/${params.fileId}${params.ext}`);
+      },
+    };
+    let failCommit = false;
+    const wrappedUploadRepo = Object.create(repos.uploads) as typeof repos.uploads;
+    wrappedUploadRepo.commitStorageReservation = async (reservationId, record) => {
+      if (failCommit) {
+        throw new Error("Simulated metadata commit failure");
+      }
+      return repos.uploads.commitStorageReservation(reservationId, record);
+    };
+
+    const uploadService = new SecureUploadService({
+      configStore,
+      uploadRepo: wrappedUploadRepo,
+      binaryStore,
+      signingSecretProvider: () => "test-signing-secret-at-least-32-chars-long",
+    });
+
+    // 1. Concurrent end-to-end uploads respect maxFilesPerUser = 5 with zero orphans.
+    const uid = "uid_e2e_uploads";
+    const concurrentResults = await Promise.all(
+      Array.from({ length: 8 }, (_, i) =>
+        uploadService.storeUploadAsync({
+          ownerUid: uid,
+          fileName: `img_${i}.png`,
+          claimedMimeType: "image/png",
+          content: VALID_PNG,
+        })
+      )
+    );
+    const succeeded = concurrentResults.filter((r) => r.ok);
+    const rejected = concurrentResults.filter((r) => !r.ok);
+    assert.equal(succeeded.length, 5);
+    assert.equal(rejected.length, 3);
+    assert.equal(storedObjects.size, 5);
+
+    // 2. Deleting one upload frees its quota slot via markStatus.
+    assert.equal(succeeded[0].ok, true);
+    if (succeeded[0].ok) {
+      assert.equal(await uploadService.deleteUploadAsync(succeeded[0].metadata.fileId, uid), true);
+    }
+    assert.equal(storedObjects.size, 4);
+
+    // 3. Binary put returning { ok: false } releases reservation without leaking quota.
+    failPutMode = "error";
+    const putErrRes = await uploadService.storeUploadAsync({
+      ownerUid: uid,
+      fileName: "fail_err.png",
+      claimedMimeType: "image/png",
+      content: VALID_PNG,
+    });
+    assert.equal(putErrRes.ok, false);
+
+    // 4. Binary put throwing releases reservation without leaking quota.
+    failPutMode = "throw";
+    const putThrowRes = await uploadService.storeUploadAsync({
+      ownerUid: uid,
+      fileName: "fail_throw.png",
+      claimedMimeType: "image/png",
+      content: VALID_PNG,
+    });
+    assert.equal(putThrowRes.ok, false);
+
+    // 5. Commit failure releases reservation, deletes binary, and leaves quota usable.
+    failPutMode = "none";
+    failCommit = true;
+    const commitFailRes = await uploadService.storeUploadAsync({
+      ownerUid: uid,
+      fileName: "fail_commit.png",
+      claimedMimeType: "image/png",
+      content: VALID_PNG,
+    });
+    assert.equal(commitFailRes.ok, false);
+    assert.equal(commitFailRes.ok ? 201 : commitFailRes.statusCode, 500);
+    assert.equal(storedObjects.size, 4, "Failed commit must delete orphan binary");
+
+    // 6. Final upload succeeds, proving zero reservation leaks from all prior failures.
+    failCommit = false;
+    const recoveryRes = await uploadService.storeUploadAsync({
+      ownerUid: uid,
+      fileName: "recovered.png",
+      claimedMimeType: "image/png",
+      content: VALID_PNG,
+    });
+    assert.equal(recoveryRes.ok, true);
+    assert.equal(storedObjects.size, 5);
+  });
+
   it("persists CentralConfigStore updates across simulated restarts", async () => {
     const db = new FakeFirestoreClient();
     const repos = createFirestorePlatformRepositories(db);
@@ -523,9 +774,131 @@ describe("Phase 2 — Durable Firestore Repository Persistence & Restart Surviva
 });
 
 describe("Phase 2 — Cloudflare Worker SQLite Durable Object Quota Ledger", () => {
-  it("enforces atomic quota reservations, overnight UTC rollover safety, and fallback when unbound", async () => {
-    const sql = createInMemorySqlStorage();
-    const ledger = new QuotaLedgerDurableObject({ storage: { sql } });
+  it("rejects duplicate reservation IDs without replacing the active reservation", async () => {
+    const storage = createInMemorySqlStorage();
+    const ledger = new QuotaLedgerDurableObject({ storage });
+    const reserve = (nowMs: number) =>
+      ledger.fetch(
+        new Request("https://quota-ledger.internal/reserve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            reservationId: "same-reservation-id",
+            dailyLimit: 1,
+            monthlyLimit: 1,
+            nowMs,
+          }),
+        })
+      );
+    const first = await reserve(Date.UTC(2026, 5, 10, 12));
+    const duplicate = await reserve(Date.UTC(2026, 5, 10, 12));
+    assert.equal(first.status, 200);
+    assert.equal(duplicate.status, 409);
+    const committed = await ledger.fetch(
+      new Request("https://quota-ledger.internal/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "same-reservation-id" }),
+      })
+    );
+    assert.equal(committed.status, 200);
+
+    // Repeating commit or release on an absent reservation returns 404.
+    const repeatCommit = await ledger.fetch(
+      new Request("https://quota-ledger.internal/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "same-reservation-id" }),
+      })
+    );
+    assert.equal(repeatCommit.status, 404);
+    const missingRelease = await ledger.fetch(
+      new Request("https://quota-ledger.internal/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "does-not-exist" }),
+      })
+    );
+    assert.equal(missingRelease.status, 404);
+  });
+
+  it("rolls back commit atomically on partial SQLite failure and scopes rate-hit pruning per route", async () => {
+    const storage = createInMemorySqlStorage();
+    const ledger = new QuotaLedgerDurableObject({ storage });
+    const nowMs = Date.UTC(2026, 5, 10, 12);
+
+    const reserved = await ledger.fetch(
+      new Request("https://quota-ledger.internal/reserve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reservationId: "rollback_res_1",
+          dailyLimit: 2,
+          monthlyLimit: 2,
+          nowMs,
+        }),
+      })
+    );
+    assert.equal(reserved.status, 200);
+
+    // Fail on the 2nd bucket insert (monthly) inside commit.
+    storage.setFailOnBucketInsertCall(2);
+    const failedCommit = await ledger.fetch(
+      new Request("https://quota-ledger.internal/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "rollback_res_1" }),
+      })
+    );
+    assert.equal(failedCommit.status, 500);
+    // Transaction rollback must restore the reservation and leave zero partial charges.
+    assert.equal(storage.getState().inflight.has("rollback_res_1"), true);
+    assert.equal(storage.getState().buckets.size, 0);
+
+    // Once fault clears, retry commits both daily and monthly cleanly.
+    storage.setFailOnBucketInsertCall(null);
+    const retriedCommit = await ledger.fetch(
+      new Request("https://quota-ledger.internal/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "rollback_res_1" }),
+      })
+    );
+    assert.equal(retriedCommit.status, 200);
+    assert.equal(storage.getState().inflight.size, 0);
+    assert.equal(storage.getState().buckets.get("daily::2026-06-10"), 1);
+    assert.equal(storage.getState().buckets.get("monthly::2026-06"), 1);
+
+    // Rate-hit pruning on a shorter window must not evict another route's active hits.
+    const hitA = await ledger.fetch(
+      new Request("https://quota-ledger.internal/rate-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ routeKey: "/long", limit: 1, windowMs: 120_000, nowMs }),
+      })
+    );
+    assert.equal(hitA.status, 200);
+    const hitB = await ledger.fetch(
+      new Request("https://quota-ledger.internal/rate-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ routeKey: "/short", limit: 5, windowMs: 1_000, nowMs: nowMs + 10_000 }),
+      })
+    );
+    assert.equal(hitB.status, 200);
+    const longBlocked = await ledger.fetch(
+      new Request("https://quota-ledger.internal/rate-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ routeKey: "/long", limit: 1, windowMs: 120_000, nowMs: nowMs + 10_000 }),
+      })
+    );
+    assert.equal(longBlocked.status, 429);
+  });
+
+  it("enforces atomic quota reservations, overnight UTC rollover safety, and explicit fallback opt-in", async () => {
+    const storage = createInMemorySqlStorage();
+    const ledger = new QuotaLedgerDurableObject({ storage });
     const namespace = {
       idFromName: (name: string) => name,
       get: () => ({
@@ -574,12 +947,23 @@ describe("Phase 2 — Cloudflare Worker SQLite Durable Object Quota Ledger", () 
       assert.equal(monthlyExhausted.scope, "monthly");
     }
 
-    // Without binding, transparently falls back to isolate-local tracker.
+    // Without binding and without explicit opt-in, fails closed.
+    await assert.rejects(() =>
+      reserveWorkerQuotaDistributed({
+        uid: "u_unbound_closed",
+        dailyLimit: 2,
+        monthlyLimit: 5,
+        nowMs: day2Ms,
+      })
+    );
+
+    // With explicit non-production opt-in, falls back to isolate-local tracker.
     const fallback = await reserveWorkerQuotaDistributed({
       uid: "u_fallback",
       dailyLimit: 2,
       monthlyLimit: 5,
       nowMs: day2Ms,
+      allowIsolateLocalFallback: true,
     });
     assert.equal(fallback.ok, true);
     assert.equal(fallback.distributed, false);

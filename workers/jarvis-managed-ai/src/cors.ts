@@ -25,6 +25,7 @@ const EXPOSED_HEADERS = [
   "x-ratelimit-remaining-tokens",
   "x-ratelimit-reset-requests",
   "x-ratelimit-reset-tokens",
+  "X-Jarvis-Quota-Mode",
 ].join(", ");
 
 function normalizeOrigin(raw: string): string | null {

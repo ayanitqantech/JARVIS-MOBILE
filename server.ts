@@ -256,8 +256,12 @@ async function startServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, "0.0.0.0", () => {
-    console.log(`JARVIS web host listening on http://0.0.0.0:${port}`);
+  // Default to loopback in development; opt into LAN exposure via HOST.
+  const host =
+    process.env.HOST?.trim() ||
+    (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
+  app.listen(port, host, () => {
+    console.log(`JARVIS web host listening on http://${host}:${port}`);
   });
 }
 

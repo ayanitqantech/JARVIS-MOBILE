@@ -24,6 +24,7 @@ export interface SqlStorageLike {
 
 export interface DurableObjectStorageLike {
   sql: SqlStorageLike;
+  transactionSync?<T>(callback: () => T): T;
 }
 
 export interface DurableObjectStateLike {
@@ -42,11 +43,20 @@ export interface DurableObjectNamespaceLike {
 const STALE_RESERVATION_TTL_MS = 5 * 60 * 1000;
 
 export class QuotaLedgerDurableObject {
+  private readonly storage: DurableObjectStorageLike;
   private readonly sql: SqlStorageLike;
   private initialized = false;
 
   constructor(state: DurableObjectStateLike) {
+    this.storage = state.storage;
     this.sql = state.storage.sql;
+  }
+
+  private runInTransaction<T>(callback: () => T): T {
+    if (typeof this.storage.transactionSync === "function") {
+      return this.storage.transactionSync(callback);
+    }
+    return callback();
   }
 
   private ensureSchema(): void {
@@ -126,64 +136,77 @@ export class QuotaLedgerDurableObject {
         ? body.reservationId.trim().slice(0, 128)
         : `res_${crypto.randomUUID()}`;
 
-    this.pruneStaleReservations(nowMs);
-    const bucket = getWorkerUtcBucket(nowMs);
+    return this.runInTransaction(() => {
+      this.pruneStaleReservations(nowMs);
+      const bucket = getWorkerUtcBucket(nowMs);
+      const existing = this.sql
+        .exec("SELECT reservation_id FROM quota_inflight WHERE reservation_id = ?", reservationId)
+        .toArray();
+      if (existing.length > 0) {
+        return Response.json(
+          { ok: false, error: "reservation_id_conflict" },
+          { status: 409 }
+        );
+      }
 
-    const dailyUsed = this.readUsed("daily", bucket.dateKey);
-    const monthlyUsed = this.readUsed("monthly", bucket.monthKey);
+      const dailyUsed = this.readUsed("daily", bucket.dateKey);
+      const monthlyUsed = this.readUsed("monthly", bucket.monthKey);
 
-    const activeDailyRows = this.sql
-      .exec(
-        "SELECT COUNT(*) AS cnt FROM quota_inflight WHERE date_key = ?",
-        bucket.dateKey
-      )
-      .toArray();
-    const activeMonthlyRows = this.sql
-      .exec(
-        "SELECT COUNT(*) AS cnt FROM quota_inflight WHERE month_key = ?",
-        bucket.monthKey
-      )
-      .toArray();
+      const activeDailyRows = this.sql
+        .exec(
+          "SELECT COUNT(*) AS cnt FROM quota_inflight WHERE date_key = ?",
+          bucket.dateKey
+        )
+        .toArray();
+      const activeMonthlyRows = this.sql
+        .exec(
+          "SELECT COUNT(*) AS cnt FROM quota_inflight WHERE month_key = ?",
+          bucket.monthKey
+        )
+        .toArray();
 
-    const activeDaily = Number(activeDailyRows[0]?.cnt ?? 0);
-    const activeMonthly = Number(activeMonthlyRows[0]?.cnt ?? 0);
+      const activeDaily = Number(activeDailyRows[0]?.cnt ?? 0);
+      const activeMonthly = Number(activeMonthlyRows[0]?.cnt ?? 0);
 
-    if (dailyUsed + activeDaily >= dailyLimit) {
-      return Response.json(
-        {
-          ok: false,
-          scope: "daily",
-          limit: dailyLimit,
-          resetAt: bucket.dailyResetAt,
-        },
-        { status: 429 }
+      if (dailyUsed + activeDaily >= dailyLimit) {
+        return Response.json(
+          {
+            ok: false,
+            scope: "daily",
+            limit: dailyLimit,
+            resetAt: bucket.dailyResetAt,
+          },
+          { status: 429 }
+        );
+      }
+      if (monthlyUsed + activeMonthly >= monthlyLimit) {
+        return Response.json(
+          {
+            ok: false,
+            scope: "monthly",
+            limit: monthlyLimit,
+            resetAt: bucket.monthlyResetAt,
+          },
+          { status: 429 }
+        );
+      }
+
+      // Never replace an existing reservation: the preflight collision check and
+      // primary key preserve its existing accounting slot.
+      this.sql.exec(
+        "INSERT INTO quota_inflight (reservation_id, date_key, month_key, created_at_ms) VALUES (?, ?, ?, ?)",
+        reservationId,
+        bucket.dateKey,
+        bucket.monthKey,
+        nowMs
       );
-    }
-    if (monthlyUsed + activeMonthly >= monthlyLimit) {
-      return Response.json(
-        {
-          ok: false,
-          scope: "monthly",
-          limit: monthlyLimit,
-          resetAt: bucket.monthlyResetAt,
-        },
-        { status: 429 }
-      );
-    }
 
-    this.sql.exec(
-      "INSERT OR REPLACE INTO quota_inflight (reservation_id, date_key, month_key, created_at_ms) VALUES (?, ?, ?, ?)",
-      reservationId,
-      bucket.dateKey,
-      bucket.monthKey,
-      nowMs
-    );
-
-    return Response.json({
-      ok: true,
-      reservationId,
-      remainingDaily: Math.max(0, dailyLimit - (dailyUsed + activeDaily + 1)),
-      resetAt: bucket.dailyResetAt,
+      return Response.json({
+        ok: true,
+        reservationId,
+        remainingDaily: Math.max(0, dailyLimit - (dailyUsed + activeDaily + 1)),
+        resetAt: bucket.dailyResetAt,
+      });
     });
   }
 
@@ -193,23 +216,30 @@ export class QuotaLedgerDurableObject {
     if (!reservationId) {
       return Response.json({ ok: false, error: "reservationId required" }, { status: 400 });
     }
-    const rows = this.sql
-      .exec(
-        "SELECT date_key, month_key FROM quota_inflight WHERE reservation_id = ?",
-        reservationId
-      )
-      .toArray();
-    const row = rows[0];
-    if (!row) {
-      return Response.json({ ok: false, settled: false });
-    }
-    // Always charge the reservation's original UTC bucket to prevent midnight rollover skew.
-    const dateKey = String(row.date_key);
-    const monthKey = String(row.month_key);
-    this.sql.exec("DELETE FROM quota_inflight WHERE reservation_id = ?", reservationId);
-    this.incrementUsed("daily", dateKey, 1);
-    this.incrementUsed("monthly", monthKey, 1);
-    return Response.json({ ok: true, settled: true, dateKey, monthKey });
+    // Cloudflare SQLite DOs forbid raw SQL BEGIN/COMMIT/ROLLBACK; wrap the
+    // DELETE + bucket increments in storage.transactionSync so any failure
+    // rolls back all mutations atomically.
+    return this.runInTransaction(() => {
+      const deletedRows = this.sql
+        .exec(
+          "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING date_key, month_key",
+          reservationId
+        )
+        .toArray();
+      const row = deletedRows[0];
+      if (!row) {
+        return Response.json(
+          { ok: false, settled: false, error: "reservation_not_found" },
+          { status: 404 }
+        );
+      }
+      // Always charge the reservation's original UTC bucket to prevent midnight rollover skew.
+      const dateKey = String(row.date_key);
+      const monthKey = String(row.month_key);
+      this.incrementUsed("daily", dateKey, 1);
+      this.incrementUsed("monthly", monthKey, 1);
+      return Response.json({ ok: true, settled: true, dateKey, monthKey });
+    });
   }
 
   private handleRelease(body: { reservationId?: unknown }): Response {
@@ -218,17 +248,21 @@ export class QuotaLedgerDurableObject {
     if (!reservationId) {
       return Response.json({ ok: false, error: "reservationId required" }, { status: 400 });
     }
-    const rows = this.sql
-      .exec(
-        "SELECT reservation_id FROM quota_inflight WHERE reservation_id = ?",
-        reservationId
-      )
-      .toArray();
-    if (!rows[0]) {
-      return Response.json({ ok: false, released: false });
-    }
-    this.sql.exec("DELETE FROM quota_inflight WHERE reservation_id = ?", reservationId);
-    return Response.json({ ok: true, released: true });
+    return this.runInTransaction(() => {
+      const deletedRows = this.sql
+        .exec(
+          "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING reservation_id",
+          reservationId
+        )
+        .toArray();
+      if (!deletedRows[0]) {
+        return Response.json(
+          { ok: false, released: false, error: "reservation_not_found" },
+          { status: 404 }
+        );
+      }
+      return Response.json({ ok: true, released: true });
+    });
   }
 
   private handleRateCheck(body: {
@@ -253,23 +287,25 @@ export class QuotaLedgerDurableObject {
       typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
     const cutoff = nowMs - windowMs;
 
-    this.sql.exec("DELETE FROM rate_hits WHERE ts_ms <= ?", cutoff);
-    const countRows = this.sql
-      .exec(
-        "SELECT COUNT(*) AS cnt, MIN(ts_ms) AS oldest_ts FROM rate_hits WHERE route_key = ? AND ts_ms > ?",
-        routeKey,
-        cutoff
-      )
-      .toArray();
-    const count = Number(countRows[0]?.cnt ?? 0);
-    if (count >= limit) {
-      const oldest = Number(countRows[0]?.oldest_ts ?? nowMs);
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
-      return Response.json({ allowed: false, retryAfterSeconds }, { status: 429 });
-    }
+    return this.runInTransaction(() => {
+      this.sql.exec("DELETE FROM rate_hits WHERE route_key = ? AND ts_ms <= ?", routeKey, cutoff);
+      const countRows = this.sql
+        .exec(
+          "SELECT COUNT(*) AS cnt, MIN(ts_ms) AS oldest_ts FROM rate_hits WHERE route_key = ? AND ts_ms > ?",
+          routeKey,
+          cutoff
+        )
+        .toArray();
+      const count = Number(countRows[0]?.cnt ?? 0);
+      if (count >= limit) {
+        const oldest = Number(countRows[0]?.oldest_ts ?? nowMs);
+        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - nowMs) / 1000));
+        return Response.json({ allowed: false, retryAfterSeconds }, { status: 429 });
+      }
 
-    this.sql.exec("INSERT INTO rate_hits (route_key, ts_ms) VALUES (?, ?)", routeKey, nowMs);
-    return Response.json({ allowed: true, retryAfterSeconds: 0 });
+      this.sql.exec("INSERT INTO rate_hits (route_key, ts_ms) VALUES (?, ?)", routeKey, nowMs);
+      return Response.json({ allowed: true, retryAfterSeconds: 0 });
+    });
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -279,17 +315,22 @@ export class QuotaLedgerDurableObject {
       return Response.json({ error: "Method not allowed" }, { status: 405 });
     }
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-    switch (url.pathname) {
-      case "/reserve":
-        return this.handleReserve(body);
-      case "/commit":
-        return this.handleCommit(body);
-      case "/release":
-        return this.handleRelease(body);
-      case "/rate-check":
-        return this.handleRateCheck(body);
-      default:
-        return Response.json({ error: "Not found" }, { status: 404 });
+    try {
+      switch (url.pathname) {
+        case "/reserve":
+          return this.handleReserve(body);
+        case "/commit":
+          return this.handleCommit(body);
+        case "/release":
+          return this.handleRelease(body);
+        case "/rate-check":
+          return this.handleRateCheck(body);
+        default:
+          return Response.json({ error: "Not found" }, { status: 404 });
+      }
+    } catch {
+      // transactionSync already rolled back any partial SQL writes.
+      return Response.json({ ok: false, error: "ledger_error" }, { status: 500 });
     }
   }
 }

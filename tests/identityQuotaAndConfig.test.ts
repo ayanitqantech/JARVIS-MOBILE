@@ -373,6 +373,7 @@ test("Worker GET /config hides secrets and admin tier from non-admins; verified 
     ADMIN_UIDS: "uid_admin_1",
     MAINTENANCE_MODE: "true",
     MAINTENANCE_MESSAGE: "Scheduled upgrade in progress.",
+    ALLOW_ISOLATE_LOCAL_QUOTA: "true",
   };
 
   const userToken = await signJwt({

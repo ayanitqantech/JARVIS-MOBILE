@@ -3,6 +3,12 @@
     <!-- Exclude hardware-bound Android Keystore ciphertext & metadata from cloud/device auto-backup -->
     <exclude domain="sharedpref" path="jarvis_secure_keystore_prefs.xml" />
     <exclude domain="sharedpref" path="jarvis_keystore_meta_v1.xml" />
-    <!-- Exclude transient APK downloads and update staging cache -->
+    <!-- Exclude plaintext SQLite databases (conversations, messages, saved items, sync queue) -->
+    <exclude domain="database" path="." />
+    <!-- Exclude plaintext mirrored account-state JSON and transient APK downloads -->
+    <exclude domain="file" path="jarvis_persistent_state.json" />
+    <exclude domain="file" path="jarvis_persistent_state.json.tmp" />
     <exclude domain="file" path="apk_updates" />
+    <!-- Exclude WebView localStorage, IndexedDB, cookies, and Firebase Auth persistence -->
+    <exclude domain="root" path="app_webview" />
 </full-backup-content>

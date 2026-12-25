@@ -646,23 +646,33 @@ export class SecureUploadService {
       };
     }
 
-    const summary = await this.getStorageSummaryAsync(params.ownerUid, nowMs);
-    if (summary.fileCount >= cfg.uploads.maxFilesPerUser) {
+    const fileId = `upl_${crypto.randomBytes(10).toString("hex")}`;
+    const reservationId = `upr_${crypto.randomBytes(16).toString("hex")}`;
+    await this.cleanupExpiredForOwnerAsync(params.ownerUid, nowMs, 100).catch(() => 0);
+    const initialSummary = await this.getStorageSummaryAsync(params.ownerUid, nowMs);
+    const reservation = await this.uploadRepo.reserveStorageQuota({
+      ownerUid: params.ownerUid,
+      reservationId,
+      sizeBytes: params.content.length,
+      maxBytes: cfg.uploads.maxUserStorageBytes,
+      maxFiles: cfg.uploads.maxFilesPerUser,
+      nowMs,
+      initialSummary,
+    });
+    if (reservation === "file_limit") {
       return {
         ok: false,
         statusCode: 403,
         error: `Maximum file count reached (${cfg.uploads.maxFilesPerUser} files). Delete old files first.`,
       };
     }
-    if (summary.usedBytes + params.content.length > cfg.uploads.maxUserStorageBytes) {
+    if (reservation === "byte_limit") {
       return {
         ok: false,
         statusCode: 413,
         error: "Storage quota exceeded. Please delete unused uploads first.",
       };
     }
-
-    const fileId = `upl_${crypto.randomBytes(10).toString("hex")}`;
     const sha256 = crypto.createHash("sha256").update(params.content).digest("hex");
     const kind =
       params.kind || (detectedMime.startsWith("image/") ? "image" : "document");
@@ -671,15 +681,26 @@ export class SecureUploadService {
         ? cfg.uploads.tempTtlSeconds * 1000
         : cfg.retention.attachmentsDays * 86_400_000;
 
-    const putRes = await this.binaryStore.putObject({
-      ownerUid: params.ownerUid,
-      fileId,
-      ext,
-      content: params.content,
-      mimeType: detectedMime,
-      sha256,
-    });
+    let putRes: Awaited<ReturnType<FileBinaryStorageProvider["putObject"]>>;
+    try {
+      putRes = await this.binaryStore.putObject({
+        ownerUid: params.ownerUid,
+        fileId,
+        ext,
+        content: params.content,
+        mimeType: detectedMime,
+        sha256,
+      });
+    } catch {
+      await this.binaryStore.deleteObject({ ownerUid: params.ownerUid, fileId, ext }).catch(() => false);
+      await this.uploadRepo.releaseStorageReservation(params.ownerUid, reservationId).catch(() => {});
+      return { ok: false, statusCode: 502, error: "Unable to store uploaded file." };
+    }
     if (!putRes.ok) {
+      await this.binaryStore
+        .deleteObject({ ownerUid: params.ownerUid, fileId, ext })
+        .catch(() => false);
+      await this.uploadRepo.releaseStorageReservation(params.ownerUid, reservationId).catch(() => {});
       return putRes;
     }
 
@@ -701,8 +722,10 @@ export class SecureUploadService {
     };
 
     try {
-      await this.uploadRepo.saveMetadata(record);
+      await this.uploadRepo.commitStorageReservation(reservationId, record);
     } catch {
+      await this.uploadRepo.releaseStorageReservation(params.ownerUid, reservationId).catch(() => {});
+      await this.uploadRepo.markStatus(record.fileId, record.ownerUid, "deleted").catch(() => false);
       await this.binaryStore
         .deleteObject({ ownerUid: params.ownerUid, fileId, ext })
         .catch(() => false);

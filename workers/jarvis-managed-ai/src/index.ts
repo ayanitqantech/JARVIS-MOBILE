@@ -45,6 +45,11 @@ export interface WorkerEnv extends WorkerPlatformConfigEnv {
   ALLOWED_CORS_ORIGINS?: string;
   /** Optional SQLite-backed Durable Object binding for distributed quota/rate-limit state. */
   QUOTA_LEDGER_DO?: DurableObjectNamespaceLike;
+  /**
+   * Explicit non-production opt-in to allow isolate-local quota/rate-limit
+   * fallback when `QUOTA_LEDGER_DO` is unbound. Production fails closed (503).
+   */
+  ALLOW_ISOLATE_LOCAL_QUOTA?: string;
 }
 
 const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0699154599";
@@ -90,6 +95,11 @@ function parseAllowAnonymous(raw?: string): boolean {
     return false;
   }
   return true;
+}
+
+function parseAllowIsolateLocalQuota(raw?: string): boolean {
+  const normalized = (raw || "").trim().toLowerCase();
+  return normalized === "true" || normalized === "1" || normalized === "yes";
 }
 
 async function readBodyWithinLimit(
@@ -454,6 +464,7 @@ export async function handleWorkerRequest(
   const rateLimitPerMin = isModelsRoute
     ? quotaTier.modelsRequestsPerMinute
     : quotaTier.requestsPerMinute;
+  const allowIsolateLocalQuota = parseAllowIsolateLocalQuota(env.ALLOW_ISOLATE_LOCAL_QUOTA);
   let rateAllowed = true;
   let retryAfterSeconds = 0;
   if (env.QUOTA_LEDGER_DO) {
@@ -474,6 +485,7 @@ export async function handleWorkerRequest(
           body: {
             error: "Rate limiter is temporarily unavailable. Please retry shortly.",
             errorType: "other",
+            requestId,
           },
           cors,
           requestId,
@@ -491,11 +503,30 @@ export async function handleWorkerRequest(
         body: {
           error: "Rate limiter is temporarily unavailable. Please retry shortly.",
           errorType: "other",
+          requestId,
         },
         cors,
         requestId,
       });
     }
+  } else if (!allowIsolateLocalQuota) {
+    console.warn(
+      `[jarvis-managed-ai] quota ledger binding missing path=${pathname} requestId=${requestId} status=503`
+    );
+    const unavailableHeaders = new Headers();
+    unavailableHeaders.set("X-Jarvis-Quota-Mode", "unavailable");
+    return jsonResponse({
+      status: 503,
+      body: {
+        error: "Quota enforcement is temporarily unavailable.",
+        code: "quota_unavailable",
+        errorType: "other",
+        requestId,
+      },
+      cors,
+      extraHeaders: unavailableHeaders,
+      requestId,
+    });
   } else {
     const rate = checkSlidingWindowRateLimit({
       key: `${pathname}:${caller.uid}`,
@@ -635,16 +666,45 @@ export async function handleWorkerRequest(
     platformConfig.identity
   );
 
-  // Atomic UTC quota reservation (Durable Object when bound, isolate-local fallback otherwise)
-  // so failed upstream calls never consume user quota.
-  const quotaReservation = await reserveWorkerQuotaDistributed({
-    uid: caller.uid,
-    dailyLimit: quotaTier.dailyRequests,
-    monthlyLimit: quotaTier.monthlyRequests,
-    reservationId: requestId,
-    ledgerNamespace: env.QUOTA_LEDGER_DO,
-  });
+  // Atomic UTC quota reservation (Durable Object required in production;
+  // explicit opt-in isolate-local fallback for local dev/tests only).
+  let quotaReservation: Awaited<ReturnType<typeof reserveWorkerQuotaDistributed>>;
+  try {
+    quotaReservation = await reserveWorkerQuotaDistributed({
+      uid: caller.uid,
+      dailyLimit: quotaTier.dailyRequests,
+      monthlyLimit: quotaTier.monthlyRequests,
+      // Request IDs are client-controlled correlation data. Quota reservations
+      // always receive a fresh server-generated identity.
+      reservationId: generateWorkerRequestId(),
+      ledgerNamespace: env.QUOTA_LEDGER_DO,
+      allowIsolateLocalFallback: allowIsolateLocalQuota,
+    });
+  } catch (err) {
+    console.warn(
+      `[jarvis-managed-ai] quota reservation failed requestId=${requestId} reason=${sanitizeErrorText(err instanceof Error ? err.message : "unknown")}`
+    );
+    const unavailableHeaders = new Headers();
+    unavailableHeaders.set("X-Jarvis-Quota-Mode", env.QUOTA_LEDGER_DO ? "distributed" : "unavailable");
+    return jsonResponse({
+      status: 503,
+      body: {
+        error: "Quota service is temporarily unavailable. Please retry shortly.",
+        code: "quota_unavailable",
+        errorType: "other",
+        requestId,
+      },
+      cors,
+      extraHeaders: unavailableHeaders,
+      requestId,
+    });
+  }
   if (!quotaReservation.ok) {
+    const quotaHeaders = new Headers();
+    quotaHeaders.set(
+      "X-Jarvis-Quota-Mode",
+      quotaReservation.distributed ? "distributed" : "isolate-local"
+    );
     return jsonResponse({
       status: 429,
       body: {
@@ -660,9 +720,34 @@ export async function handleWorkerRequest(
         requestId,
       },
       cors,
+      extraHeaders: quotaHeaders,
       requestId,
     });
   }
+
+  let reservationSettlementAttempted = false;
+  const releaseQuotaOnce = async (): Promise<void> => {
+    if (reservationSettlementAttempted) return;
+    reservationSettlementAttempted = true;
+    try {
+      await quotaReservation.release();
+    } catch (err) {
+      console.warn(
+        `[jarvis-managed-ai] quota release failed requestId=${requestId} reason=${sanitizeErrorText(err instanceof Error ? err.message : "unknown")}`
+      );
+    }
+  };
+  const commitQuotaOnce = async (): Promise<void> => {
+    if (reservationSettlementAttempted) return;
+    reservationSettlementAttempted = true;
+    try {
+      await quotaReservation.commit();
+    } catch (err) {
+      console.warn(
+        `[jarvis-managed-ai] quota commit failed requestId=${requestId} reason=${sanitizeErrorText(err instanceof Error ? err.message : "unknown")}`
+      );
+    }
+  };
 
   const timeoutCtrl = new AbortController();
   const timer = setTimeout(() => timeoutCtrl.abort(), CHAT_CONNECT_TIMEOUT_MS);
@@ -682,9 +767,13 @@ export async function handleWorkerRequest(
     const passthroughHeaders = new Headers();
     copySafeRateLimitHeaders(upstream.headers, passthroughHeaders);
     passthroughHeaders.set("X-Request-Id", requestId);
+    passthroughHeaders.set(
+      "X-Jarvis-Quota-Mode",
+      quotaReservation.distributed ? "distributed" : "isolate-local"
+    );
 
     if (!upstream.ok) {
-      await quotaReservation.release();
+      await releaseQuotaOnce();
       const errPayload = await upstream
         .json()
         .catch(async () => await upstream.text().catch(() => ""));
@@ -713,7 +802,7 @@ export async function handleWorkerRequest(
       });
     }
 
-    await quotaReservation.commit();
+    await commitQuotaOnce();
 
     const upstreamContentType = (upstream.headers.get("Content-Type") || "").toLowerCase();
     if (upstreamContentType.includes("text/event-stream") && upstream.body) {
@@ -737,7 +826,7 @@ export async function handleWorkerRequest(
       requestId,
     });
   } catch (err) {
-    await quotaReservation.release();
+    await releaseQuotaOnce();
     const isTimeout = err instanceof Error && err.name === "AbortError";
     console.warn(
       `[jarvis-managed-ai] upstream /chat/completions fetch failed requestId=${requestId} isTimeout=${isTimeout} model=${validated.payload.model}`

@@ -50,9 +50,15 @@ export default defineConfig(() => {
       },
     },
     server: {
-      host: '0.0.0.0',
+      // Default to loopback; opt into LAN/container exposure via VITE_DEV_HOST.
+      host: process.env.VITE_DEV_HOST?.trim() || '127.0.0.1',
       port: 3000,
-      allowedHosts: true as const,
+      // LAN hostnames are opt-in and must be listed explicitly. Vite still
+      // permits its built-in localhost and IP-address development hosts.
+      allowedHosts: (process.env.VITE_ALLOWED_HOSTS || '')
+        .split(',')
+        .map((host) => host.trim().toLowerCase())
+        .filter((host) => /^[a-z0-9.-]+$/.test(host) && !host.startsWith('.') && !host.includes('..')),
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.
       hmr: process.env.DISABLE_HMR !== 'true',

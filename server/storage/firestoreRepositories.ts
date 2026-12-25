@@ -1056,6 +1056,7 @@ export class FirestoreRewardRepository implements RewardRepository {
 // ---------------------------------------------------------------------------
 
 export class FirestoreUploadRepository implements UploadRepository {
+  private static readonly STALE_UPLOAD_RESERVATION_MS = 60 * 60 * 1000;
   private readonly db: FirestoreClientLike;
 
   constructor(db: FirestoreClientLike) {
@@ -1068,6 +1069,27 @@ export class FirestoreUploadRepository implements UploadRepository {
 
   private docRef(uid: string, fileId: string) {
     return this.db.doc(`users/${safeFirestoreSegment(uid)}/uploads/${assertSafeDocId(fileId, "fileId")}`);
+  }
+
+  private quotaRef(uid: string) {
+    return this.db.doc(`users/${safeFirestoreSegment(uid)}/upload_quota/summary`);
+  }
+
+  private reservationRef(uid: string, reservationId: string) {
+    return this.db.doc(
+      `users/${safeFirestoreSegment(uid)}/upload_quota_reservations/${assertSafeDocId(reservationId, "reservationId")}`
+    );
+  }
+
+  private async cleanupStaleQuotaReservations(ownerUid: string, nowMs: number): Promise<void> {
+    const stale = await this.db
+      .collection(`users/${safeFirestoreSegment(ownerUid)}/upload_quota_reservations`)
+      .where("createdAtMs", "<=", nowMs - FirestoreUploadRepository.STALE_UPLOAD_RESERVATION_MS)
+      .limit(200)
+      .get();
+    for (const reservation of stale.docs) {
+      await this.releaseStorageReservation(ownerUid, reservation.id);
+    }
   }
 
   async getMetadataForOwner(
@@ -1093,6 +1115,103 @@ export class FirestoreUploadRepository implements UploadRepository {
     );
   }
 
+  async reserveStorageQuota(params: {
+    ownerUid: string;
+    reservationId: string;
+    sizeBytes: number;
+    maxBytes: number;
+    maxFiles: number;
+    nowMs: number;
+    initialSummary: UserUploadStorageSummary;
+  }): Promise<"reserved" | "file_limit" | "byte_limit"> {
+    await this.cleanupStaleQuotaReservations(params.ownerUid, params.nowMs);
+    const quotaRef = this.quotaRef(params.ownerUid);
+    const reservationRef = this.reservationRef(params.ownerUid, params.reservationId);
+    return this.db.runTransaction(async (tx) => {
+      const [quotaSnap, reservationSnap] = await Promise.all([
+        tx.get(quotaRef),
+        tx.get(reservationRef),
+      ]);
+      if (reservationSnap.exists) throw new Error("Upload reservation already exists.");
+      const quota = quotaSnap.data();
+      const activeFiles = quotaSnap.exists
+        ? Number(quota?.activeFiles ?? 0)
+        : params.initialSummary.fileCount;
+      const activeBytes = quotaSnap.exists
+        ? Number(quota?.activeBytes ?? 0)
+        : params.initialSummary.usedBytes;
+      const reservedFiles = Number(quota?.reservedFiles ?? 0);
+      const reservedBytes = Number(quota?.reservedBytes ?? 0);
+      if (activeFiles + reservedFiles + 1 > params.maxFiles) return "file_limit";
+      if (activeBytes + reservedBytes + params.sizeBytes > params.maxBytes) return "byte_limit";
+      tx.set(quotaRef, {
+        activeFiles,
+        activeBytes,
+        reservedFiles: reservedFiles + 1,
+        reservedBytes: reservedBytes + params.sizeBytes,
+        maxFiles: params.maxFiles,
+        maxBytes: params.maxBytes,
+        updatedAtMs: params.nowMs,
+      });
+      tx.set(reservationRef, { sizeBytes: params.sizeBytes, createdAtMs: params.nowMs });
+      return "reserved";
+    });
+  }
+
+  async commitStorageReservation(reservationId: string, record: StoredUploadMetadata): Promise<void> {
+    const quotaRef = this.quotaRef(record.ownerUid);
+    const reservationRef = this.reservationRef(record.ownerUid, reservationId);
+    const uploadRef = this.docRef(record.ownerUid, record.fileId);
+    await this.db.runTransaction(async (tx) => {
+      const [quotaSnap, reservationSnap, uploadSnap] = await Promise.all([
+        tx.get(quotaRef),
+        tx.get(reservationRef),
+        tx.get(uploadRef),
+      ]);
+      if (!quotaSnap.exists || !reservationSnap.exists || uploadSnap.exists) {
+        throw new Error("Upload reservation is no longer valid.");
+      }
+      const quota = quotaSnap.data() || {};
+      const reservation = reservationSnap.data() || {};
+      const reservedBytes = Number(reservation.sizeBytes ?? 0);
+      tx.set(uploadRef, stripUndefined({
+        ...record,
+        createdAtMs: Date.parse(record.createdAt) || Date.now(),
+        expiresAtMs: Date.parse(record.expiresAt) || Date.now(),
+      }));
+      tx.set(quotaRef, {
+        ...quota,
+        activeFiles: Number(quota.activeFiles ?? 0) + 1,
+        activeBytes: Number(quota.activeBytes ?? 0) + record.sizeBytes,
+        reservedFiles: Math.max(0, Number(quota.reservedFiles ?? 0) - 1),
+        reservedBytes: Math.max(0, Number(quota.reservedBytes ?? 0) - reservedBytes),
+        updatedAtMs: Date.now(),
+      });
+      tx.delete(reservationRef);
+    });
+  }
+
+  async releaseStorageReservation(ownerUid: string, reservationId: string): Promise<void> {
+    const quotaRef = this.quotaRef(ownerUid);
+    const reservationRef = this.reservationRef(ownerUid, reservationId);
+    await this.db.runTransaction(async (tx) => {
+      const [quotaSnap, reservationSnap] = await Promise.all([
+        tx.get(quotaRef),
+        tx.get(reservationRef),
+      ]);
+      if (!reservationSnap.exists) return;
+      const quota = quotaSnap.data() || {};
+      const reservation = reservationSnap.data() || {};
+      tx.set(quotaRef, {
+        ...quota,
+        reservedFiles: Math.max(0, Number(quota.reservedFiles ?? 0) - 1),
+        reservedBytes: Math.max(0, Number(quota.reservedBytes ?? 0) - Number(reservation.sizeBytes ?? 0)),
+        updatedAtMs: Date.now(),
+      });
+      tx.delete(reservationRef);
+    });
+  }
+
   async markStatus(
     fileId: string,
     ownerUid: string,
@@ -1104,7 +1223,22 @@ export class FirestoreUploadRepository implements UploadRepository {
       if (!snap.exists) return false;
       const data = snap.data();
       if (!data || data.ownerUid !== ownerUid) return false;
+      const quotaRef = this.quotaRef(ownerUid);
+      const quotaSnap = await tx.get(quotaRef);
+      const quota = quotaSnap.data() || {};
+      const wasCounted = data.status === "active";
+      const shouldCount = status === "active";
       tx.set(ref, { ...data, status, updatedAtMs: Date.now() });
+      if (quotaSnap.exists && wasCounted !== shouldCount) {
+        const delta = shouldCount ? 1 : -1;
+        const byteDelta = shouldCount ? Number(data.sizeBytes ?? 0) : -Number(data.sizeBytes ?? 0);
+        tx.set(quotaRef, {
+          ...quota,
+          activeFiles: Math.max(0, Number(quota.activeFiles ?? 0) + delta),
+          activeBytes: Math.max(0, Number(quota.activeBytes ?? 0) + byteDelta),
+          updatedAtMs: Date.now(),
+        });
+      }
       return true;
     });
   }
@@ -1127,7 +1261,13 @@ export class FirestoreUploadRepository implements UploadRepository {
     maxFiles: number,
     nowMs: number
   ): Promise<UserUploadStorageSummary> {
-    const active = await this.listActiveForOwner(ownerUid, nowMs);
+    const snap = await this.col(ownerUid)
+      .where("status", "==", "active")
+      .limit(1000)
+      .get();
+    const active = snap.docs
+      .map((doc) => doc.data() as unknown as StoredUploadMetadata & { expiresAtMs?: number })
+      .filter((record) => record && record.ownerUid === ownerUid && Date.parse(record.expiresAt) > nowMs);
     const usedBytes = active.reduce((sum, item) => sum + item.sizeBytes, 0);
     return {
       uid: ownerUid,

@@ -228,6 +228,17 @@ export interface UploadRepository {
     nowMs: number
   ): Promise<StoredUploadMetadata | null>;
   saveMetadata(record: StoredUploadMetadata): Promise<void>;
+  reserveStorageQuota(params: {
+    ownerUid: string;
+    reservationId: string;
+    sizeBytes: number;
+    maxBytes: number;
+    maxFiles: number;
+    nowMs: number;
+    initialSummary: UserUploadStorageSummary;
+  }): Promise<"reserved" | "file_limit" | "byte_limit">;
+  commitStorageReservation(reservationId: string, record: StoredUploadMetadata): Promise<void>;
+  releaseStorageReservation(ownerUid: string, reservationId: string): Promise<void>;
   markStatus(
     fileId: string,
     ownerUid: string,

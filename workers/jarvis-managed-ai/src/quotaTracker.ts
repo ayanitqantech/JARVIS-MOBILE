@@ -189,8 +189,9 @@ export type WorkerQuotaReservationHandle =
 
 /**
  * Reserves quota atomically via the SQLite-backed Durable Object when bound
- * (`QUOTA_LEDGER_DO`), falling back transparently to isolate-local tracking
- * when running without Durable Object bindings.
+ * (`QUOTA_LEDGER_DO`). Fails closed when unbound unless the caller explicitly
+ * opts into non-production isolate-local tracking via
+ * `allowIsolateLocalFallback: true`.
  */
 export async function reserveWorkerQuotaDistributed(params: {
   uid: string;
@@ -199,8 +200,12 @@ export async function reserveWorkerQuotaDistributed(params: {
   nowMs?: number;
   reservationId?: string;
   ledgerNamespace?: DistributedQuotaNamespace;
+  allowIsolateLocalFallback?: boolean;
 }): Promise<WorkerQuotaReservationHandle> {
   if (!params.ledgerNamespace) {
+    if (!params.allowIsolateLocalFallback) {
+      throw new Error("Distributed quota ledger binding is unavailable.");
+    }
     const local = reserveWorkerQuota(params);
     if (!local.ok) {
       return { ...local, distributed: false };
@@ -227,6 +232,11 @@ export async function reserveWorkerQuotaDistributed(params: {
       nowMs: params.nowMs ?? Date.now(),
     }),
   });
+  if (!res.ok && res.status !== 429) {
+    // A ledger error is an infrastructure failure, not a quota denial. Fail
+    // closed so the request cannot reach upstream without an active reservation.
+    throw new Error("Quota ledger reservation failed");
+  }
   const payload = (await res.json()) as {
     ok?: boolean;
     reservationId?: string;
@@ -254,21 +264,35 @@ export async function reserveWorkerQuotaDistributed(params: {
     distributed: true,
     commit: async () => {
       if (settled) return;
-      settled = true;
-      await stub.fetch("https://quota-ledger.internal/commit", {
+      const commitRes = await stub.fetch("https://quota-ledger.internal/commit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reservationId: id }),
       });
+      const result = (await commitRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        settled?: boolean;
+      };
+      if (!commitRes.ok || !result.ok || !result.settled) {
+        throw new Error("Quota ledger commit failed");
+      }
+      settled = true;
     },
     release: async () => {
       if (settled) return;
-      settled = true;
-      await stub.fetch("https://quota-ledger.internal/release", {
+      const releaseRes = await stub.fetch("https://quota-ledger.internal/release", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reservationId: id }),
       });
+      const result = (await releaseRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        released?: boolean;
+      };
+      if (!releaseRes.ok || !result.ok || !result.released) {
+        throw new Error("Quota ledger release failed");
+      }
+      settled = true;
     },
   };
 }

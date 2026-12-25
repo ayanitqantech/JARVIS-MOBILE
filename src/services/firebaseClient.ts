@@ -48,15 +48,8 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   authInfo: {
-    userId?: string | null;
-    email?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
   };
 }
 
@@ -65,22 +58,33 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const errorRecord =
+    error && typeof error === "object" ? (error as { name?: unknown; code?: unknown }) : {};
+  const code =
+    typeof errorRecord.code === "string" && /^[a-z0-9._-]{1,64}$/i.test(errorRecord.code)
+      ? errorRecord.code
+      : undefined;
+  const errorName =
+    typeof errorRecord.name === "string" && /^[A-Za-z][A-Za-z0-9]{0,40}$/.test(errorRecord.name)
+      ? errorRecord.name
+      : "FirestoreError";
+  const safePath = path
+    ? path
+        .split("/")
+        .filter((segment) => segment.length > 0)
+        .map((segment, index) => (index % 2 === 1 ? "[redacted]" : segment.replace(/[^A-Za-z0-9_-]/g, "_")))
+        .join("/")
+    : null;
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    // Firebase messages can contain document paths, email addresses, tokens,
+    // and raw backend response details. Keep the stable code/name for support.
+    error: code || errorName,
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
     },
     operationType,
-    path,
+    path: safePath,
   };
   console.error("Firestore Error: ", JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));

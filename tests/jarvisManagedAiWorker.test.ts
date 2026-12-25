@@ -107,6 +107,7 @@ function makeEnv(overrides: Partial<WorkerEnv> = {}): WorkerEnv {
     GROQ_API_KEY: FAKE_GROQ_SECRET,
     FIREBASE_PROJECT_ID: PROJECT_ID,
     ALLOW_ANONYMOUS_USERS: "true",
+    ALLOW_ISOLATE_LOCAL_QUOTA: "true",
     ...overrides,
   };
 }
@@ -497,6 +498,7 @@ test("Worker proxies GET /models dynamically and POST /chat/completions for both
     mockFetch
   );
   assert.equal(jsonChatRes.status, 200);
+  assert.equal(jsonChatRes.headers.get("X-Jarvis-Quota-Mode"), "isolate-local");
   assert.equal(jsonChatRes.headers.get("Access-Control-Allow-Origin"), "app://localhost");
   assert.equal(jwksCalls, 1, "JWKS must be cached across requests");
   assert.equal(capturedUpstreamBody.includes("extra_ignored_field"), false);
@@ -529,6 +531,67 @@ test("Worker proxies GET /models dynamically and POST /chat/completions for both
   assert.ok(streamText.includes("Hello "));
   assert.ok(streamText.includes("world!"));
   assert.ok(streamText.includes("[DONE]"));
+});
+
+test("Worker uses unique server quota reservations for concurrent identical client request IDs", async () => {
+  const token = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ sub: "uid_same_trace_id" }),
+  });
+  const reservationIds: string[] = [];
+  const upstreamRequestIds: string[] = [];
+  const ledgerNamespace = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        const pathname = new URL(typeof input === "string" ? input : input.url).pathname;
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        if (pathname === "/reserve") {
+          reservationIds.push(String(body.reservationId));
+          return Response.json({
+            ok: true,
+            reservationId: body.reservationId,
+            remainingDaily: 100,
+            resetAt: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (pathname === "/rate-check") return Response.json({ allowed: true });
+        return Response.json({ ok: true, settled: true, released: true });
+      },
+    }),
+  } as WorkerEnv["QUOTA_LEDGER_DO"];
+  const mockFetch: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === JWKS_URL) {
+      return Response.json({ keys: [primaryKey.publicJwk] });
+    }
+    if (url === "https://api.groq.com/openai/v1/chat/completions") {
+      upstreamRequestIds.push(new Headers(init?.headers).get("X-Request-Id") || "");
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+  const request = () =>
+    handleWorkerRequest(
+      new Request(`${WORKER_ORIGIN}/chat/completions`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "X-Request-Id": "same-client-request-id-0001",
+        },
+        body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+      }),
+      makeEnv({ QUOTA_LEDGER_DO: ledgerNamespace }),
+      mockFetch
+    );
+
+  const responses = await Promise.all([request(), request()]);
+  assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+  assert.equal(new Set(reservationIds).size, 2);
+  assert.notEqual(reservationIds[0], "same-client-request-id-0001");
+  assert.deepEqual(upstreamRequestIds, ["same-client-request-id-0001", "same-client-request-id-0001"]);
 });
 
 test("Worker validates requests, sanitizes upstream failures, maps upstream 401/403 to 502, forwards 429/404/Retry-After, and enforces rate limits", async () => {
@@ -673,4 +736,193 @@ test("Worker validates requests, sanitizes upstream failures, maps upstream 401/
     mockFetch
   );
   assert.equal(wrongMethod.status, 405);
+});
+
+test("Worker fails closed with structured 503 when QUOTA_LEDGER_DO is unbound without explicit opt-in", async () => {
+  const token = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ sub: "uid_fail_closed" }),
+  });
+  let upstreamCalled = false;
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url === JWKS_URL) {
+      return Response.json({ keys: [primaryKey.publicJwk] });
+    }
+    upstreamCalled = true;
+    return Response.json({ data: [] });
+  };
+
+  for (const req of [
+    new Request(`${WORKER_ORIGIN}/models`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+        "X-Request-Id": "req_fail_closed_models",
+      },
+    }),
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+        "Content-Type": "application/json",
+        "X-Request-Id": "req_fail_closed_chat",
+      },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+  ]) {
+    const res = await handleWorkerRequest(
+      req,
+      makeEnv({ QUOTA_LEDGER_DO: undefined, ALLOW_ISOLATE_LOCAL_QUOTA: undefined }),
+      mockFetch
+    );
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("Access-Control-Allow-Origin"), "https://localhost");
+    assert.equal(res.headers.get("X-Jarvis-Quota-Mode"), "unavailable");
+    assert.equal(res.headers.get("X-Request-Id"), req.headers.get("X-Request-Id"));
+    const body = (await res.json()) as { code?: string; requestId?: string };
+    assert.equal(body.code, "quota_unavailable");
+    assert.equal(body.requestId, req.headers.get("X-Request-Id"));
+  }
+  assert.equal(upstreamCalled, false);
+});
+
+test("Worker handles DO /reserve failure with structured 503 and preserves upstream responses on settlement errors", async () => {
+  const token = await signJwt({
+    privateKey: primaryKey.privateKey,
+    kid: "kid-primary-1",
+    claims: makeBaseClaims({ sub: "uid_settlement_faults" }),
+  });
+
+  // 1. DO /reserve returns 500 -> structured JSON 503 with CORS + requestId
+  let upstreamCalled = false;
+  const failingReserveDo = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: async (input: string | Request) => {
+        const pathname = new URL(typeof input === "string" ? input : input.url).pathname;
+        if (pathname === "/rate-check") return Response.json({ allowed: true });
+        if (pathname === "/reserve") return Response.json({ ok: false }, { status: 500 });
+        return Response.json({ ok: true });
+      },
+    }),
+  } as WorkerEnv["QUOTA_LEDGER_DO"];
+  const reserveFailRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+        "Content-Type": "application/json",
+        "X-Request-Id": "req_reserve_fail_01",
+      },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv({ QUOTA_LEDGER_DO: failingReserveDo, ALLOW_ISOLATE_LOCAL_QUOTA: undefined }),
+    async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === JWKS_URL) return Response.json({ keys: [primaryKey.publicJwk] });
+      upstreamCalled = true;
+      return Response.json({ choices: [{ message: { role: "assistant", content: "nope" } }] });
+    }
+  );
+  assert.equal(reserveFailRes.status, 503);
+  assert.equal(reserveFailRes.headers.get("Access-Control-Allow-Origin"), "https://localhost");
+  assert.equal(reserveFailRes.headers.get("X-Request-Id"), "req_reserve_fail_01");
+  assert.equal(((await reserveFailRes.json()) as { code?: string }).code, "quota_unavailable");
+  assert.equal(upstreamCalled, false);
+
+  // 2. Upstream 429 + failing /release -> release called ONCE, upstream 429 + Retry-After preserved
+  let releaseCalls = 0;
+  const failingReleaseDo = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        const pathname = new URL(typeof input === "string" ? input : input.url).pathname;
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        if (pathname === "/rate-check") return Response.json({ allowed: true });
+        if (pathname === "/reserve") {
+          return Response.json({ ok: true, reservationId: body.reservationId, remainingDaily: 5, resetAt: "2026-01-01T00:00:00.000Z" });
+        }
+        if (pathname === "/release") {
+          releaseCalls += 1;
+          return Response.json({ ok: false, released: false }, { status: 500 });
+        }
+        return Response.json({ ok: true, settled: true });
+      },
+    }),
+  } as WorkerEnv["QUOTA_LEDGER_DO"];
+  const releaseFailRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+        "Content-Type": "application/json",
+        "X-Request-Id": "req_release_fail_01",
+      },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv({ QUOTA_LEDGER_DO: failingReleaseDo }),
+    async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === JWKS_URL) return Response.json({ keys: [primaryKey.publicJwk] });
+      return Response.json({ error: { message: "Rate limited" } }, { status: 429, headers: { "Retry-After": "9" } });
+    }
+  );
+  assert.equal(releaseFailRes.status, 429);
+  assert.equal(releaseFailRes.headers.get("Retry-After"), "9");
+  assert.equal(releaseCalls, 1);
+
+  // 3. Upstream 200 + failing /commit -> release NOT called, upstream 200 preserved
+  let commitCalls = 0;
+  let releaseAfterOkCalls = 0;
+  const failingCommitDo = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        const pathname = new URL(typeof input === "string" ? input : input.url).pathname;
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        if (pathname === "/rate-check") return Response.json({ allowed: true });
+        if (pathname === "/reserve") {
+          return Response.json({ ok: true, reservationId: body.reservationId, remainingDaily: 5, resetAt: "2026-01-01T00:00:00.000Z" });
+        }
+        if (pathname === "/commit") {
+          commitCalls += 1;
+          return Response.json({ ok: false, settled: false }, { status: 500 });
+        }
+        if (pathname === "/release") {
+          releaseAfterOkCalls += 1;
+          return Response.json({ ok: true, released: true });
+        }
+        return Response.json({ ok: true });
+      },
+    }),
+  } as WorkerEnv["QUOTA_LEDGER_DO"];
+  const commitFailRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+        "Content-Type": "application/json",
+        "X-Request-Id": "req_commit_fail_01",
+      },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv({ QUOTA_LEDGER_DO: failingCommitDo }),
+    async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === JWKS_URL) return Response.json({ keys: [primaryKey.publicJwk] });
+      return Response.json({ choices: [{ message: { role: "assistant", content: "upstream-ok" } }] });
+    }
+  );
+  assert.equal(commitFailRes.status, 200);
+  assert.equal(commitCalls, 1);
+  assert.equal(releaseAfterOkCalls, 0);
+  const okBody = (await commitFailRes.json()) as { choices: Array<{ message: { content: string } }> };
+  assert.equal(okBody.choices[0].message.content, "upstream-ok");
 });
