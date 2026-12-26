@@ -71,8 +71,19 @@ export function formatAuthError(
       return "Please enter a valid email address.";
     case "auth/user-not-found":
     case "auth/wrong-password":
-    case "auth/invalid-credential":
       return "Incorrect email or password.";
+    case "auth/invalid-credential":
+      return context === "google" || context === "upgrade"
+        ? "Google Sign-In credential could not be verified. Please try again."
+        : "Incorrect email or password.";
+    case "jarvis/google-no-credential":
+      return error instanceof Error
+        ? error.message
+        : "No Google account is available on this device. Add a Google account in device settings and try again.";
+    case "jarvis/google-auth-failed":
+      return error instanceof Error
+        ? error.message
+        : "Google Sign-In failed. Please try again.";
     case "auth/email-already-in-use":
     case "auth/credential-already-in-use":
       return context === "upgrade"

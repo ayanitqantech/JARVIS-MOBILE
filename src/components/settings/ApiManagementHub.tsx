@@ -1793,7 +1793,9 @@ export function ApiManagementHub({
                         >
                           {key === "stt" || key === "tts" ? (
                             <option value="device">Device Native Speech</option>
-                          ) : null}
+                          ) : (
+                            <option value="auto">Auto (Configured Providers)</option>
+                          )}
                           {instances
                             .filter((i) => i.enabled && i.capabilities[key])
                             .map((i) => (

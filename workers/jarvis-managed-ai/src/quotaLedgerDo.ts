@@ -41,6 +41,7 @@ export interface DurableObjectNamespaceLike {
 }
 
 const STALE_RESERVATION_TTL_MS = 5 * 60 * 1000;
+const SETTLED_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export class QuotaLedgerDurableObject {
   private readonly storage: DurableObjectStorageLike;
@@ -78,6 +79,15 @@ export class QuotaLedgerDurableObject {
       )
     `);
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS quota_settled (
+        reservation_id TEXT PRIMARY KEY,
+        outcome TEXT NOT NULL,
+        date_key TEXT NOT NULL,
+        month_key TEXT NOT NULL,
+        settled_at_ms INTEGER NOT NULL
+      )
+    `);
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS rate_hits (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         route_key TEXT NOT NULL,
@@ -85,6 +95,40 @@ export class QuotaLedgerDurableObject {
       )
     `);
     this.initialized = true;
+  }
+
+  private readSettled(
+    reservationId: string
+  ): { outcome: string; date_key: string; month_key: string } | null {
+    const rows = this.sql
+      .exec(
+        "SELECT outcome, date_key, month_key FROM quota_settled WHERE reservation_id = ?",
+        reservationId
+      )
+      .toArray();
+    if (!rows[0]) return null;
+    return {
+      outcome: String(rows[0].outcome),
+      date_key: String(rows[0].date_key),
+      month_key: String(rows[0].month_key),
+    };
+  }
+
+  private recordSettled(
+    reservationId: string,
+    outcome: "committed" | "released" | "reconciled_stale",
+    dateKey: string,
+    monthKey: string,
+    nowMs: number
+  ): void {
+    this.sql.exec(
+      "INSERT INTO quota_settled (reservation_id, outcome, date_key, month_key, settled_at_ms) VALUES (?, ?, ?, ?, ?)",
+      reservationId,
+      outcome,
+      dateKey,
+      monthKey,
+      nowMs
+    );
   }
 
   private readUsed(scope: "daily" | "monthly", bucketKey: string): number {
@@ -110,9 +154,32 @@ export class QuotaLedgerDurableObject {
     );
   }
 
-  private pruneStaleReservations(nowMs: number): void {
+  /**
+   * Reconciles expired in-flight reservations by charging their original UTC
+   * bucket and recording `reconciled_stale` in `quota_settled` instead of
+   * silently dropping potentially billable upstream usage. Late `/commit`
+   * retries recognize the settled entry and return 200 without double-charging.
+   */
+  private reconcileStaleReservations(nowMs: number): number {
     const cutoff = nowMs - STALE_RESERVATION_TTL_MS;
-    this.sql.exec("DELETE FROM quota_inflight WHERE created_at_ms < ?", cutoff);
+    const staleRows = this.sql
+      .exec(
+        "DELETE FROM quota_inflight WHERE created_at_ms < ? RETURNING reservation_id, date_key, month_key",
+        cutoff
+      )
+      .toArray();
+    for (const row of staleRows) {
+      const reservationId = String(row.reservation_id);
+      const dateKey = String(row.date_key);
+      const monthKey = String(row.month_key);
+      if (this.readSettled(reservationId)) continue;
+      this.incrementUsed("daily", dateKey, 1);
+      this.incrementUsed("monthly", monthKey, 1);
+      this.recordSettled(reservationId, "reconciled_stale", dateKey, monthKey, nowMs);
+    }
+    const settledCutoff = nowMs - SETTLED_RETENTION_MS;
+    this.sql.exec("DELETE FROM quota_settled WHERE settled_at_ms < ?", settledCutoff);
+    return staleRows.length;
   }
 
   private handleReserve(body: {
@@ -137,12 +204,12 @@ export class QuotaLedgerDurableObject {
         : `res_${crypto.randomUUID()}`;
 
     return this.runInTransaction(() => {
-      this.pruneStaleReservations(nowMs);
+      this.reconcileStaleReservations(nowMs);
       const bucket = getWorkerUtcBucket(nowMs);
       const existing = this.sql
         .exec("SELECT reservation_id FROM quota_inflight WHERE reservation_id = ?", reservationId)
         .toArray();
-      if (existing.length > 0) {
+      if (existing.length > 0 || this.readSettled(reservationId)) {
         return Response.json(
           { ok: false, error: "reservation_id_conflict" },
           { status: 409 }
@@ -210,16 +277,36 @@ export class QuotaLedgerDurableObject {
     });
   }
 
-  private handleCommit(body: { reservationId?: unknown }): Response {
+  private handleCommit(body: { reservationId?: unknown; nowMs?: unknown }): Response {
     const reservationId =
       typeof body.reservationId === "string" ? body.reservationId.trim() : "";
     if (!reservationId) {
       return Response.json({ ok: false, error: "reservationId required" }, { status: 400 });
     }
+    const nowMs =
+      typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
     // Cloudflare SQLite DOs forbid raw SQL BEGIN/COMMIT/ROLLBACK; wrap the
-    // DELETE + bucket increments in storage.transactionSync so any failure
-    // rolls back all mutations atomically.
+    // DELETE + bucket increments + settled marker in storage.transactionSync
+    // so any failure rolls back all mutations atomically.
     return this.runInTransaction(() => {
+      const prior = this.readSettled(reservationId);
+      if (prior) {
+        if (prior.outcome === "released") {
+          return Response.json(
+            { ok: false, settled: false, error: "reservation_already_released" },
+            { status: 409 }
+          );
+        }
+        return Response.json({
+          ok: true,
+          settled: true,
+          duplicate: true,
+          outcome: prior.outcome,
+          dateKey: prior.date_key,
+          monthKey: prior.month_key,
+        });
+      }
+
       const deletedRows = this.sql
         .exec(
           "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING date_key, month_key",
@@ -238,30 +325,52 @@ export class QuotaLedgerDurableObject {
       const monthKey = String(row.month_key);
       this.incrementUsed("daily", dateKey, 1);
       this.incrementUsed("monthly", monthKey, 1);
-      return Response.json({ ok: true, settled: true, dateKey, monthKey });
+      this.recordSettled(reservationId, "committed", dateKey, monthKey, nowMs);
+      return Response.json({ ok: true, settled: true, duplicate: false, outcome: "committed", dateKey, monthKey });
     });
   }
 
-  private handleRelease(body: { reservationId?: unknown }): Response {
+  private handleRelease(body: { reservationId?: unknown; nowMs?: unknown }): Response {
     const reservationId =
       typeof body.reservationId === "string" ? body.reservationId.trim() : "";
     if (!reservationId) {
       return Response.json({ ok: false, error: "reservationId required" }, { status: 400 });
     }
+    const nowMs =
+      typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
     return this.runInTransaction(() => {
+      const prior = this.readSettled(reservationId);
+      if (prior) {
+        if (prior.outcome === "released") {
+          return Response.json({ ok: true, released: true, duplicate: true });
+        }
+        return Response.json(
+          { ok: false, released: false, error: "reservation_already_settled" },
+          { status: 409 }
+        );
+      }
+
       const deletedRows = this.sql
         .exec(
-          "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING reservation_id",
+          "DELETE FROM quota_inflight WHERE reservation_id = ? RETURNING date_key, month_key",
           reservationId
         )
         .toArray();
-      if (!deletedRows[0]) {
+      const row = deletedRows[0];
+      if (!row) {
         return Response.json(
           { ok: false, released: false, error: "reservation_not_found" },
           { status: 404 }
         );
       }
-      return Response.json({ ok: true, released: true });
+      this.recordSettled(
+        reservationId,
+        "released",
+        String(row.date_key),
+        String(row.month_key),
+        nowMs
+      );
+      return Response.json({ ok: true, released: true, duplicate: false });
     });
   }
 

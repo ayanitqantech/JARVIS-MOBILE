@@ -877,9 +877,10 @@ test("Worker handles DO /reserve failure with structured 503 and preserves upstr
   assert.equal(releaseFailRes.headers.get("Retry-After"), "9");
   assert.equal(releaseCalls, 1);
 
-  // 3. Upstream 200 + failing /commit -> release NOT called, upstream 200 preserved
+  // 3. Upstream 200 + repeatedly failing /commit -> bounded retries (3) + background retry if ctx.waitUntil provided, release NOT called, upstream 200 preserved
   let commitCalls = 0;
   let releaseAfterOkCalls = 0;
+  const bgPromises: Promise<unknown>[] = [];
   const failingCommitDo = {
     idFromName: (name: string) => name,
     get: () => ({
@@ -918,11 +919,55 @@ test("Worker handles DO /reserve failure with structured 503 and preserves upstr
       const url = typeof input === "string" ? input : input.toString();
       if (url === JWKS_URL) return Response.json({ keys: [primaryKey.publicJwk] });
       return Response.json({ choices: [{ message: { role: "assistant", content: "upstream-ok" } }] });
-    }
+    },
+    { waitUntil: (p) => bgPromises.push(p) }
   );
+  await Promise.allSettled(bgPromises);
   assert.equal(commitFailRes.status, 200);
-  assert.equal(commitCalls, 1);
+  assert.equal(commitCalls, 4, "3 synchronous attempts + 1 background waitUntil attempt");
   assert.equal(releaseAfterOkCalls, 0);
   const okBody = (await commitFailRes.json()) as { choices: Array<{ message: { content: string } }> };
   assert.equal(okBody.choices[0].message.content, "upstream-ok");
+
+  // 4. Transient /commit failure succeeds on retry (attempt 2)
+  let transientCommitCalls = 0;
+  const transientCommitDo = {
+    idFromName: (name: string) => name,
+    get: () => ({
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        const pathname = new URL(typeof input === "string" ? input : input.url).pathname;
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        if (pathname === "/rate-check") return Response.json({ allowed: true });
+        if (pathname === "/reserve") {
+          return Response.json({ ok: true, reservationId: body.reservationId, remainingDaily: 5, resetAt: "2026-01-01T00:00:00.000Z" });
+        }
+        if (pathname === "/commit") {
+          transientCommitCalls += 1;
+          if (transientCommitCalls === 1) return Response.json({ ok: false, settled: false }, { status: 500 });
+          return Response.json({ ok: true, settled: true });
+        }
+        return Response.json({ ok: true, released: true });
+      },
+    }),
+  } as WorkerEnv["QUOTA_LEDGER_DO"];
+  const transientRes = await handleWorkerRequest(
+    new Request(`${WORKER_ORIGIN}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Origin: "https://localhost",
+        "Content-Type": "application/json",
+        "X-Request-Id": "req_commit_transient_01",
+      },
+      body: JSON.stringify({ model: "m-1", messages: [{ role: "user", content: "hi" }] }),
+    }),
+    makeEnv({ QUOTA_LEDGER_DO: transientCommitDo }),
+    async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === JWKS_URL) return Response.json({ keys: [primaryKey.publicJwk] });
+      return Response.json({ choices: [{ message: { role: "assistant", content: "retry-ok" } }] });
+    }
+  );
+  assert.equal(transientRes.status, 200);
+  assert.equal(transientCommitCalls, 2);
 });

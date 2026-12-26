@@ -232,8 +232,9 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
       const gemRes = await executeUniversalTextCapability({
         uid: UID,
         capability: "chat",
-        messages: [{ role: "user", content: "Back to Gemini default" }],
+        messages: [{ role: "user", content: "Explicit Gemini route" }],
         systemInstruction: "Be concise.",
+        overrideInstanceId: "gemini",
       });
       assert.equal(gemRes.instanceId, "gemini");
       assert.equal(geminiCalled, true);

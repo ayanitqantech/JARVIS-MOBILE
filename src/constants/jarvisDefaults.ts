@@ -157,15 +157,13 @@ export const DEFAULT_IMAGE_FILE_SETTINGS: ImageFileSettings = {
 
 export const DEFAULT_CAPABILITY_DEFAULTS: CapabilityDefaultsMap = {
   chat: {
-    providerInstanceId: "gemini",
+    providerInstanceId: "auto",
     modelId: "",
-    protocol: "gemini_direct",
     allowFallback: false,
   },
   reasoning: {
-    providerInstanceId: "gemini",
+    providerInstanceId: "auto",
     modelId: "",
-    protocol: "gemini_direct",
     allowFallback: false,
   },
   image_generation: {
@@ -176,9 +174,8 @@ export const DEFAULT_CAPABILITY_DEFAULTS: CapabilityDefaultsMap = {
     strictFreeOnly: true,
   },
   vision: {
-    providerInstanceId: "gemini",
+    providerInstanceId: "auto",
     modelId: "",
-    protocol: "gemini_direct",
     allowFallback: false,
   },
   stt: {
@@ -192,15 +189,13 @@ export const DEFAULT_CAPABILITY_DEFAULTS: CapabilityDefaultsMap = {
     allowFallback: true,
   },
   video: {
-    providerInstanceId: "gemini",
+    providerInstanceId: "auto",
     modelId: "",
-    protocol: "gemini_direct",
     allowFallback: false,
   },
   embeddings: {
-    providerInstanceId: "openai",
+    providerInstanceId: "auto",
     modelId: "",
-    protocol: "openai_chat",
     allowFallback: false,
   },
 };

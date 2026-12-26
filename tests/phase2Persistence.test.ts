@@ -47,6 +47,10 @@ function createInMemorySqlStorage(options?: {
     string,
     { reservation_id: string; date_key: string; month_key: string; created_at_ms: number }
   >();
+  let settled = new Map<
+    string,
+    { reservation_id: string; outcome: string; date_key: string; month_key: string; settled_at_ms: number }
+  >();
   let nextHitId = 1;
   let rateHits: Array<{ id: number; route_key: string; ts_ms: number }> = [];
   let bucketInsertCalls = 0;
@@ -56,6 +60,34 @@ function createInMemorySqlStorage(options?: {
     exec(query: string, ...bindings: unknown[]) {
       const q = query.replace(/\s+/g, " ").trim();
       if (q.startsWith("CREATE TABLE")) {
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("SELECT outcome, date_key, month_key FROM quota_settled WHERE reservation_id = ?")) {
+        const row = settled.get(String(bindings[0]));
+        return {
+          toArray: () =>
+            row
+              ? [{ outcome: row.outcome, date_key: row.date_key, month_key: row.month_key }]
+              : [],
+        };
+      }
+      if (q.startsWith("INSERT INTO quota_settled")) {
+        const reservation_id = String(bindings[0]);
+        if (settled.has(reservation_id)) throw new Error("UNIQUE constraint failed");
+        settled.set(reservation_id, {
+          reservation_id,
+          outcome: String(bindings[1]),
+          date_key: String(bindings[2]),
+          month_key: String(bindings[3]),
+          settled_at_ms: Number(bindings[4]),
+        });
+        return { toArray: () => [] };
+      }
+      if (q.startsWith("DELETE FROM quota_settled WHERE settled_at_ms < ?")) {
+        const cutoff = Number(bindings[0]);
+        for (const [id, row] of settled.entries()) {
+          if (row.settled_at_ms < cutoff) settled.delete(id);
+        }
         return { toArray: () => [] };
       }
       if (q.startsWith("SELECT used_count FROM quota_buckets")) {
@@ -74,6 +106,25 @@ function createInMemorySqlStorage(options?: {
         const delta = Number(bindings[2]);
         buckets.set(key, (buckets.get(key) || 0) + delta);
         return { toArray: () => [] };
+      }
+      if (
+        q.startsWith(
+          "DELETE FROM quota_inflight WHERE created_at_ms < ? RETURNING reservation_id, date_key, month_key"
+        )
+      ) {
+        const cutoff = Number(bindings[0]);
+        const removed: Array<Record<string, unknown>> = [];
+        for (const [id, row] of inflight.entries()) {
+          if (row.created_at_ms < cutoff) {
+            inflight.delete(id);
+            removed.push({
+              reservation_id: row.reservation_id,
+              date_key: row.date_key,
+              month_key: row.month_key,
+            });
+          }
+        }
+        return { toArray: () => removed };
       }
       if (q.startsWith("DELETE FROM quota_inflight WHERE created_at_ms < ?")) {
         const cutoff = Number(bindings[0]);
@@ -184,6 +235,7 @@ function createInMemorySqlStorage(options?: {
     transactionSync<T>(callback: () => T): T {
       const prevBuckets = new Map(buckets);
       const prevInflight = new Map(inflight);
+      const prevSettled = new Map(settled);
       const prevRateHits = rateHits.map((hit) => ({ ...hit }));
       const prevNextHitId = nextHitId;
       try {
@@ -191,6 +243,7 @@ function createInMemorySqlStorage(options?: {
       } catch (err) {
         buckets = prevBuckets;
         inflight = prevInflight;
+        settled = prevSettled;
         rateHits = prevRateHits;
         nextHitId = prevNextHitId;
         throw err;
@@ -803,7 +856,7 @@ describe("Phase 2 — Cloudflare Worker SQLite Durable Object Quota Ledger", () 
     );
     assert.equal(committed.status, 200);
 
-    // Repeating commit or release on an absent reservation returns 404.
+    // Repeating commit on an already-committed reservation is idempotent (200 duplicate: true) and does NOT double-charge.
     const repeatCommit = await ledger.fetch(
       new Request("https://quota-ledger.internal/commit", {
         method: "POST",
@@ -811,7 +864,24 @@ describe("Phase 2 — Cloudflare Worker SQLite Durable Object Quota Ledger", () 
         body: JSON.stringify({ reservationId: "same-reservation-id" }),
       })
     );
-    assert.equal(repeatCommit.status, 404);
+    assert.equal(repeatCommit.status, 200);
+    const repeatBody = (await repeatCommit.json()) as { ok?: boolean; settled?: boolean; duplicate?: boolean };
+    assert.equal(repeatBody.ok, true);
+    assert.equal(repeatBody.settled, true);
+    assert.equal(repeatBody.duplicate, true);
+    assert.equal(storage.getState().buckets.get("daily::2026-06-10"), 1);
+    assert.equal(storage.getState().buckets.get("monthly::2026-06"), 1);
+
+    // Releasing an already-committed reservation returns 409.
+    const releaseAfterCommit = await ledger.fetch(
+      new Request("https://quota-ledger.internal/release", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "same-reservation-id" }),
+      })
+    );
+    assert.equal(releaseAfterCommit.status, 409);
+
     const missingRelease = await ledger.fetch(
       new Request("https://quota-ledger.internal/release", {
         method: "POST",
@@ -820,6 +890,49 @@ describe("Phase 2 — Cloudflare Worker SQLite Durable Object Quota Ledger", () 
       })
     );
     assert.equal(missingRelease.status, 404);
+  });
+
+  it("reconciles stale in-flight reservations by charging once instead of silently dropping usage", async () => {
+    const storage = createInMemorySqlStorage();
+    const ledger = new QuotaLedgerDurableObject({ storage });
+    const t0 = Date.UTC(2026, 5, 10, 12, 0, 0);
+    const afterTtl = t0 + 6 * 60 * 1000;
+
+    // Simulate a Worker that reserved quota, got upstream 200, and crashed before /commit completed.
+    const r1 = await ledger.fetch(
+      new Request("https://quota-ledger.internal/reserve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "stale_crash_res", dailyLimit: 5, monthlyLimit: 5, nowMs: t0 }),
+      })
+    );
+    assert.equal(r1.status, 200);
+    assert.equal(storage.getState().buckets.size, 0);
+
+    // Next reservation past TTL triggers reconciliation -> charges stale_crash_res once.
+    const r2 = await ledger.fetch(
+      new Request("https://quota-ledger.internal/reserve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "next_res", dailyLimit: 5, monthlyLimit: 5, nowMs: afterTtl }),
+      })
+    );
+    assert.equal(r2.status, 200);
+    assert.equal(storage.getState().inflight.has("stale_crash_res"), false);
+    assert.equal(storage.getState().buckets.get("daily::2026-06-10"), 1);
+    assert.equal(storage.getState().buckets.get("monthly::2026-06"), 1);
+
+    // A late /commit retry for stale_crash_res succeeds idempotently WITHOUT double-charging.
+    const lateCommit = await ledger.fetch(
+      new Request("https://quota-ledger.internal/commit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reservationId: "stale_crash_res", nowMs: afterTtl + 1000 }),
+      })
+    );
+    assert.equal(lateCommit.status, 200);
+    assert.equal(storage.getState().buckets.get("daily::2026-06-10"), 1);
+    assert.equal(storage.getState().buckets.get("monthly::2026-06"), 1);
   });
 
   it("rolls back commit atomically on partial SQLite failure and scopes rate-hit pruning per route", async () => {

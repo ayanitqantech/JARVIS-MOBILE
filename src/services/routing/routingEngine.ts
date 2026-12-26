@@ -59,13 +59,13 @@ export interface RoutingPreferences {
 }
 
 export const DEFAULT_ROUTING_PREFERENCES: RoutingPreferences = {
-  defaultGatewayId: "openrouter",
+  defaultGatewayId: null,
   gatewayPriorityOrder: ["openrouter", "kilo_gateway", "omniroute"],
   directProviderFallbackOrder: [
     "groq",
-    "gemini",
     "openai",
     "anthropic",
+    "gemini",
     "deepseek",
     "xai",
   ],

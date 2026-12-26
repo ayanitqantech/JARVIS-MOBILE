@@ -1114,6 +1114,55 @@ export async function ensureUniversalProvidersInitialized(
   return allInstances;
 }
 
+export function isAutoProviderSelection(instanceId?: string | null): boolean {
+  if (!instanceId) return true;
+  const normalized = instanceId.trim().toLowerCase();
+  return normalized === "" || normalized === "auto";
+}
+
+export function hasUsableProviderCredential(inst: UniversalProviderInstance): boolean {
+  if (inst.providerType === "cloudflare") {
+    return Array.isArray(inst.keySlots) && inst.keySlots.some((s) => s.enabled && s.hasKey);
+  }
+  if (!inst.requiresApiKey) return true;
+  return Array.isArray(inst.keySlots) && inst.keySlots.some((s) => s.enabled && s.hasKey);
+}
+
+/**
+ * Computes the ordered list of configured, enabled, and capable providers
+ * for Auto mode without assuming Gemini (or any single provider) exists.
+ */
+export function resolveEligibleAutoProviders(params: {
+  uid: string;
+  instances: UniversalProviderInstance[];
+  capability: "chat" | "reasoning" | "vision" | "document_analysis" | "video";
+  capKey: UniversalCapabilityKey;
+  strictFreeOnly?: boolean;
+}): UniversalProviderInstance[] {
+  const routingPrefs = getRoutingPreferences(params.uid);
+  return buildOrderedRoutingCandidates({
+    uid: params.uid,
+    instances: params.instances,
+    prefs: routingPrefs,
+    filterEligible: (inst) => {
+      if (!inst.enabled) return false;
+      if (!isTextCapabilitySupportedByInstance(inst, params.capKey, params.capability)) {
+        return false;
+      }
+      if (!hasUsableProviderCredential(inst)) return false;
+      if (params.strictFreeOnly) {
+        const freeModels = filterModelsByCapability(
+          getMergedModelsForInstance(params.uid, inst),
+          params.capKey,
+          { freeOnly: true }
+        );
+        return freeModels.length > 0;
+      }
+      return true;
+    },
+  });
+}
+
 export function getUniversalProvidersSnapshotSync(
   uid: string
 ): UniversalProviderInstance[] {
@@ -1490,7 +1539,7 @@ export async function deleteUniversalProviderInstance(
     (cap) => {
       if (caps[cap].providerInstanceId === instanceId) {
         patch[cap] = {
-          providerInstanceId: "gemini",
+          providerInstanceId: cap === "tts" || cap === "stt" ? "device" : "auto",
           modelId: "",
           allowFallback: true,
         };
@@ -1591,6 +1640,30 @@ export async function saveProviderKeySlot(
   inst.updatedAtMs = Date.now();
   list[idx] = inst;
   saveStoredUniversalProviders(uid, list);
+
+  // Auto-heal legacy hardcoded "gemini" defaults when another provider is configured
+  // and Gemini itself has no usable key, so users who connected Groq/Kilo are never
+  // blocked by an unconfigured Gemini default.
+  if (anyEnabledKey && inst.instanceId !== "gemini" && inst.capabilities.chat) {
+    const geminiInst = list.find((p) => p.instanceId === "gemini");
+    const geminiConfigured = geminiInst ? hasUsableProviderCredential(geminiInst) : false;
+    if (!geminiConfigured) {
+      const caps = getCapabilityDefaults(uid);
+      const capPatch: Partial<CapabilityDefaultsMap> = {};
+      (["chat", "reasoning", "vision", "video"] as const).forEach((cap) => {
+        if (caps[cap].providerInstanceId === "gemini") {
+          capPatch[cap] = {
+            providerInstanceId: "auto",
+            modelId: "",
+            allowFallback: false,
+          };
+        }
+      });
+      if (Object.keys(capPatch).length > 0) {
+        saveCapabilityDefaults(uid, capPatch);
+      }
+    }
+  }
   return inst;
 }
 
@@ -2404,8 +2477,84 @@ export async function executeUniversalTextCapability(params: {
           : "chat";
 
   const binding = capDefaults[capKey] || capDefaults.chat;
-  const primaryInstanceId = overrideInstanceId || binding.providerInstanceId;
+  const rawPrimaryInstanceId = overrideInstanceId || binding.providerInstanceId;
   const strictFreeOnly = Boolean(binding.strictFreeOnly) && !overrideInstanceId;
+  const routingPrefs = getRoutingPreferences(uid);
+  const isManualProvider = Boolean(overrideInstanceId && !isAutoProviderSelection(overrideInstanceId));
+
+  // Auto mode is completely provider-independent: discover eligible configured
+  // providers dynamically and NEVER assume Gemini is configured or first.
+  const isAutoProvider =
+    isAutoProviderSelection(rawPrimaryInstanceId);
+
+  let targetChain: UniversalProviderInstance[];
+  let primaryInst: UniversalProviderInstance;
+
+  if (isAutoProvider) {
+    const eligible = resolveEligibleAutoProviders({
+      uid,
+      instances,
+      capability,
+      capKey,
+      strictFreeOnly,
+    });
+    if (eligible.length === 0) {
+      const capLabel = capability.replace("_", " ");
+      throw new ProviderRequestError(
+        `No AI provider is configured for ${capLabel}. Add an API key for Groq, Kilo Gateway, OpenRouter, Gemini, or another supported provider in Settings > AI Providers & Models.`,
+        { errorType: "auth", statusCode: 401 }
+      );
+    }
+    targetChain =
+      binding.allowFallback && routingPrefs.autoFailoverEnabled
+        ? eligible
+        : [eligible[0]];
+    primaryInst = targetChain[0];
+  } else {
+    const foundPrimary = instances.find((p) => p.instanceId === rawPrimaryInstanceId);
+    if (!foundPrimary) {
+      throw new ProviderRequestError(
+        `Configured provider "${rawPrimaryInstanceId}" was not found. Select a valid provider in Settings > AI Providers & Models.`,
+        { errorType: "unsupported", statusCode: 400 }
+      );
+    }
+    primaryInst = foundPrimary;
+
+    // Never silently switch providers when the user manually selected one.
+    const shouldBuildFailoverChain =
+      !isManualProvider && routingPrefs.autoFailoverEnabled && binding.allowFallback;
+
+    const orderedCandidates = shouldBuildFailoverChain
+      ? buildOrderedRoutingCandidates({
+          uid,
+          instances,
+          primaryInstanceId: primaryInst.instanceId,
+          prefs: routingPrefs,
+          filterEligible: (inst) => {
+            if (!isTextCapabilitySupportedByInstance(inst, capKey, capability)) return false;
+            if (!hasUsableProviderCredential(inst)) return false;
+            if (strictFreeOnly) {
+              const freeModels = filterModelsByCapability(
+                getMergedModelsForInstance(uid, inst),
+                capKey,
+                { freeOnly: true }
+              );
+              return freeModels.length > 0;
+            }
+            return true;
+          },
+        })
+      : [primaryInst];
+
+    targetChain = orderedCandidates.length > 0 ? orderedCandidates : [primaryInst];
+  }
+
+  const trimmedOverrideModel = overrideModelId?.trim() || "";
+  const effectiveRequestedModel =
+    trimmedOverrideModel ||
+    (!overrideInstanceId || overrideInstanceId === binding.providerInstanceId
+      ? binding.modelId
+      : "");
 
   const requiredContextTokens = estimateRequiredContextTokens(
     messages,
@@ -2855,48 +3004,7 @@ export async function executeUniversalTextCapability(params: {
     throw lastSlotError || new Error(`${inst.displayName} failed.`);
   };
 
-  const primaryInst = instances.find((p) => p.instanceId === primaryInstanceId);
-  if (!primaryInst) {
-    throw new Error(`Configured provider "${primaryInstanceId}" was not found.`);
-  }
-
-  const routingPrefs = getRoutingPreferences(uid);
-  const trimmedOverrideModel = overrideModelId?.trim() || "";
-  const effectiveRequestedModel =
-    trimmedOverrideModel ||
-    (!overrideInstanceId || overrideInstanceId === binding.providerInstanceId
-      ? binding.modelId
-      : "");
-
-  const shouldBuildFailoverChain =
-    !overrideInstanceId && routingPrefs.autoFailoverEnabled && binding.allowFallback;
-
-  const orderedCandidates = shouldBuildFailoverChain
-    ? buildOrderedRoutingCandidates({
-        uid,
-        instances,
-        primaryInstanceId: primaryInst.instanceId,
-        prefs: routingPrefs,
-        filterEligible: (inst) => {
-          if (!inst.capabilities[capKey]) return false;
-          if (inst.requiresApiKey && !inst.keySlots.some((s) => s.enabled && s.hasKey)) {
-            return false;
-          }
-          if (strictFreeOnly) {
-            const freeModels = filterModelsByCapability(
-              getMergedModelsForInstance(uid, inst),
-              capKey,
-              { freeOnly: true }
-            );
-            return freeModels.length > 0;
-          }
-          return true;
-        },
-      })
-    : [primaryInst];
-
-  const targetChain =
-    orderedCandidates.length > 0 ? orderedCandidates : [primaryInst];
+  // targetChain and primaryInst are resolved above (Auto or explicit manual).
   let primaryError: Error | null = null;
   let lastChainError: Error | null = null;
 
@@ -2959,7 +3067,7 @@ export async function executeUniversalTextCapability(params: {
         throw errObj;
       }
       const classified = classifyRoutingFailure(errObj);
-      if (overrideInstanceId || !routingPrefs.autoFailoverEnabled || !binding.allowFallback) {
+      if (isManualProvider || !routingPrefs.autoFailoverEnabled || !binding.allowFallback) {
         throw errObj;
       }
       if (

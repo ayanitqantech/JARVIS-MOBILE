@@ -689,29 +689,54 @@ export function ChatWorkspace({
   const effectiveChatInstanceId =
     overrideInstanceId ||
     capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId ||
-    settings.activeProvider;
-  const effectiveUniversalInstance = dedupedUniversalProviders.find(
-    (p) => p.instanceId === effectiveChatInstanceId
+    "auto";
+  const isAutoEffectiveProvider =
+    !effectiveChatInstanceId || effectiveChatInstanceId.toLowerCase() === "auto";
+  const effectiveUniversalInstance = isAutoEffectiveProvider
+    ? undefined
+    : dedupedUniversalProviders.find(
+        (p) => p.instanceId === effectiveChatInstanceId
+      );
+
+  const anyEligibleAutoProviderConfigured = dedupedUniversalProviders.some(
+    (p) =>
+      p.enabled &&
+      Boolean(p.capabilities[activeCapabilityKey]) &&
+      (!p.requiresApiKey || p.keySlots.some((s) => s.enabled && s.hasKey))
+  );
+  const anyDisabledKeyedAutoSlot = dedupedUniversalProviders.some(
+    (p) =>
+      p.enabled &&
+      Boolean(p.capabilities[activeCapabilityKey]) &&
+      p.requiresApiKey &&
+      p.keySlots.some((s) => s.hasKey && !s.enabled)
   );
 
   const hasEnabledUniversalKey = effectiveUniversalInstance
     ? !effectiveUniversalInstance.requiresApiKey ||
       effectiveUniversalInstance.keySlots.some((s) => s.enabled && s.hasKey)
-    : false;
-  const hasDisabledKeyedSlots = Boolean(
-    effectiveUniversalInstance &&
-      effectiveUniversalInstance.requiresApiKey &&
-      !hasEnabledUniversalKey &&
-      effectiveUniversalInstance.keySlots.some((s) => s.hasKey)
-  );
-  const missingActiveKey = effectiveUniversalInstance
-    ? effectiveUniversalInstance.requiresApiKey && !hasEnabledUniversalKey
-    : Boolean(activeProviderInfo && !activeProviderInfo.hasApiKey);
+    : isAutoEffectiveProvider
+      ? anyEligibleAutoProviderConfigured
+      : false;
+  const hasDisabledKeyedSlots = isAutoEffectiveProvider
+    ? !anyEligibleAutoProviderConfigured && anyDisabledKeyedAutoSlot
+    : Boolean(
+        effectiveUniversalInstance &&
+          effectiveUniversalInstance.requiresApiKey &&
+          !hasEnabledUniversalKey &&
+          effectiveUniversalInstance.keySlots.some((s) => s.hasKey)
+      );
+  const missingActiveKey = isAutoEffectiveProvider
+    ? !anyEligibleAutoProviderConfigured
+    : effectiveUniversalInstance
+      ? effectiveUniversalInstance.requiresApiKey && !hasEnabledUniversalKey
+      : Boolean(activeProviderInfo && !activeProviderInfo.hasApiKey);
 
-  const missingProviderDisplayName =
-    effectiveUniversalInstance?.displayName ||
-    activeProviderInfo?.name ||
-    "AI Provider";
+  const missingProviderDisplayName = isAutoEffectiveProvider
+    ? "AI Provider"
+    : effectiveUniversalInstance?.displayName ||
+      activeProviderInfo?.name ||
+      "AI Provider";
 
   const activeDefaultChatInstance = dedupedUniversalProviders.find(
     (p) =>
@@ -719,9 +744,7 @@ export function ChatWorkspace({
       capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId
   );
   const activeDefaultLabel =
-    activeDefaultChatInstance?.displayName ||
-    activeProviderInfo?.name ||
-    "Auto";
+    activeDefaultChatInstance?.displayName || "Auto";
 
   const isEffectiveGateway = Boolean(
     effectiveUniversalInstance &&

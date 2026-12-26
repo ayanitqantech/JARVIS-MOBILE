@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureKeyStorePlugin.class);
         registerPlugin(AppUpdatePlugin.class);
         registerPlugin(MediaSaverPlugin.class);
+        registerPlugin(JarvisGoogleAuthPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

@@ -31,12 +31,44 @@ import {
   sanitizeErrorText,
   safeUpstreamErrorMessage,
 } from "./sanitize";
+import {
+  handleWorkerSearch,
+  type WorkerSearchEnv,
+  type WorkerSearchProviderId,
+} from "./search";
 
 export { QuotaLedgerDurableObject };
 
-export interface WorkerEnv extends WorkerPlatformConfigEnv {
-  /** Stored exclusively as a Cloudflare Worker Secret. */
+export type WorkerUpstreamProviderId =
+  | "groq"
+  | "kilo"
+  | "gemini"
+  | "openai"
+  | "deepseek"
+  | "xai"
+  | "openrouter";
+
+export interface WorkerEnv extends WorkerPlatformConfigEnv, WorkerSearchEnv {
+  /** Optional Groq API key (Cloudflare Worker Secret). */
   GROQ_API_KEY?: string;
+  /** Optional Kilo Gateway Personal Access Token (Cloudflare Worker Secret). */
+  KILO_API_KEY?: string;
+  /** Optional Google Gemini API key (Cloudflare Worker Secret). */
+  GEMINI_API_KEY?: string;
+  /** Optional OpenAI API key (Cloudflare Worker Secret). */
+  OPENAI_API_KEY?: string;
+  /** Optional DeepSeek API key (Cloudflare Worker Secret). */
+  DEEPSEEK_API_KEY?: string;
+  /** Optional xAI API key (Cloudflare Worker Secret). */
+  XAI_API_KEY?: string;
+  /** Optional OpenRouter API key (Cloudflare Worker Secret). */
+  OPENROUTER_API_KEY?: string;
+  /**
+   * Optional comma-separated Auto priority preference across registered
+   * providers. Any configured provider omitted from this list is still
+   * dynamically discovered after the preferred entries.
+   */
+  DEFAULT_PROVIDER_ORDER?: string;
   /** Non-secret Firebase Project ID (gen-lang-client-0699154599). */
   FIREBASE_PROJECT_ID?: string;
   /** Matches existing JARVIS app auth flow (anonymous guest sessions allowed). */
@@ -52,9 +84,187 @@ export interface WorkerEnv extends WorkerPlatformConfigEnv {
   ALLOW_ISOLATE_LOCAL_QUOTA?: string;
 }
 
+type WorkerSecretEnvKey =
+  | "GROQ_API_KEY"
+  | "KILO_API_KEY"
+  | "GEMINI_API_KEY"
+  | "OPENAI_API_KEY"
+  | "DEEPSEEK_API_KEY"
+  | "XAI_API_KEY"
+  | "OPENROUTER_API_KEY";
+
 const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0699154599";
-const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
-const GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions";
+
+/**
+ * Data-driven registry of OpenAI-compatible upstream providers supported by
+ * this Worker. Adding a compatible provider requires only registering its
+ * verified endpoints, secret key, and optional aliases here.
+ */
+const WORKER_PROVIDER_CONFIG: Record<
+  WorkerUpstreamProviderId,
+  {
+    label: string;
+    modelsUrl: string;
+    chatUrl: string;
+    secretKey: WorkerSecretEnvKey;
+    aliases?: readonly string[];
+  }
+> = {
+  groq: {
+    label: "Groq",
+    modelsUrl: "https://api.groq.com/openai/v1/models",
+    chatUrl: "https://api.groq.com/openai/v1/chat/completions",
+    secretKey: "GROQ_API_KEY",
+  },
+  kilo: {
+    label: "Kilo Gateway",
+    modelsUrl: "https://api.kilo.ai/api/gateway/models",
+    chatUrl: "https://api.kilo.ai/api/gateway/chat/completions",
+    secretKey: "KILO_API_KEY",
+    aliases: ["kilo_gateway"],
+  },
+  openai: {
+    label: "OpenAI",
+    modelsUrl: "https://api.openai.com/v1/models",
+    chatUrl: "https://api.openai.com/v1/chat/completions",
+    secretKey: "OPENAI_API_KEY",
+  },
+  openrouter: {
+    label: "OpenRouter",
+    modelsUrl: "https://openrouter.ai/api/v1/models",
+    chatUrl: "https://openrouter.ai/api/v1/chat/completions",
+    secretKey: "OPENROUTER_API_KEY",
+  },
+  deepseek: {
+    label: "DeepSeek",
+    modelsUrl: "https://api.deepseek.com/v1/models",
+    chatUrl: "https://api.deepseek.com/v1/chat/completions",
+    secretKey: "DEEPSEEK_API_KEY",
+  },
+  xai: {
+    label: "xAI",
+    modelsUrl: "https://api.x.ai/v1/models",
+    chatUrl: "https://api.x.ai/v1/chat/completions",
+    secretKey: "XAI_API_KEY",
+  },
+  gemini: {
+    label: "Google Gemini",
+    modelsUrl: "https://generativelanguage.googleapis.com/v1beta/openai/models",
+    chatUrl: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    secretKey: "GEMINI_API_KEY",
+    aliases: ["google_gemini"],
+  },
+};
+
+const REGISTERED_WORKER_PROVIDERS = Object.keys(
+  WORKER_PROVIDER_CONFIG
+) as WorkerUpstreamProviderId[];
+
+const PROVIDER_ALIAS_MAP = new Map<string, WorkerUpstreamProviderId>();
+for (const id of REGISTERED_WORKER_PROVIDERS) {
+  PROVIDER_ALIAS_MAP.set(id, id);
+  for (const alias of WORKER_PROVIDER_CONFIG[id].aliases || []) {
+    PROVIDER_ALIAS_MAP.set(alias.toLowerCase(), id);
+  }
+}
+
+function normalizeRequestedProvider(
+  raw: unknown
+): "auto" | WorkerUpstreamProviderId | "invalid" {
+  if (raw === undefined || raw === null || raw === "") return "auto";
+  if (typeof raw !== "string") return "invalid";
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized || normalized === "auto") return "auto";
+  return PROVIDER_ALIAS_MAP.get(normalized) ?? "invalid";
+}
+
+function getWorkerProviderSecret(
+  env: WorkerEnv,
+  provider: WorkerUpstreamProviderId
+): string {
+  const key = WORKER_PROVIDER_CONFIG[provider].secretKey;
+  return (env[key] || "").trim();
+}
+
+/**
+ * Returns ALL registered providers ordered by DEFAULT_PROVIDER_ORDER preference.
+ * Providers not listed in DEFAULT_PROVIDER_ORDER remain eligible and are
+ * appended dynamically so Auto mode never locks to a hardcoded subset.
+ */
+function getWorkerProviderOrder(env: WorkerEnv): WorkerUpstreamProviderId[] {
+  const raw = (env.DEFAULT_PROVIDER_ORDER || "").trim();
+  const ordered: WorkerUpstreamProviderId[] = [];
+  const seen = new Set<WorkerUpstreamProviderId>();
+  if (raw) {
+    for (const part of raw.split(",")) {
+      const norm = normalizeRequestedProvider(part);
+      if (norm !== "auto" && norm !== "invalid" && !seen.has(norm)) {
+        seen.add(norm);
+        ordered.push(norm);
+      }
+    }
+  }
+  for (const id of REGISTERED_WORKER_PROVIDERS) {
+    if (!seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  return ordered;
+}
+
+function resolveWorkerUpstream(
+  env: WorkerEnv,
+  requested: "auto" | WorkerUpstreamProviderId | "invalid"
+):
+  | { ok: true; provider: WorkerUpstreamProviderId; apiKey: string; modelsUrl: string; chatUrl: string; label: string }
+  | { ok: false; status: number; error: string } {
+  if (requested === "invalid") {
+    return {
+      ok: false,
+      status: 400,
+      error: `Unsupported AI provider. Allowed values: auto, ${REGISTERED_WORKER_PROVIDERS.join(", ")}.`,
+    };
+  }
+  if (requested === "auto") {
+    for (const candidate of getWorkerProviderOrder(env)) {
+      const apiKey = getWorkerProviderSecret(env, candidate);
+      if (apiKey) {
+        const cfg = WORKER_PROVIDER_CONFIG[candidate];
+        return {
+          ok: true,
+          provider: candidate,
+          apiKey,
+          modelsUrl: cfg.modelsUrl,
+          chatUrl: cfg.chatUrl,
+          label: cfg.label,
+        };
+      }
+    }
+    return {
+      ok: false,
+      status: 503,
+      error: "No AI provider is configured on the server.",
+    };
+  }
+  const apiKey = getWorkerProviderSecret(env, requested);
+  const cfg = WORKER_PROVIDER_CONFIG[requested];
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 503,
+      error: `${cfg.label} API key is not configured on the server.`,
+    };
+  }
+  return {
+    ok: true,
+    provider: requested,
+    apiKey,
+    modelsUrl: cfg.modelsUrl,
+    chatUrl: cfg.chatUrl,
+    label: cfg.label,
+  };
+}
 
 const MODELS_TIMEOUT_MS = 15_000;
 const CHAT_CONNECT_TIMEOUT_MS = 50_000;
@@ -283,10 +493,15 @@ function normalizePathname(rawPath: string): string {
   return cleaned;
 }
 
+export interface WorkerExecutionContextLike {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
 export async function handleWorkerRequest(
   request: Request,
   env: WorkerEnv,
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  ctx?: WorkerExecutionContextLike
 ): Promise<Response> {
   if (request.method === "OPTIONS") {
     const preflightRes = handleCorsPreflight(request, env.ALLOWED_CORS_ORIGINS);
@@ -328,7 +543,8 @@ export async function handleWorkerRequest(
   const isConfigRoute = pathname === "/config";
   const isModelsRoute = pathname === "/models";
   const isChatRoute = pathname === "/chat/completions";
-  if (!isConfigRoute && !isModelsRoute && !isChatRoute) {
+  const isSearchRoute = pathname === "/search";
+  if (!isConfigRoute && !isModelsRoute && !isChatRoute && !isSearchRoute) {
     return jsonResponse({
       status: 404,
       body: { error: "Not found.", errorType: "model" },
@@ -345,7 +561,7 @@ export async function handleWorkerRequest(
       requestId,
     });
   }
-  if (isChatRoute && request.method !== "POST") {
+  if ((isChatRoute || isSearchRoute) && request.method !== "POST") {
     return jsonResponse({
       status: 405,
       body: { error: "Method not allowed.", errorType: "unsupported" },
@@ -445,16 +661,35 @@ export async function handleWorkerRequest(
     });
   }
 
-  const groqApiKey = (env.GROQ_API_KEY || "").trim();
-  if (!groqApiKey) {
+  const requestedQueryProvider = normalizeRequestedProvider(url.searchParams.get("provider"));
+  if (!isSearchRoute && requestedQueryProvider === "invalid") {
+    return jsonResponse({
+      status: 400,
+      body: {
+        error: `Unsupported AI provider. Allowed values: auto, ${REGISTERED_WORKER_PROVIDERS.join(", ")}.`,
+        errorType: "unsupported",
+        requestId,
+      },
+      cors,
+      requestId,
+    });
+  }
+  const preliminaryUpstream = isSearchRoute
+    ? null
+    : resolveWorkerUpstream(env, isModelsRoute ? requestedQueryProvider : "auto");
+  if (!isSearchRoute && preliminaryUpstream && !preliminaryUpstream.ok) {
     console.warn(
-      `[jarvis-managed-ai] upstream credential missing path=${pathname} status=503`
+      `[jarvis-managed-ai] upstream credential missing path=${pathname} status=${preliminaryUpstream.status}`
     );
     return jsonResponse({
-      status: 503,
+      status: preliminaryUpstream.status,
       body: {
-        error: "JARVIS AI is temporarily unavailable.",
-        errorType: "other",
+        error:
+          isModelsRoute && requestedQueryProvider !== "auto"
+            ? preliminaryUpstream.error
+            : "JARVIS AI is temporarily unavailable.",
+        errorType: preliminaryUpstream.status === 400 ? "unsupported" : "other",
+        requestId,
       },
       cors,
       requestId,
@@ -551,14 +786,96 @@ export async function handleWorkerRequest(
     });
   }
 
+  if (isSearchRoute) {
+    const contentTypeHeader = (request.headers.get("Content-Type") || "").toLowerCase();
+    if (contentTypeHeader && !contentTypeHeader.includes("application/json")) {
+      return jsonResponse({
+        status: 415,
+        body: { error: "Content-Type must be application/json.", errorType: "unsupported", requestId },
+        cors,
+        requestId,
+      });
+    }
+    const bodyRead = await readBodyWithinLimit(request, 32_000);
+    if (!bodyRead.ok) {
+      return jsonResponse({
+        status: bodyRead.status,
+        body: { error: bodyRead.message, errorType: "unsupported", requestId },
+        cors,
+        requestId,
+      });
+    }
+    let parsed: Record<string, unknown>;
+    try {
+      const raw = JSON.parse(bodyRead.text || "");
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("not object");
+      parsed = raw as Record<string, unknown>;
+    } catch {
+      return jsonResponse({
+        status: 400,
+        body: { error: "Request body must contain valid JSON.", errorType: "unsupported", requestId },
+        cors,
+        requestId,
+      });
+    }
+    const query = typeof parsed.query === "string" ? parsed.query : "";
+    const rawProvider = typeof parsed.provider === "string" ? parsed.provider.trim().toLowerCase() : "auto";
+    if (rawProvider && rawProvider !== "auto" && rawProvider !== "tavily" && rawProvider !== "brave" && rawProvider !== "exa") {
+      return jsonResponse({
+        status: 400,
+        body: { error: "Unsupported search provider. Allowed: auto, tavily, brave, exa.", errorType: "unsupported", requestId },
+        cors,
+        requestId,
+      });
+    }
+    const searchRes = await handleWorkerSearch({
+      env,
+      query,
+      provider: (rawProvider || "auto") as "auto" | WorkerSearchProviderId,
+      maxResults: typeof parsed.maxResults === "number" ? parsed.maxResults : undefined,
+      fetcher,
+    });
+    if (!searchRes.ok) {
+      return jsonResponse({
+        status: searchRes.status,
+        body: { error: searchRes.error, provider: searchRes.provider, errorType: "other", requestId },
+        cors,
+        requestId,
+      });
+    }
+    const searchHeaders = new Headers();
+    searchHeaders.set("X-Jarvis-Provider", searchRes.provider);
+    return jsonResponse({
+      status: 200,
+      body: {
+        provider: searchRes.provider,
+        fallbackUsed: searchRes.fallbackUsed,
+        results: searchRes.results,
+        requestId,
+      },
+      cors,
+      extraHeaders: searchHeaders,
+      requestId,
+    });
+  }
+
   if (isModelsRoute) {
+    const target = preliminaryUpstream && preliminaryUpstream.ok ? preliminaryUpstream : null;
+    if (!target) {
+      return jsonResponse({
+        status: 503,
+        body: { error: "JARVIS AI is temporarily unavailable.", errorType: "other", requestId },
+        cors,
+        requestId,
+      });
+    }
     const timeoutCtrl = new AbortController();
     const timer = setTimeout(() => timeoutCtrl.abort(), MODELS_TIMEOUT_MS);
     try {
-      const upstream = await fetcher(GROQ_MODELS_URL, {
+      const upstream = await fetcher(target.modelsUrl, {
         method: "GET",
         headers: {
-          Authorization: `Bearer ${groqApiKey}`,
+          Authorization: `Bearer ${target.apiKey}`,
           Accept: "application/json",
         },
         signal: combineSignals(request.signal, timeoutCtrl.signal),
@@ -566,13 +883,14 @@ export async function handleWorkerRequest(
 
       const passthroughHeaders = new Headers();
       copySafeRateLimitHeaders(upstream.headers, passthroughHeaders);
+      passthroughHeaders.set("X-Jarvis-Provider", target.provider);
 
       const rawPayload = await upstream.json().catch(() => ({}));
       if (!upstream.ok) {
         const mappedStatus = mapUpstreamErrorStatus(upstream.status);
-        const safeMsg = safeUpstreamErrorMessage(upstream.status, rawPayload, [groqApiKey]);
+        const safeMsg = safeUpstreamErrorMessage(upstream.status, rawPayload, [target.apiKey]);
         console.warn(
-          `[jarvis-managed-ai] upstream /models error upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} detail=${sanitizeErrorText(safeMsg, [groqApiKey])}`
+          `[jarvis-managed-ai] upstream /models error provider=${target.provider} upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} detail=${sanitizeErrorText(safeMsg, [target.apiKey])}`
         );
         return jsonResponse({
           status: mappedStatus,
@@ -599,7 +917,7 @@ export async function handleWorkerRequest(
     } catch (err) {
       const isTimeout = err instanceof Error && err.name === "AbortError";
       console.warn(
-        `[jarvis-managed-ai] upstream /models fetch failed isTimeout=${isTimeout}`
+        `[jarvis-managed-ai] upstream /models fetch failed provider=${target.provider} isTimeout=${isTimeout}`
       );
       return jsonResponse({
         status: isTimeout ? 504 : 502,
@@ -644,6 +962,25 @@ export async function handleWorkerRequest(
     return jsonResponse({
       status: 400,
       body: { error: "Request body must contain valid JSON.", errorType: "unsupported" },
+      cors,
+      requestId,
+    });
+  }
+
+  const requestedChatProvider = normalizeRequestedProvider(
+    (parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)
+      ? (parsedJson as Record<string, unknown>).provider
+      : undefined) ?? url.searchParams.get("provider")
+  );
+  const resolvedChatUpstream = resolveWorkerUpstream(env, requestedChatProvider);
+  if (!resolvedChatUpstream.ok) {
+    return jsonResponse({
+      status: resolvedChatUpstream.status,
+      body: {
+        error: resolvedChatUpstream.error,
+        errorType: resolvedChatUpstream.status === 400 ? "unsupported" : "other",
+        requestId,
+      },
       cors,
       requestId,
     });
@@ -725,6 +1062,8 @@ export async function handleWorkerRequest(
     });
   }
 
+  const COMMIT_MAX_ATTEMPTS = 3;
+  const COMMIT_BACKOFF_MS = [25, 75];
   let reservationSettlementAttempted = false;
   const releaseQuotaOnce = async (): Promise<void> => {
     if (reservationSettlementAttempted) return;
@@ -733,18 +1072,60 @@ export async function handleWorkerRequest(
       await quotaReservation.release();
     } catch (err) {
       console.warn(
-        `[jarvis-managed-ai] quota release failed requestId=${requestId} reason=${sanitizeErrorText(err instanceof Error ? err.message : "unknown")}`
+        JSON.stringify({
+          level: "warn",
+          event: "quota_release_failed",
+          requestId,
+          provider: resolvedChatUpstream.provider,
+          quotaMode: quotaReservation.distributed ? "distributed" : "isolate-local",
+          reason: sanitizeErrorText(err instanceof Error ? err.message : "unknown"),
+        })
       );
     }
   };
   const commitQuotaOnce = async (): Promise<void> => {
     if (reservationSettlementAttempted) return;
     reservationSettlementAttempted = true;
-    try {
-      await quotaReservation.commit();
-    } catch (err) {
-      console.warn(
-        `[jarvis-managed-ai] quota commit failed requestId=${requestId} reason=${sanitizeErrorText(err instanceof Error ? err.message : "unknown")}`
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= COMMIT_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        await quotaReservation.commit();
+        return;
+      } catch (err) {
+        lastError = err;
+        if (attempt < COMMIT_MAX_ATTEMPTS) {
+          const delayMs = COMMIT_BACKOFF_MS[attempt - 1] ?? 75;
+          await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+        }
+      }
+    }
+    // Emit structured, PII-free alertable log. The durable reservation remains
+    // in `quota_inflight` and is reconciled (charged once, never dropped) by the
+    // Durable Object on subsequent reserve calls if retries also fail.
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "quota_commit_exhausted",
+        requestId,
+        provider: resolvedChatUpstream.provider,
+        quotaMode: quotaReservation.distributed ? "distributed" : "isolate-local",
+        attempts: COMMIT_MAX_ATTEMPTS,
+        reason: sanitizeErrorText(lastError instanceof Error ? lastError.message : "unknown"),
+      })
+    );
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(
+        quotaReservation.commit().catch((bgErr) => {
+          console.error(
+            JSON.stringify({
+              level: "error",
+              event: "quota_commit_background_retry_failed",
+              requestId,
+              provider: resolvedChatUpstream.provider,
+              reason: sanitizeErrorText(bgErr instanceof Error ? bgErr.message : "unknown"),
+            })
+          );
+        })
       );
     }
   };
@@ -752,10 +1133,10 @@ export async function handleWorkerRequest(
   const timeoutCtrl = new AbortController();
   const timer = setTimeout(() => timeoutCtrl.abort(), CHAT_CONNECT_TIMEOUT_MS);
   try {
-    const upstream = await fetcher(GROQ_CHAT_COMPLETIONS_URL, {
+    const upstream = await fetcher(resolvedChatUpstream.chatUrl, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${groqApiKey}`,
+        Authorization: `Bearer ${resolvedChatUpstream.apiKey}`,
         "Content-Type": "application/json",
         Accept: validated.stream ? "text/event-stream" : "application/json",
         "X-Request-Id": requestId,
@@ -767,6 +1148,8 @@ export async function handleWorkerRequest(
     const passthroughHeaders = new Headers();
     copySafeRateLimitHeaders(upstream.headers, passthroughHeaders);
     passthroughHeaders.set("X-Request-Id", requestId);
+    passthroughHeaders.set("X-Jarvis-Provider", resolvedChatUpstream.provider);
+    passthroughHeaders.set("X-Jarvis-Model", String(validated.payload.model || ""));
     passthroughHeaders.set(
       "X-Jarvis-Quota-Mode",
       quotaReservation.distributed ? "distributed" : "isolate-local"
@@ -778,9 +1161,9 @@ export async function handleWorkerRequest(
         .json()
         .catch(async () => await upstream.text().catch(() => ""));
       const mappedStatus = mapUpstreamErrorStatus(upstream.status);
-      const safeMsg = safeUpstreamErrorMessage(upstream.status, errPayload, [groqApiKey]);
+      const safeMsg = safeUpstreamErrorMessage(upstream.status, errPayload, [resolvedChatUpstream.apiKey]);
       console.warn(
-        `[jarvis-managed-ai] upstream /chat/completions error requestId=${requestId} upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} model=${validated.payload.model} detail=${sanitizeErrorText(safeMsg, [groqApiKey])}`
+        `[jarvis-managed-ai] upstream /chat/completions error requestId=${requestId} provider=${resolvedChatUpstream.provider} upstreamStatus=${upstream.status} mappedStatus=${mappedStatus} model=${validated.payload.model} detail=${sanitizeErrorText(safeMsg, [resolvedChatUpstream.apiKey])}`
       );
       return jsonResponse({
         status: mappedStatus,
@@ -849,7 +1232,11 @@ export async function handleWorkerRequest(
 }
 
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
-    return handleWorkerRequest(request, env);
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContextLike
+  ): Promise<Response> {
+    return handleWorkerRequest(request, env, fetch, ctx);
   },
 };

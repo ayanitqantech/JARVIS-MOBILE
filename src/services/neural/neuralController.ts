@@ -517,13 +517,6 @@ export async function executeNeuralRequest(
       imageFileSettings.documentProviderPreference !== "active_chat"
     ) {
       effectiveOverrideInstanceId = imageFileSettings.documentProviderPreference;
-    } else if (
-      targetCapability === "chat" &&
-      !hasUniversalCaps &&
-      settings.activeProvider &&
-      settings.activeProvider !== capDefaults.chat.providerInstanceId
-    ) {
-      effectiveOverrideInstanceId = settings.activeProvider;
     }
   }
 
