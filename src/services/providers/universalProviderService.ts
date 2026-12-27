@@ -2886,14 +2886,35 @@ export async function executeUniversalTextCapability(params: {
       ? binding.modelId
       : "");
 
-  const primaryHasEnabledKey = primaryInst.keySlots.some(
-    (slot) => slot.enabled && slot.hasKey
+  const enabledPrimarySlots = primaryInst.keySlots.filter(
+    (slot) => slot.enabled
+  );
+  let primaryHasStoredCredential = !primaryInst.requiresApiKey;
+  if (primaryInst.requiresApiKey && enabledPrimarySlots.length > 0) {
+    for (const slot of enabledPrimarySlots) {
+      const keyRead = await readUniversalSlotKeyWithStatus(
+        uid,
+        primaryInst.instanceId,
+        slot.slotId
+      );
+      // Preserve the provider's detailed secure-storage diagnostic for corrupted
+      // or invalidated entries; only a genuinely missing key triggers auto-recovery.
+      if (keyRead.value.trim() || keyRead.status !== "missing") {
+        primaryHasStoredCredential = true;
+        break;
+      }
+    }
+  }
+  const hasDisabledPrimaryKey = primaryInst.keySlots.some(
+    (slot) => !slot.enabled && slot.hasKey
   );
   const primaryCredentialMissing =
     !overrideInstanceId &&
     primaryInst.enabled &&
     primaryInst.requiresApiKey &&
-    !primaryHasEnabledKey;
+    enabledPrimarySlots.length > 0 &&
+    !hasDisabledPrimaryKey &&
+    !primaryHasStoredCredential;
 
   // A missing credential is a configuration gap, not a provider failure. In that
   // case, use another already-configured Personal BYOK provider even when normal
