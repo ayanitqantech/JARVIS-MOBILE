@@ -84,13 +84,16 @@ A successful build proves only that the build passed. It does not prove runtime 
 - Do not claim a release/tag exists unless GitHub confirms it.
 - Keep update planning documents separate from implementation status. Mark planned, in progress, implemented, tested, and released distinctly.
 
-## 9. Update-Version and Documentation Policy
-- The user-defined current baseline for this planning cycle is **1.1.2**. The next planned update is **1.1.3**. These are project planning labels; do not infer that a Git tag, app version, or store release exists.
-- Keep this file (`agentrules.md`) as the persistent, cross-update operating contract. Update it only when repository-wide rules change.
-- Create one new file under `docs/updates/<version>.md` for each new update cycle. Never overwrite an older update plan; preserve it as history.
-- Every update document must include: update tag, status, baseline commit, goals, in-scope/out-of-scope, current-state audit, implementation phases, acceptance criteria, tests, risks, rollback notes, and completion checklist.
-- At the start of a new update, copy forward only still-relevant work and create a new version document. Do not label planned work as completed.
-- If the user gives a different version/tag, use their explicit version and explain any conflict with existing records before changing version metadata.
+## 9. Update ID and Documentation Policy
+- Update document IDs are sequential documentation identifiers only (for example, `update-001`, `update-002`). They are not application versions, semantic versions, Git tags, release numbers, build numbers, or deployment identifiers.
+- Never infer or assign an application version from an update ID.
+- Never treat numbers in a user message as actual app versions or update IDs when they are provided only as examples or references.
+- Keep this file (`agentrules.md`) as the persistent, cross-update operating contract. Change it only when repository-wide rules change.
+- Create one new file under `docs/updates/update-NNN.md` for each update cycle, using the next unused sequential ID after inspecting the existing directory.
+- Never overwrite or delete an older update record. Preserve prior plans and history.
+- Every update document must include: update ID, record type, status, baseline commit, goals, in-scope/out-of-scope, current-state audit, implementation phases, acceptance criteria, tests, risks, rollback notes, and completion checklist as applicable.
+- Keep documentation IDs separate from app version metadata. Only set an app version when the user explicitly provides or approves it and the repository's versioning mechanism is identified.
+- Distinguish planned, in progress, implemented, tested, and released. Do not label planned work as completed.
 
 ## 10. Communication and Reporting Contract
 - Be precise, concise, and candid. Correct errors directly; do not flatter or agree automatically.
