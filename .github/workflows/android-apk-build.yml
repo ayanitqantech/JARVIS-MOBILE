@@ -272,6 +272,67 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Restore and validate Android debug signing keystore
+        shell: bash
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          for secret_name in \
+            ANDROID_DEBUG_KEYSTORE_BASE64 \
+            ANDROID_DEBUG_KEYSTORE_PASSWORD \
+            ANDROID_DEBUG_KEY_ALIAS \
+            ANDROID_DEBUG_KEY_PASSWORD; do
+            if [[ -z "${!secret_name:-}" ]]; then
+              echo "::error::Required secret ${secret_name} is missing."
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/jarvis-debug.keystore"
+          python3 - "$KEYSTORE_PATH" <<'PY'
+          import base64
+          import binascii
+          import os
+          import sys
+          from pathlib import Path
+
+          encoded = "".join(os.environ["ANDROID_DEBUG_KEYSTORE_BASE64"].split())
+          try:
+              keystore = base64.b64decode(encoded, validate=True)
+          except (binascii.Error, ValueError):
+              print("::error::ANDROID_DEBUG_KEYSTORE_BASE64 is not valid base64.")
+              sys.exit(1)
+          if not keystore:
+              print("::error::ANDROID_DEBUG_KEYSTORE_BASE64 decoded to an empty file.")
+              sys.exit(1)
+
+          path = Path(sys.argv[1])
+          path.write_bytes(keystore)
+          path.chmod(0o600)
+          PY
+
+          keytool -list \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass:env ANDROID_DEBUG_KEYSTORE_PASSWORD \
+            -alias "$ANDROID_DEBUG_KEY_ALIAS" > /dev/null
+          CSR_PATH="$RUNNER_TEMP/jarvis-debug.csr"
+          trap 'rm -f "$CSR_PATH"' EXIT
+          keytool -certreq \
+            -keystore "$KEYSTORE_PATH" \
+            -storepass:env ANDROID_DEBUG_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_DEBUG_KEY_PASSWORD \
+            -alias "$ANDROID_DEBUG_KEY_ALIAS" \
+            -file "$CSR_PATH" \
+            -noprompt > /dev/null
+
+          echo "ANDROID_DEBUG_KEYSTORE_PATH=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+          echo "Validated Android debug signing keystore and key."
+
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
@@ -293,6 +354,10 @@ jobs:
       - name: Print resolved Gradle sourceSets and asset configuration
         working-directory: android
         shell: bash
+        env:
+          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           chmod +x gradlew
@@ -303,6 +368,9 @@ jobs:
         env:
           JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           chmod +x gradlew
@@ -470,12 +538,25 @@ jobs:
             exit 1
           fi
 
-          SIGNER_CERT_SHA256="Unavailable"
-          if [ -n "$APKSIGNER_BIN" ]; then
-            SIGNER_OUTPUT=$("$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH")
-            echo "$SIGNER_OUTPUT"
-            SIGNER_CERT_SHA256=$(echo "$SIGNER_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest: \([0-9a-fA-F]*\).*/\1/p' | head -n 1)
+          if [ -z "$APKSIGNER_BIN" ]; then
+            echo "::error::apksigner is required to verify the debug signing certificate."
+            exit 1
           fi
+          SIGNER_OUTPUT=$("$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH")
+          echo "$SIGNER_OUTPUT"
+          SIGNER_CERT_SHA1=$(echo "$SIGNER_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-1 digest: \([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          SIGNER_CERT_SHA256=$(echo "$SIGNER_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest: \([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          EXPECTED_SIGNER_SHA1="C6BE6D9E196CD1C0F15053ABB269F64DD61F7D12"
+          EXPECTED_SIGNER_SHA256="2AC51DE9B64EA7A45F5DC2F4731880EC400E2E2307DDC4D4360D7BF622929346"
+          if [ "$SIGNER_CERT_SHA1" != "$EXPECTED_SIGNER_SHA1" ]; then
+            echo "::error::APK signing certificate SHA-1 does not match the expected local debug keystore."
+            exit 1
+          fi
+          if [ "$SIGNER_CERT_SHA256" != "$EXPECTED_SIGNER_SHA256" ]; then
+            echo "::error::APK signing certificate SHA-256 does not match the expected local debug keystore."
+            exit 1
+          fi
+          echo "Verified APK signing certificate matches the expected debug keystore."
 
           echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
           echo "apk_mb=${APK_MB}" >> "$GITHUB_OUTPUT"

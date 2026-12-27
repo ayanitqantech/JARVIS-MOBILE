@@ -17,6 +17,20 @@ def releaseKeystorePassword = project.findProperty("ANDROID_KEYSTORE_PASSWORD") 
 def releaseKeyAlias = project.findProperty("ANDROID_KEY_ALIAS") ?: System.getenv("ANDROID_KEY_ALIAS")
 def releaseKeyPassword = project.findProperty("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEY_PASSWORD")
 def hasReleaseSigningConfig = releaseKeystorePath && releaseKeystorePassword && releaseKeyAlias && releaseKeyPassword && file(releaseKeystorePath).exists()
+def debugKeystorePath = System.getenv("ANDROID_DEBUG_KEYSTORE_PATH")
+def debugKeystorePassword = System.getenv("ANDROID_DEBUG_KEYSTORE_PASSWORD")
+def debugKeyAlias = System.getenv("ANDROID_DEBUG_KEY_ALIAS")
+def debugKeyPassword = System.getenv("ANDROID_DEBUG_KEY_PASSWORD")
+def debugSigningValues = [debugKeystorePath, debugKeystorePassword, debugKeyAlias, debugKeyPassword]
+def hasDebugSigningInputs = debugSigningValues.any { it }
+def hasDebugSigningConfig = debugSigningValues.every { it }
+
+if (hasDebugSigningInputs && !hasDebugSigningConfig) {
+    throw new GradleException("ANDROID_DEBUG_KEYSTORE_PATH, ANDROID_DEBUG_KEYSTORE_PASSWORD, ANDROID_DEBUG_KEY_ALIAS, and ANDROID_DEBUG_KEY_PASSWORD must be configured together.")
+}
+if (hasDebugSigningConfig && !file(debugKeystorePath).isFile()) {
+    throw new GradleException("Configured Android debug keystore does not exist.")
+}
 
 android {
     namespace = "com.ayanitqantech.jarvis"
@@ -35,6 +49,14 @@ android {
         }
     }
     signingConfigs {
+        if (hasDebugSigningConfig) {
+            debug {
+                storeFile file(debugKeystorePath)
+                storePassword debugKeystorePassword
+                keyAlias debugKeyAlias
+                keyPassword debugKeyPassword
+            }
+        }
         if (hasReleaseSigningConfig) {
             release {
                 storeFile file(releaseKeystorePath)
@@ -47,6 +69,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            if (hasDebugSigningConfig) {
+                signingConfig signingConfigs.debug
+            }
+        }
         release {
             if (hasReleaseSigningConfig) {
                 signingConfig signingConfigs.release
