@@ -141,21 +141,17 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
       return new Response("{}", { status: 404 });
     });
 
-    try {
-      const result = await executeUniversalTextCapability({
-        uid: UID,
-        capability: "chat",
-        messages: [{ role: "user", content: "Test configured BYOK routing" }],
-        systemInstruction: "Be concise.",
-      });
+    const result = await executeUniversalTextCapability({
+      uid: UID,
+      capability: "chat",
+      messages: [{ role: "user", content: "Test configured BYOK routing" }],
+      systemInstruction: "Be concise.",
+    });
 
-      assert.equal(result.instanceId, "groq");
-      assert.equal(result.reply, "Groq BYOK selected.");
-      assert.equal(result.fallbackUsed, true);
-      assert.equal(geminiCalled, false);
-    } finally {
-      // The provider-specific fetch mock is reset by the shared afterEach hook.
-    }
+    assert.equal(result.instanceId, "groq");
+    assert.equal(result.reply, "Groq BYOK selected.");
+    assert.equal(result.fallbackUsed, true);
+    assert.equal(geminiCalled, false);
   });
 
   it("does not call Gemini or any provider when no Personal BYOK credential is configured", async () => {
