@@ -544,8 +544,8 @@ jobs:
           fi
           SIGNER_OUTPUT=$("$APKSIGNER_BIN" verify --verbose --print-certs "$APK_PATH")
           echo "$SIGNER_OUTPUT"
-          SIGNER_CERT_SHA1=$(echo "$SIGNER_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-1 digest: \([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
-          SIGNER_CERT_SHA256=$(echo "$SIGNER_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest: \([0-9a-fA-F:]*\).*/\1/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          SIGNER_CERT_SHA1=$(echo "$SIGNER_OUTPUT" | sed -nE 's/.*(Signer #[0-9]+|V[0-9]+ Signer): certificate SHA-1 digest: ([0-9a-fA-F:]+).*/\2/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
+          SIGNER_CERT_SHA256=$(echo "$SIGNER_OUTPUT" | sed -nE 's/.*(Signer #[0-9]+|V[0-9]+ Signer): certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\2/p' | head -n 1 | tr -d ':' | tr '[:lower:]' '[:upper:]')
           EXPECTED_SIGNER_SHA1="C6BE6D9E196CD1C0F15053ABB269F64DD61F7D12"
           EXPECTED_SIGNER_SHA256="2AC51DE9B64EA7A45F5DC2F4731880EC400E2E2307DDC4D4360D7BF622929346"
           if [ "$SIGNER_CERT_SHA1" != "$EXPECTED_SIGNER_SHA1" ]; then
