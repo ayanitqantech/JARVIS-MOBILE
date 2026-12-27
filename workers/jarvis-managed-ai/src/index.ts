@@ -12,14 +12,23 @@ import {
   buildPublicPlatformConfigPayload,
   injectIdentityIntoMessages,
   isAdminCaller,
+  resolveCallerSearchPlan,
   resolveWorkerPlatformConfig,
   type ManagedQuotaTierConfig,
   type WorkerPlatformConfigEnv,
 } from "./platformConfig";
 import {
   generateWorkerRequestId,
+  getSearchQuotaUsageDistributed,
+  recordSearchProviderUsageDistributed,
+  reserveSearchQuotaDistributed,
   reserveWorkerQuotaDistributed,
 } from "./quotaTracker";
+import {
+  executeWorkerSearchFailover,
+  validateWorkerSearchRequest,
+  type WorkerSearchSecretsEnv,
+} from "./searchHandler";
 import {
   QuotaLedgerDurableObject,
   type DurableObjectNamespaceLike,
@@ -34,7 +43,7 @@ import {
 
 export { QuotaLedgerDurableObject };
 
-export interface WorkerEnv extends WorkerPlatformConfigEnv {
+export interface WorkerEnv extends WorkerPlatformConfigEnv, WorkerSearchSecretsEnv {
   /** Stored exclusively as a Cloudflare Worker Secret. */
   GROQ_API_KEY?: string;
   /** Non-secret Firebase Project ID (gen-lang-client-0699154599). */
@@ -318,7 +327,9 @@ export async function handleWorkerRequest(
   const isConfigRoute = pathname === "/config";
   const isModelsRoute = pathname === "/models";
   const isChatRoute = pathname === "/chat/completions";
-  if (!isConfigRoute && !isModelsRoute && !isChatRoute) {
+  const isSearchRoute = pathname === "/search";
+  const isSearchUsageRoute = pathname === "/search/usage";
+  if (!isConfigRoute && !isModelsRoute && !isChatRoute && !isSearchRoute && !isSearchUsageRoute) {
     return jsonResponse({
       status: 404,
       body: { error: "Not found.", errorType: "model" },
@@ -327,7 +338,7 @@ export async function handleWorkerRequest(
     });
   }
 
-  if ((isConfigRoute || isModelsRoute) && request.method !== "GET") {
+  if ((isConfigRoute || isModelsRoute || isSearchUsageRoute) && request.method !== "GET") {
     return jsonResponse({
       status: 405,
       body: { error: "Method not allowed.", errorType: "unsupported" },
@@ -335,7 +346,7 @@ export async function handleWorkerRequest(
       requestId,
     });
   }
-  if (isChatRoute && request.method !== "POST") {
+  if ((isChatRoute || isSearchRoute) && request.method !== "POST") {
     return jsonResponse({
       status: 405,
       body: { error: "Method not allowed.", errorType: "unsupported" },
@@ -433,6 +444,212 @@ export async function handleWorkerRequest(
       cors,
       requestId,
     });
+  }
+
+  // ── External Knowledge Search Routes (/search/usage & /search) ──────────
+  if (isSearchUsageRoute) {
+    const searchPlan = resolveCallerSearchPlan(caller, platformConfig);
+    const usage = await getSearchQuotaUsageDistributed({
+      uid: caller.uid,
+      ledgerNamespace: env.QUOTA_LEDGER_DO,
+    });
+    return jsonResponse({
+      status: 200,
+      body: {
+        planId: searchPlan.id,
+        planLabel: searchPlan.label,
+        dailyLimit: searchPlan.dailyLimit,
+        dailyUsed: usage.dailyUsed,
+        dailyRemaining: Math.max(0, searchPlan.dailyLimit - usage.dailyUsed),
+        monthlyLimit: searchPlan.monthlyLimit,
+        monthlyUsed: usage.monthlyUsed,
+        monthlyRemaining: Math.max(0, searchPlan.monthlyLimit - usage.monthlyUsed),
+        dailyResetAt: usage.dailyResetAt,
+        monthlyResetAt: usage.monthlyResetAt,
+        distributed: usage.distributed,
+        allowedProviders: [...searchPlan.allowedProviders],
+        maxResults: searchPlan.maxResults,
+      },
+      cors,
+      requestId,
+    });
+  }
+
+  if (isSearchRoute) {
+    const searchPlan = resolveCallerSearchPlan(caller, platformConfig);
+    const contentTypeHeader = (request.headers.get("Content-Type") || "").toLowerCase();
+    if (contentTypeHeader && !contentTypeHeader.includes("application/json")) {
+      return jsonResponse({
+        status: 415,
+        body: { error: "Content-Type must be application/json.", errorType: "unsupported" },
+        cors,
+        requestId,
+      });
+    }
+
+    const searchRate = checkSlidingWindowRateLimit({
+      key: `/search:${caller.uid}`,
+      limit: searchPlan.requestsPerMinute,
+      windowMs: 60_000,
+    });
+    if (!searchRate.allowed) {
+      const headers = new Headers();
+      headers.set("Retry-After", String(searchRate.retryAfterSeconds));
+      return jsonResponse({
+        status: 429,
+        body: {
+          error: "Too many search requests. Please wait a moment and try again.",
+          errorType: "quota",
+        },
+        cors,
+        extraHeaders: headers,
+        requestId,
+      });
+    }
+
+    const bodyRead = await readBodyWithinLimit(request, 64 * 1024);
+    if (!bodyRead.ok) {
+      return jsonResponse({
+        status: bodyRead.status,
+        body: { error: bodyRead.message, errorType: "unsupported" },
+        cors,
+        requestId,
+      });
+    }
+
+    let parsedSearchBody: unknown;
+    try {
+      parsedSearchBody = JSON.parse(bodyRead.text || "");
+    } catch {
+      return jsonResponse({
+        status: 400,
+        body: { error: "Request body must contain valid JSON.", errorType: "unsupported" },
+        cors,
+        requestId,
+      });
+    }
+
+    const validatedSearch = validateWorkerSearchRequest(
+      parsedSearchBody,
+      searchPlan.maxResults
+    );
+    if (!validatedSearch.ok) {
+      return jsonResponse({
+        status: 400,
+        body: { error: validatedSearch.message, errorType: "unsupported" },
+        cors,
+        requestId,
+      });
+    }
+
+    // Reserve ONE logical search BEFORE calling any external provider.
+    // Client-submitted counters or plans are completely ignored.
+    const searchReservation = await reserveSearchQuotaDistributed({
+      uid: caller.uid,
+      dailyLimit: searchPlan.dailyLimit,
+      monthlyLimit: searchPlan.monthlyLimit,
+      reservationId: requestId,
+      ledgerNamespace: env.QUOTA_LEDGER_DO,
+    });
+
+    if (!searchReservation.ok) {
+      return jsonResponse({
+        status: 429,
+        body: {
+          error: "SEARCH_QUOTA_EXCEEDED",
+          dailyLimit: searchReservation.dailyLimit,
+          dailyUsed: searchReservation.dailyUsed,
+          monthlyLimit: searchReservation.monthlyLimit,
+          monthlyUsed: searchReservation.monthlyUsed,
+          resetAt: searchReservation.resetAt,
+        },
+        cors,
+        requestId,
+      });
+    }
+
+    try {
+      const outcome = await executeWorkerSearchFailover({
+        request: validatedSearch.value,
+        allowedProviders: searchPlan.allowedProviders,
+        env,
+        fetcher,
+        signal: request.signal,
+        onProviderAttempt: async (attempt) => {
+          await recordSearchProviderUsageDistributed({
+            uid: caller.uid,
+            providerId: attempt.providerId,
+            ok: attempt.ok,
+            creditsEst: attempt.creditsEst,
+            ledgerNamespace: env.QUOTA_LEDGER_DO,
+          });
+        },
+      });
+
+      if (!outcome.ok) {
+        // Release (refund) logical search quota when every provider fails.
+        await searchReservation.release();
+        return jsonResponse({
+          status: 502,
+          body: {
+            ok: false,
+            error: "All search providers are currently unavailable.",
+            providersQueried: outcome.providersQueried,
+            providersFailed: outcome.providersFailed,
+            requestId,
+          },
+          cors,
+          requestId,
+        });
+      }
+
+      // Commit EXACTLY ONE logical search regardless of how many fallback providers ran.
+      await searchReservation.commit();
+      const updatedUsage = await getSearchQuotaUsageDistributed({
+        uid: caller.uid,
+        ledgerNamespace: env.QUOTA_LEDGER_DO,
+      });
+
+      return jsonResponse({
+        status: 200,
+        body: {
+          ok: true,
+          query: validatedSearch.value.query,
+          language: validatedSearch.value.language,
+          coverage: outcome.coverage,
+          items: outcome.items,
+          providersQueried: outcome.providersQueried,
+          providersSucceeded: outcome.providersSucceeded,
+          providersFailed: outcome.providersFailed,
+          quota: {
+            planId: searchPlan.id,
+            dailyLimit: searchPlan.dailyLimit,
+            dailyUsed: updatedUsage.dailyUsed,
+            dailyRemaining: Math.max(0, searchPlan.dailyLimit - updatedUsage.dailyUsed),
+            monthlyLimit: searchPlan.monthlyLimit,
+            monthlyUsed: updatedUsage.monthlyUsed,
+            monthlyRemaining: Math.max(0, searchPlan.monthlyLimit - updatedUsage.monthlyUsed),
+            dailyResetAt: updatedUsage.dailyResetAt,
+            monthlyResetAt: updatedUsage.monthlyResetAt,
+          },
+          requestId,
+        },
+        cors,
+        requestId,
+      });
+    } catch {
+      await searchReservation.release();
+      return jsonResponse({
+        status: 502,
+        body: {
+          ok: false,
+          error: "Search request failed unexpectedly.",
+          requestId,
+        },
+        cors,
+        requestId,
+      });
+    }
   }
 
   const groqApiKey = (env.GROQ_API_KEY || "").trim();

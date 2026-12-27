@@ -89,6 +89,7 @@ export function resolveNamespaceForSlot(slotId: string): string {
   if (slotId === "groq" || slotId === "openai" || slotId === "gemini") {
     return "chat";
   }
+  if (slotId.startsWith("search_")) return "search";
   if (slotId.startsWith("uprov:")) return "universal";
   return "app_meta";
 }
@@ -118,6 +119,55 @@ function makeUniversalSecretKey(
   return `jarvis_uprov_${sanitizeSegment(uid)}_${sanitizeSegment(
     instanceId
   )}_${sanitizeSegment(slotId)}`;
+}
+
+const VALID_BYOK_SEARCH_PROVIDERS: ReadonlySet<string> = new Set([
+  "firecrawl",
+  "tavily",
+  "exa",
+  "brave",
+  "custom_searxng",
+]);
+
+function makeSearchApiKeyStorageKey(uid: string, providerId: string): string {
+  const cleaned = providerId.trim().toLowerCase();
+  if (!VALID_BYOK_SEARCH_PROVIDERS.has(cleaned)) {
+    throw new Error(`Unsupported search provider key slot: ${String(providerId)}`);
+  }
+  return `jarvis_searchkey_${sanitizeSegment(uid)}_${cleaned}`;
+}
+
+export async function readSearchProviderApiKeyWithStatus(
+  uid: string,
+  providerId: string
+): Promise<SecretReadResult> {
+  const key = makeSearchApiKeyStorageKey(uid, providerId);
+  return readSecretDetailed(key, `search_${providerId.trim().toLowerCase()}`);
+}
+
+export async function getSearchProviderApiKey(
+  uid: string,
+  providerId: string
+): Promise<string> {
+  const res = await readSearchProviderApiKeyWithStatus(uid, providerId);
+  return res.value;
+}
+
+export async function setSearchProviderApiKey(
+  uid: string,
+  providerId: string,
+  apiKey: string
+): Promise<void> {
+  const key = makeSearchApiKeyStorageKey(uid, providerId);
+  await writeSecretByStorageKey(key, apiKey, `search_${providerId.trim().toLowerCase()}`);
+}
+
+export async function removeSearchProviderApiKey(
+  uid: string,
+  providerId: string
+): Promise<void> {
+  const key = makeSearchApiKeyStorageKey(uid, providerId);
+  await removeSecretByStorageKey(key);
 }
 
 function makePrefsStorageKey(uid: string, providerId: ProviderId): string {
@@ -612,7 +662,8 @@ export function clearUidSessionSecrets(uid: string): void {
     if (
       key.startsWith(`jarvis_apikey_${safeUid}_`) ||
       key.startsWith(`jarvis_slotkey_${safeUid}_`) ||
-      key.startsWith(`jarvis_uprov_${safeUid}_`)
+      key.startsWith(`jarvis_uprov_${safeUid}_`) ||
+      key.startsWith(`jarvis_searchkey_${safeUid}_`)
     ) {
       webSessionKeys.delete(key);
     }
@@ -621,7 +672,8 @@ export function clearUidSessionSecrets(uid: string): void {
     if (
       key.startsWith(`jarvis_apikey_${safeUid}_`) ||
       key.startsWith(`jarvis_slotkey_${safeUid}_`) ||
-      key.startsWith(`jarvis_uprov_${safeUid}_`)
+      key.startsWith(`jarvis_uprov_${safeUid}_`) ||
+      key.startsWith(`jarvis_searchkey_${safeUid}_`)
     ) {
       corruptedSlotStatusMap.delete(key);
     }
@@ -649,6 +701,9 @@ export async function wipeUidKeystoreSecrets(
   ];
   await Promise.all([
     ...allSlots.map((slot) => removeScopedApiKey(uid, slot)),
+    ...Array.from(VALID_BYOK_SEARCH_PROVIDERS).map((providerId) =>
+      removeSearchProviderApiKey(uid, providerId)
+    ),
     ...(extraUniversalSlots || []).map((entry) =>
       removeUniversalSlotKey(uid, entry.instanceId, entry.slotId)
     ),

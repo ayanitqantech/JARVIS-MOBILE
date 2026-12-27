@@ -28,10 +28,12 @@ const WEB_SEARCH_INTENT_PATTERNS: readonly RegExp[] = [
   /^(?:please\s+|can\s+you\s+|could\s+you\s+)?look\s+up\s+(.+)$/i,
   /^(?:please\s+|can\s+you\s+|could\s+you\s+)?find\s+(?:information|info|details|facts|articles|sources|reliable\s+sources)\s+(?:about|on|for)\s+(.+?)(?:\s+on\s+the\s+(?:web|internet|online))?$/i,
   /^(?:what\s+(?:is|are)\s+the\s+)?(latest|recent|current)\s+(?:news|updates|developments|reports)\s+(?:about|on|for|regarding)\s+(.+)$/i,
+  /^(?:what(?:'s|\s+is)\s+happening\s+(?:in|with|today\s+in)\s+)(.+)$/i,
+  /^(?:today'?s|breaking)\s+news\s+(?:about|on|from|in)\s+(.+)$/i,
   /^(?:please\s+|can\s+you\s+|could\s+you\s+)?check\s+online\s+(?:for|about)\s+(.+)$/i,
-  // Bengali explicit search intents
+  // Bengali explicit search & news intents
   /^(.+?)\s+(?:সম্পর্কে|ব্যাপারে|নিয়ে|নিয়ে)?\s*(?:ওয়েব\s*সার্চ|ওয়েব\s*সার্চ|সার্চ|খুঁজে\s*(?:দাও|বের\s*করো|দেখো)|ইন্টারনেটে\s*খুঁজে\s*(?:দাও|বের\s*করো))$/u,
-  /^(?:সাম্প্রতিক|সর্বশেষ|তাজা)\s+(?:খবর|আপডেট|তথ্য)\s+(.+)$/u,
+  /^(?:সাম্প্রতিক|সর্বশেষ|তাজা|আজকের)\s+(?:খবর|সংবাদ|আপডেট|তথ্য)\s+(.+)$/u,
 ];
 
 function cleanExtractedQuery(raw: string): string {

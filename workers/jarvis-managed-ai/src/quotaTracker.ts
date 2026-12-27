@@ -1,11 +1,10 @@
 /**
- * Isolate-safe UTC daily/monthly request quota reservation & accounting helper
- * for the Cloudflare Worker (`jarvis-managed-ai`).
+ * Isolate-safe UTC daily/monthly request & logical search quota reservation
+ * helper for the Cloudflare Worker (`jarvis-managed-ai`).
  *
- * Free-tier note: Cloudflare Workers without KV/Durable Objects keep state per
- * isolate instance. This enforces atomic reserve -> commit/release semantics
- * inside each isolate with zero paid bindings; persistent cross-edge enforcement
- * can plug in Cloudflare KV or Durable Objects later without changing callers.
+ * Free-tier note: When `QUOTA_LEDGER_DO` is bound, quota state lives in
+ * Workers Free SQLite-backed Durable Objects (strongly consistent across edges).
+ * Otherwise, this falls back transparently to isolate-local atomic tracking.
  */
 
 export interface WorkerQuotaBucket {
@@ -41,42 +40,58 @@ interface WorkerUserState {
   inFlight: Set<WorkerInFlightReservation>;
 }
 
+interface WorkerProviderUsage {
+  dateKey: string;
+  calls: number;
+  successes: number;
+  failures: number;
+  creditsEst: number;
+}
+
 const MAX_TRACKED_USERS = 10_000;
 const userStateMap = new Map<string, WorkerUserState>();
+const searchUserStateMap = new Map<string, WorkerUserState>();
+const searchProviderUsageMap = new Map<string, WorkerProviderUsage>();
 
 export function resetWorkerQuotaTrackerForTests(): void {
   userStateMap.clear();
+  searchUserStateMap.clear();
+  searchProviderUsageMap.clear();
 }
 
 export function getTrackedWorkerUserCountForTests(): number {
   return userStateMap.size;
 }
 
-function pruneTrackedUsers(nowMs: number): void {
-  if (userStateMap.size < MAX_TRACKED_USERS) return;
+function pruneMap(map: Map<string, WorkerUserState>, nowMs: number): void {
+  if (map.size < MAX_TRACKED_USERS) return;
   const bucket = getWorkerUtcBucket(nowMs);
-  for (const [key, entry] of userStateMap.entries()) {
+  for (const [key, entry] of map.entries()) {
     if (
       entry.inFlight.size === 0 &&
       (entry.dateKey !== bucket.dateKey || entry.monthKey !== bucket.monthKey)
     ) {
-      userStateMap.delete(key);
+      map.delete(key);
     }
-    if (userStateMap.size < MAX_TRACKED_USERS) return;
+    if (map.size < MAX_TRACKED_USERS) return;
   }
-  for (const [key, entry] of userStateMap.entries()) {
+  for (const [key, entry] of map.entries()) {
     if (entry.inFlight.size === 0) {
-      userStateMap.delete(key);
+      map.delete(key);
     }
-    if (userStateMap.size < MAX_TRACKED_USERS) return;
+    if (map.size < MAX_TRACKED_USERS) return;
   }
 }
 
-function getOrRollover(uid: string, nowMs: number): WorkerUserState {
+function getOrRollover(
+  map: Map<string, WorkerUserState>,
+  uid: string,
+  nowMs: number
+): WorkerUserState {
   const bucket = getWorkerUtcBucket(nowMs);
-  let state = userStateMap.get(uid);
+  let state = map.get(uid);
   if (!state) {
-    pruneTrackedUsers(nowMs);
+    pruneMap(map, nowMs);
     state = {
       dateKey: bucket.dateKey,
       monthKey: bucket.monthKey,
@@ -84,7 +99,7 @@ function getOrRollover(uid: string, nowMs: number): WorkerUserState {
       monthlyUsed: 0,
       inFlight: new Set(),
     };
-    userStateMap.set(uid, state);
+    map.set(uid, state);
     return state;
   }
   if (state.dateKey !== bucket.dateKey) {
@@ -98,19 +113,39 @@ function getOrRollover(uid: string, nowMs: number): WorkerUserState {
   return state;
 }
 
-export function reserveWorkerQuota(params: {
-  uid: string;
-  dailyLimit: number;
-  monthlyLimit: number;
-  nowMs?: number;
-}):
-  | { ok: true; commit: () => void; release: () => void; remainingDaily: number; resetAt: string }
-  | { ok: false; scope: "daily" | "monthly"; limit: number; resetAt: string } {
+function reserveInMap(
+  map: Map<string, WorkerUserState>,
+  params: {
+    uid: string;
+    dailyLimit: number;
+    monthlyLimit: number;
+    nowMs?: number;
+  }
+):
+  | {
+      ok: true;
+      commit: () => void;
+      release: () => void;
+      dailyUsed: number;
+      monthlyUsed: number;
+      remainingDaily: number;
+      resetAt: string;
+    }
+  | {
+      ok: false;
+      scope: "daily" | "monthly";
+      limit: number;
+      dailyLimit: number;
+      dailyUsed: number;
+      monthlyLimit: number;
+      monthlyUsed: number;
+      resetAt: string;
+    } {
   const nowMs = params.nowMs ?? Date.now();
   const bucket = getWorkerUtcBucket(nowMs);
   const reservedDateKey = bucket.dateKey;
   const reservedMonthKey = bucket.monthKey;
-  const state = getOrRollover(params.uid, nowMs);
+  const state = getOrRollover(map, params.uid, nowMs);
 
   let activeDaily = 0;
   let activeMonthly = 0;
@@ -120,10 +155,28 @@ export function reserveWorkerQuota(params: {
   }
 
   if (state.dailyUsed + activeDaily >= params.dailyLimit) {
-    return { ok: false, scope: "daily", limit: params.dailyLimit, resetAt: bucket.dailyResetAt };
+    return {
+      ok: false,
+      scope: "daily",
+      limit: params.dailyLimit,
+      dailyLimit: params.dailyLimit,
+      dailyUsed: state.dailyUsed,
+      monthlyLimit: params.monthlyLimit,
+      monthlyUsed: state.monthlyUsed,
+      resetAt: bucket.dailyResetAt,
+    };
   }
   if (state.monthlyUsed + activeMonthly >= params.monthlyLimit) {
-    return { ok: false, scope: "monthly", limit: params.monthlyLimit, resetAt: bucket.monthlyResetAt };
+    return {
+      ok: false,
+      scope: "monthly",
+      limit: params.monthlyLimit,
+      dailyLimit: params.dailyLimit,
+      dailyUsed: state.dailyUsed,
+      monthlyLimit: params.monthlyLimit,
+      monthlyUsed: state.monthlyUsed,
+      resetAt: bucket.monthlyResetAt,
+    };
   }
 
   const reservation: WorkerInFlightReservation = {
@@ -135,6 +188,8 @@ export function reserveWorkerQuota(params: {
 
   return {
     ok: true,
+    dailyUsed: state.dailyUsed,
+    monthlyUsed: state.monthlyUsed,
     remainingDaily: Math.max(0, params.dailyLimit - (state.dailyUsed + activeDaily + 1)),
     resetAt: bucket.dailyResetAt,
     commit: () => {
@@ -154,6 +209,24 @@ export function reserveWorkerQuota(params: {
       state.inFlight.delete(reservation);
     },
   };
+}
+
+export function reserveWorkerQuota(params: {
+  uid: string;
+  dailyLimit: number;
+  monthlyLimit: number;
+  nowMs?: number;
+}) {
+  return reserveInMap(userStateMap, params);
+}
+
+export function reserveSearchQuotaLocal(params: {
+  uid: string;
+  dailyLimit: number;
+  monthlyLimit: number;
+  nowMs?: number;
+}) {
+  return reserveInMap(searchUserStateMap, params);
 }
 
 export function generateWorkerRequestId(): string {
@@ -183,25 +256,28 @@ export type WorkerQuotaReservationHandle =
       ok: false;
       scope: "daily" | "monthly";
       limit: number;
+      dailyLimit: number;
+      dailyUsed: number;
+      monthlyLimit: number;
+      monthlyUsed: number;
       resetAt: string;
       distributed: boolean;
     };
 
-/**
- * Reserves quota atomically via the SQLite-backed Durable Object when bound
- * (`QUOTA_LEDGER_DO`), falling back transparently to isolate-local tracking
- * when running without Durable Object bindings.
- */
-export async function reserveWorkerQuotaDistributed(params: {
-  uid: string;
-  dailyLimit: number;
-  monthlyLimit: number;
-  nowMs?: number;
-  reservationId?: string;
-  ledgerNamespace?: DistributedQuotaNamespace;
-}): Promise<WorkerQuotaReservationHandle> {
+async function reserveDistributed(
+  prefix: "" | "search-",
+  map: Map<string, WorkerUserState>,
+  params: {
+    uid: string;
+    dailyLimit: number;
+    monthlyLimit: number;
+    nowMs?: number;
+    reservationId?: string;
+    ledgerNamespace?: DistributedQuotaNamespace;
+  }
+): Promise<WorkerQuotaReservationHandle> {
   if (!params.ledgerNamespace) {
-    const local = reserveWorkerQuota(params);
+    const local = reserveInMap(map, params);
     if (!local.ok) {
       return { ...local, distributed: false };
     }
@@ -217,7 +293,7 @@ export async function reserveWorkerQuotaDistributed(params: {
 
   const stub = params.ledgerNamespace.get(params.ledgerNamespace.idFromName(params.uid));
   const reservationId = params.reservationId || generateWorkerRequestId();
-  const res = await stub.fetch("https://quota-ledger.internal/reserve", {
+  const res = await stub.fetch(`https://quota-ledger.internal/${prefix}reserve`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -234,13 +310,25 @@ export async function reserveWorkerQuotaDistributed(params: {
     resetAt?: string;
     scope?: "daily" | "monthly";
     limit?: number;
+    dailyLimit?: number;
+    dailyUsed?: number;
+    monthlyLimit?: number;
+    monthlyUsed?: number;
   };
   if (!payload.ok) {
+    const scope = payload.scope === "monthly" ? "monthly" : "daily";
+    const bucket = getWorkerUtcBucket(params.nowMs);
     return {
       ok: false,
-      scope: payload.scope === "monthly" ? "monthly" : "daily",
+      scope,
       limit: typeof payload.limit === "number" ? payload.limit : params.dailyLimit,
-      resetAt: payload.resetAt || getWorkerUtcBucket(params.nowMs).dailyResetAt,
+      dailyLimit: typeof payload.dailyLimit === "number" ? payload.dailyLimit : params.dailyLimit,
+      dailyUsed: typeof payload.dailyUsed === "number" ? payload.dailyUsed : 0,
+      monthlyLimit: typeof payload.monthlyLimit === "number" ? payload.monthlyLimit : params.monthlyLimit,
+      monthlyUsed: typeof payload.monthlyUsed === "number" ? payload.monthlyUsed : 0,
+      resetAt:
+        payload.resetAt ||
+        (scope === "monthly" ? bucket.monthlyResetAt : bucket.dailyResetAt),
       distributed: true,
     };
   }
@@ -255,7 +343,7 @@ export async function reserveWorkerQuotaDistributed(params: {
     commit: async () => {
       if (settled) return;
       settled = true;
-      await stub.fetch("https://quota-ledger.internal/commit", {
+      await stub.fetch(`https://quota-ledger.internal/${prefix}commit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reservationId: id }),
@@ -264,11 +352,130 @@ export async function reserveWorkerQuotaDistributed(params: {
     release: async () => {
       if (settled) return;
       settled = true;
-      await stub.fetch("https://quota-ledger.internal/release", {
+      await stub.fetch(`https://quota-ledger.internal/${prefix}release`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ reservationId: id }),
       });
     },
+  };
+}
+
+export async function reserveWorkerQuotaDistributed(params: {
+  uid: string;
+  dailyLimit: number;
+  monthlyLimit: number;
+  nowMs?: number;
+  reservationId?: string;
+  ledgerNamespace?: DistributedQuotaNamespace;
+}): Promise<WorkerQuotaReservationHandle> {
+  return reserveDistributed("", userStateMap, params);
+}
+
+export async function reserveSearchQuotaDistributed(params: {
+  uid: string;
+  dailyLimit: number;
+  monthlyLimit: number;
+  nowMs?: number;
+  reservationId?: string;
+  ledgerNamespace?: DistributedQuotaNamespace;
+}): Promise<WorkerQuotaReservationHandle> {
+  return reserveDistributed("search-", searchUserStateMap, params);
+}
+
+export async function getSearchQuotaUsageDistributed(params: {
+  uid: string;
+  nowMs?: number;
+  ledgerNamespace?: DistributedQuotaNamespace;
+}): Promise<{
+  dailyUsed: number;
+  monthlyUsed: number;
+  dailyResetAt: string;
+  monthlyResetAt: string;
+  distributed: boolean;
+}> {
+  const nowMs = params.nowMs ?? Date.now();
+  const bucket = getWorkerUtcBucket(nowMs);
+  if (!params.ledgerNamespace) {
+    const state = getOrRollover(searchUserStateMap, params.uid, nowMs);
+    return {
+      dailyUsed: state.dailyUsed,
+      monthlyUsed: state.monthlyUsed,
+      dailyResetAt: bucket.dailyResetAt,
+      monthlyResetAt: bucket.monthlyResetAt,
+      distributed: false,
+    };
+  }
+  const stub = params.ledgerNamespace.get(params.ledgerNamespace.idFromName(params.uid));
+  const res = await stub.fetch("https://quota-ledger.internal/search-usage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ nowMs }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as {
+    dailyUsed?: number;
+    monthlyUsed?: number;
+    dailyResetAt?: string;
+    monthlyResetAt?: string;
+  };
+  return {
+    dailyUsed: Number(payload.dailyUsed ?? 0),
+    monthlyUsed: Number(payload.monthlyUsed ?? 0),
+    dailyResetAt: payload.dailyResetAt || bucket.dailyResetAt,
+    monthlyResetAt: payload.monthlyResetAt || bucket.monthlyResetAt,
+    distributed: true,
+  };
+}
+
+export async function recordSearchProviderUsageDistributed(params: {
+  uid: string;
+  providerId: string;
+  ok: boolean;
+  creditsEst?: number;
+  nowMs?: number;
+  ledgerNamespace?: DistributedQuotaNamespace;
+}): Promise<void> {
+  const nowMs = params.nowMs ?? Date.now();
+  const bucket = getWorkerUtcBucket(nowMs);
+  if (!params.ledgerNamespace) {
+    const key = `${bucket.dateKey}:${params.providerId}`;
+    const existing = searchProviderUsageMap.get(key) || {
+      dateKey: bucket.dateKey,
+      calls: 0,
+      successes: 0,
+      failures: 0,
+      creditsEst: 0,
+    };
+    existing.calls += 1;
+    if (params.ok) existing.successes += 1;
+    else existing.failures += 1;
+    existing.creditsEst += Math.max(0, Math.floor(params.creditsEst ?? 0));
+    searchProviderUsageMap.set(key, existing);
+    return;
+  }
+  const stub = params.ledgerNamespace.get(params.ledgerNamespace.idFromName(params.uid));
+  await stub.fetch("https://quota-ledger.internal/search-provider-usage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      providerId: params.providerId,
+      ok: params.ok,
+      creditsEst: params.creditsEst ?? 0,
+      nowMs,
+    }),
+  });
+}
+
+export function getSearchProviderUsageForTests(
+  providerId: string,
+  nowMs = Date.now()
+): { calls: number; successes: number; failures: number; creditsEst: number } {
+  const bucket = getWorkerUtcBucket(nowMs);
+  const entry = searchProviderUsageMap.get(`${bucket.dateKey}:${providerId}`);
+  return {
+    calls: entry?.calls ?? 0,
+    successes: entry?.successes ?? 0,
+    failures: entry?.failures ?? 0,
+    creditsEst: entry?.creditsEst ?? 0,
   };
 }

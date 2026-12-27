@@ -10,6 +10,16 @@ ADMIN_UIDS = "sm5n8s1P24Q33sosr2tLVR0fEVv2"
 # Required Cloudflare Worker Secret (DO NOT put in this file):
 #   npx wrangler secret put GROQ_API_KEY
 #
+# Optional Search Provider Secrets (DO NOT put in this file):
+#   npx wrangler secret put FIRECRAWL_API_KEY
+#   npx wrangler secret put TAVILY_API_KEY
+#   npx wrangler secret put EXA_API_KEY
+#
+# Optional non-secret search quota & plan overrides (defaults: Free = 10/day, 200/month UTC):
+#   SEARCH_QUOTA_FREE_DAILY = "10"
+#   SEARCH_QUOTA_FREE_MONTHLY = "200"
+#   SEARCH_PLANS_JSON = '{"free":{"dailyLimit":10,"monthlyLimit":200,"maxResults":5,"allowedProviders":["firecrawl","wikimedia","duckduckgo_instant","custom_searxng"]}}'
+#
 # Optional non-secret comma-separated extra web origins:
 #   ALLOWED_CORS_ORIGINS = "https://your-custom-domain.example"
 #

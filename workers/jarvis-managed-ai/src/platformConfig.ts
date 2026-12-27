@@ -88,6 +88,27 @@ export interface WorkerPlatformConfigEnv {
   MAINTENANCE_MESSAGE?: string;
   APP_UPDATE_JSON?: string;
   PUBLIC_CONFIG_JSON?: string;
+  /** Optional JSON overriding centralized search plan configs (`free`, `pro`, `premium`, `custom`). */
+  SEARCH_PLANS_JSON?: string;
+  /** Optional quick overrides for active Free plan logical search limits (no code changes needed). */
+  SEARCH_QUOTA_FREE_DAILY?: string;
+  SEARCH_QUOTA_FREE_MONTHLY?: string;
+  /** Optional comma-separated UID:plan overrides (e.g. `uid1:pro,uid2:premium`). Server-side only. */
+  SEARCH_USER_PLANS?: string;
+}
+
+export type SearchPlanId = "free" | "pro" | "premium" | "custom";
+
+export interface SearchPlanConfig {
+  id: SearchPlanId;
+  label: string;
+  active: boolean;
+  dailyLimit: number;
+  monthlyLimit: number;
+  maxResults: number;
+  priorityLevel: "standard" | "elevated" | "high";
+  allowedProviders: string[];
+  requestsPerMinute: number;
 }
 
 export interface ResolvedWorkerPlatformConfig {
@@ -110,6 +131,8 @@ export interface ResolvedWorkerPlatformConfig {
   storage: CloudStoragePolicyConfig;
   maintenance: MaintenanceConfig;
   appUpdate: AppUpdateInfoConfig;
+  searchPlans: Record<SearchPlanId, SearchPlanConfig>;
+  searchUserPlanOverrides: Map<string, SearchPlanId>;
   adminUids: Set<string>;
   /** @deprecated Always empty; email-only admin authorization is disabled. */
   adminEmails: Set<string>;
@@ -243,6 +266,136 @@ export const DEFAULT_APP_UPDATE_INFO: AppUpdateInfoConfig = {
   releaseNotes: "",
   downloadUrl: "https://github.com/ayanitqantech/JARVIS-MOBILE/releases/latest",
 };
+
+export const DEFAULT_SEARCH_PLANS: Record<SearchPlanId, SearchPlanConfig> = {
+  free: {
+    id: "free",
+    label: "Free Plan",
+    active: true,
+    dailyLimit: 10,
+    monthlyLimit: 200,
+    maxResults: 5,
+    priorityLevel: "standard",
+    allowedProviders: ["firecrawl", "wikimedia", "duckduckgo_instant", "custom_searxng"],
+    requestsPerMinute: 10,
+  },
+  pro: {
+    id: "pro",
+    label: "Pro Plan (Planned)",
+    active: false,
+    dailyLimit: 100,
+    monthlyLimit: 2_000,
+    maxResults: 8,
+    priorityLevel: "elevated",
+    allowedProviders: ["firecrawl", "tavily", "wikimedia", "duckduckgo_instant", "custom_searxng"],
+    requestsPerMinute: 30,
+  },
+  premium: {
+    id: "premium",
+    label: "Premium Plan (Planned)",
+    active: false,
+    dailyLimit: 500,
+    monthlyLimit: 10_000,
+    maxResults: 10,
+    priorityLevel: "high",
+    allowedProviders: ["firecrawl", "tavily", "exa", "wikimedia", "duckduckgo_instant", "custom_searxng"],
+    requestsPerMinute: 60,
+  },
+  custom: {
+    id: "custom",
+    label: "Custom Plan",
+    active: false,
+    dailyLimit: 50,
+    monthlyLimit: 1_000,
+    maxResults: 10,
+    priorityLevel: "elevated",
+    allowedProviders: ["firecrawl", "tavily", "exa", "wikimedia", "duckduckgo_instant", "custom_searxng"],
+    requestsPerMinute: 30,
+  },
+};
+
+function parsePositiveIntEnv(raw: string | undefined, fallback: number, min: number, max: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+function parseSearchPlans(env: WorkerPlatformConfigEnv): Record<SearchPlanId, SearchPlanConfig> {
+  const result: Record<SearchPlanId, SearchPlanConfig> = {
+    free: { ...DEFAULT_SEARCH_PLANS.free, allowedProviders: [...DEFAULT_SEARCH_PLANS.free.allowedProviders] },
+    pro: { ...DEFAULT_SEARCH_PLANS.pro, allowedProviders: [...DEFAULT_SEARCH_PLANS.pro.allowedProviders] },
+    premium: { ...DEFAULT_SEARCH_PLANS.premium, allowedProviders: [...DEFAULT_SEARCH_PLANS.premium.allowedProviders] },
+    custom: { ...DEFAULT_SEARCH_PLANS.custom, allowedProviders: [...DEFAULT_SEARCH_PLANS.custom.allowedProviders] },
+  };
+  const override = safeJsonParseObject(env.SEARCH_PLANS_JSON);
+  if (override) {
+    for (const planId of ["free", "pro", "premium", "custom"] as const) {
+      const entry = override[planId];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const obj = entry as Record<string, unknown>;
+      const base = result[planId];
+      result[planId] = {
+        id: planId,
+        label: clampText(obj.label, base.label, 64),
+        active: typeof obj.active === "boolean" ? obj.active : base.active,
+        dailyLimit: clampInt(obj.dailyLimit, base.dailyLimit, 0, 100_000),
+        monthlyLimit: clampInt(obj.monthlyLimit, base.monthlyLimit, 0, 1_000_000),
+        maxResults: clampInt(obj.maxResults, base.maxResults, 1, 10),
+        priorityLevel:
+          obj.priorityLevel === "high" || obj.priorityLevel === "elevated" || obj.priorityLevel === "standard"
+            ? obj.priorityLevel
+            : base.priorityLevel,
+        allowedProviders: Array.isArray(obj.allowedProviders)
+          ? obj.allowedProviders
+              .filter((p): p is string => typeof p === "string" && /^[a-z0-9_-]{1,40}$/i.test(p))
+              .slice(0, 10)
+          : base.allowedProviders,
+        requestsPerMinute: clampInt(obj.requestsPerMinute, base.requestsPerMinute, 1, 300),
+      };
+    }
+  }
+  // Convenient scalar env overrides for the active Free plan
+  result.free.dailyLimit = parsePositiveIntEnv(
+    env.SEARCH_QUOTA_FREE_DAILY,
+    result.free.dailyLimit,
+    0,
+    100_000
+  );
+  result.free.monthlyLimit = parsePositiveIntEnv(
+    env.SEARCH_QUOTA_FREE_MONTHLY,
+    result.free.monthlyLimit,
+    0,
+    1_000_000
+  );
+  return result;
+}
+
+function parseSearchUserPlanOverrides(raw?: string): Map<string, SearchPlanId> {
+  const map = new Map<string, SearchPlanId>();
+  if (!raw || !raw.trim()) return map;
+  for (const part of raw.split(",")) {
+    const [uidRaw, planRaw] = part.split(":");
+    const uid = (uidRaw || "").trim();
+    const plan = (planRaw || "").trim().toLowerCase();
+    if (!uid) continue;
+    if (plan === "free" || plan === "pro" || plan === "premium" || plan === "custom") {
+      map.set(uid, plan);
+    }
+  }
+  return map;
+}
+
+export function resolveCallerSearchPlan(
+  caller: VerifiedFirebaseToken,
+  config: ResolvedWorkerPlatformConfig
+): SearchPlanConfig {
+  const overrideId = config.searchUserPlanOverrides.get(caller.uid);
+  if (overrideId) {
+    return config.searchPlans[overrideId];
+  }
+  return config.searchPlans.free;
+}
 
 const SAFE_MODEL_ID_PATTERN = /^[A-Za-z0-9._:/-]{1,128}$/;
 
@@ -541,6 +694,8 @@ export function resolveWorkerPlatformConfig(
       message: maintenanceMessage,
     },
     appUpdate,
+    searchPlans: parseSearchPlans(env),
+    searchUserPlanOverrides: parseSearchUserPlanOverrides(env.SEARCH_USER_PLANS),
     adminUids: parseCsvSet(env.ADMIN_UIDS, false),
     adminEmails: new Set<string>(),
     updatedAt: typeof bundle?.updatedAt === "string" ? bundle.updatedAt.slice(0, 64) : null,
@@ -631,6 +786,14 @@ export function buildPublicPlatformConfigPayload(
     storage: { ...config.storage },
     maintenance: { ...config.maintenance },
     appUpdate: { ...config.appUpdate },
+    searchQuota: {
+      free: {
+        dailyLimit: config.searchPlans.free.dailyLimit,
+        monthlyLimit: config.searchPlans.free.monthlyLimit,
+        maxResults: config.searchPlans.free.maxResults,
+        allowedProviders: [...config.searchPlans.free.allowedProviders],
+      },
+    },
     isAdmin: Boolean(options?.isAdmin),
     upstreamNotice:
       "Usage quotas are configurable early-launch allowances. Actual throughput remains subject to upstream AI provider rate limits and free-tier restrictions.",

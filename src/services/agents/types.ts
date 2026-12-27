@@ -159,6 +159,10 @@ export interface AgentSourceItem {
   readonly snippet: string;
   readonly source: string;
   readonly publishedAt?: string;
+  readonly retrievedAt?: string;
+  readonly domain?: string;
+  readonly providerId?: string;
+  readonly isCached?: boolean;
 }
 
 export interface AgentAttribution {

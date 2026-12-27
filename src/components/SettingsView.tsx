@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CloudUpload,
   Database,
+  Globe,
   History,
   Image as ImageIcon,
   Info,
@@ -76,6 +77,7 @@ import { CustomInstructionsPanel } from "./settings/CustomInstructionsPanel";
 import { ImageFileSettingsPanel } from "./settings/ImageFileSettingsPanel";
 import { MemorySettingsPanel } from "./settings/MemorySettingsPanel";
 import { NeuralManagementPanel } from "./settings/NeuralManagementPanel";
+import { SearchKnowledgePanel } from "./settings/SearchKnowledgePanel";
 import { VoiceApiSettingsPanel } from "./settings/VoiceApiSettingsPanel";
 
 interface SettingsViewProps {
@@ -245,6 +247,7 @@ export function SettingsView({
   const sectionTitle: Record<SettingsSection, string> = {
     main: "Settings",
     ai_provider: "AI Providers & Models",
+    knowledge_search: "Search & Knowledge",
     image_file_apis: "Image & File Settings",
     voice: "Voice Settings",
     memory: "Local Memory",
@@ -290,6 +293,12 @@ export function SettingsView({
               ? `Personal AI (BYOK) · ${activeProviderView.name}`
               : "JARVIS AI & Personal BYOK providers, gateways and limits",
       icon: KeyRound,
+    },
+    {
+      id: "knowledge_search",
+      label: "Search & Knowledge",
+      subtitle: "Search quota, multi-provider priority, BYOK keys & offline cache",
+      icon: Globe,
     },
     {
       id: "image_file_apis",
@@ -529,6 +538,10 @@ export function SettingsView({
               }}
             />
           </div>
+        )}
+
+        {section === "knowledge_search" && (
+          <SearchKnowledgePanel uid={user.uid} isAnonymous={user.isAnonymous} />
         )}
 
         {section === "image_file_apis" && (

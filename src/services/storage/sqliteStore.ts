@@ -35,7 +35,29 @@ export interface DurableStorageStats {
   messagesCount: number;
   savedItemsCount: number;
   pendingSyncCount: number;
+  knowledgeCacheCount: number;
   estimatedBytes: number;
+}
+
+export interface KnowledgeCacheRow {
+  id: string;
+  uid: string;
+  queryNorm: string;
+  urlCanonical: string;
+  contentHash: string;
+  providerId: string;
+  sourceLabel: string;
+  title: string;
+  snippet: string;
+  domain: string;
+  language: string;
+  category: string;
+  publishedAt: string | null;
+  retrievedAtMs: number;
+  lastVerifiedAtMs: number;
+  expiresAtMs: number;
+  relevanceMetaJson: string | null;
+  sizeBytes: number;
 }
 
 const SCHEMA_SQL = `
@@ -90,6 +112,29 @@ CREATE TABLE IF NOT EXISTS sync_queue (
   created_at_ms INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS knowledge_cache (
+  id TEXT PRIMARY KEY NOT NULL,
+  uid TEXT NOT NULL,
+  query_norm TEXT NOT NULL,
+  url_canonical TEXT NOT NULL,
+  content_hash TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  source_label TEXT NOT NULL,
+  title TEXT NOT NULL,
+  snippet TEXT NOT NULL,
+  domain TEXT NOT NULL,
+  language TEXT NOT NULL,
+  category TEXT NOT NULL,
+  published_at TEXT,
+  retrieved_at_ms INTEGER NOT NULL,
+  last_verified_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  relevance_meta_json TEXT,
+  size_bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_kcache_uid_query ON knowledge_cache(uid, query_norm);
+CREATE INDEX IF NOT EXISTS idx_kcache_uid_expires ON knowledge_cache(uid, expires_at_ms ASC);
 `;
 
 // ── In-memory / Web IndexedDB fallback (NEVER stores API secrets!) ──────────
@@ -98,6 +143,7 @@ const memMessages = new Map<string, ChatMessage & { uid: string; threadId: strin
 const memSettings = new Map<string, { uid: string; valueJson: string; updatedAtMs: number }>();
 const memSavedItems = new Map<string, SavedItemRecord>();
 const memSyncQueue = new Map<string, SyncQueueItem>();
+const memKnowledgeCache = new Map<string, KnowledgeCacheRow>();
 
 let sqliteConn: SQLiteDBConnection | null = null;
 let initPromise: Promise<"capacitor_sqlite" | "indexeddb_web" | "memory"> | null = null;
@@ -329,6 +375,10 @@ export function sanitizeLoadedAgentMeta(
           snippet: typeof item.snippet === "string" ? item.snippet : "",
           source: item.source,
           ...(typeof item.publishedAt === "string" ? { publishedAt: item.publishedAt } : {}),
+          ...(typeof item.retrievedAt === "string" ? { retrievedAt: item.retrievedAt } : {}),
+          ...(typeof item.domain === "string" ? { domain: item.domain } : {}),
+          ...(typeof item.providerId === "string" ? { providerId: item.providerId } : {}),
+          ...(typeof item.isCached === "boolean" ? { isCached: item.isCached } : {}),
         };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
@@ -609,12 +659,220 @@ export async function removeSyncOperation(uid: string, queueId: string): Promise
   await idbDelete(`sq:${uid}:${queueId}`);
 }
 
+export async function upsertKnowledgeCacheEntries(
+  uid: string,
+  entries: readonly KnowledgeCacheRow[]
+): Promise<void> {
+  await initDurableLocalStore();
+  if (entries.length === 0) return;
+  if (sqliteConn) {
+    for (const e of entries) {
+      if (e.uid !== uid) continue;
+      await sqliteConn.run(
+        `INSERT INTO knowledge_cache (
+          id, uid, query_norm, url_canonical, content_hash, provider_id,
+          source_label, title, snippet, domain, language, category,
+          published_at, retrieved_at_ms, last_verified_at_ms, expires_at_ms,
+          relevance_meta_json, size_bytes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          query_norm=excluded.query_norm,
+          content_hash=excluded.content_hash,
+          provider_id=excluded.provider_id,
+          source_label=excluded.source_label,
+          title=excluded.title,
+          snippet=excluded.snippet,
+          domain=excluded.domain,
+          language=excluded.language,
+          category=excluded.category,
+          published_at=excluded.published_at,
+          retrieved_at_ms=excluded.retrieved_at_ms,
+          last_verified_at_ms=excluded.last_verified_at_ms,
+          expires_at_ms=excluded.expires_at_ms,
+          relevance_meta_json=excluded.relevance_meta_json,
+          size_bytes=excluded.size_bytes`,
+        [
+          e.id,
+          uid,
+          e.queryNorm,
+          e.urlCanonical,
+          e.contentHash,
+          e.providerId,
+          e.sourceLabel,
+          e.title,
+          e.snippet,
+          e.domain,
+          e.language,
+          e.category,
+          e.publishedAt,
+          e.retrievedAtMs,
+          e.lastVerifiedAtMs,
+          e.expiresAtMs,
+          e.relevanceMetaJson,
+          e.sizeBytes,
+        ]
+      );
+    }
+    return;
+  }
+  for (const e of entries) {
+    if (e.uid !== uid) continue;
+    memKnowledgeCache.set(e.id, e);
+    await idbPut(`kcache:${uid}:${e.id}`, e);
+  }
+}
+
+export async function queryKnowledgeCache(
+  uid: string,
+  options?: {
+    queryNorm?: string;
+    language?: string;
+    limit?: number;
+  }
+): Promise<KnowledgeCacheRow[]> {
+  await initDurableLocalStore();
+  const limit = Math.max(1, Math.min(options?.limit ?? 100, 500));
+  if (sqliteConn) {
+    const conditions = ["uid = ?"];
+    const params: unknown[] = [uid];
+    if (options?.queryNorm) {
+      conditions.push("query_norm = ?");
+      params.push(options.queryNorm);
+    }
+    if (options?.language) {
+      conditions.push("language = ?");
+      params.push(options.language);
+    }
+    params.push(limit);
+    const res = await sqliteConn.query(
+      `SELECT id, uid, query_norm, url_canonical, content_hash, provider_id,
+              source_label, title, snippet, domain, language, category,
+              published_at, retrieved_at_ms, last_verified_at_ms, expires_at_ms,
+              relevance_meta_json, size_bytes
+       FROM knowledge_cache
+       WHERE ${conditions.join(" AND ")}
+       ORDER BY last_verified_at_ms DESC
+       LIMIT ?`,
+      params
+    );
+    return (res.values || []).map((row) => ({
+      id: String(row.id),
+      uid: String(row.uid),
+      queryNorm: String(row.query_norm),
+      urlCanonical: String(row.url_canonical),
+      contentHash: String(row.content_hash),
+      providerId: String(row.provider_id),
+      sourceLabel: String(row.source_label),
+      title: String(row.title),
+      snippet: String(row.snippet),
+      domain: String(row.domain),
+      language: String(row.language),
+      category: String(row.category),
+      publishedAt: row.published_at ? String(row.published_at) : null,
+      retrievedAtMs: Number(row.retrieved_at_ms) || 0,
+      lastVerifiedAtMs: Number(row.last_verified_at_ms) || 0,
+      expiresAtMs: Number(row.expires_at_ms) || 0,
+      relevanceMetaJson: row.relevance_meta_json ? String(row.relevance_meta_json) : null,
+      sizeBytes: Number(row.size_bytes) || 0,
+    }));
+  }
+
+  const fromIdb = await idbGetAllPrefix<KnowledgeCacheRow>(`kcache:${uid}:`);
+  const byId = new Map<string, KnowledgeCacheRow>();
+  for (const r of fromIdb) {
+    if (r.uid === uid) byId.set(r.id, r);
+  }
+  for (const r of memKnowledgeCache.values()) {
+    if (r.uid === uid) byId.set(r.id, r);
+  }
+  return Array.from(byId.values())
+    .filter((r) => (!options?.queryNorm || r.queryNorm === options.queryNorm))
+    .filter((r) => (!options?.language || r.language === options.language))
+    .sort((a, b) => b.lastVerifiedAtMs - a.lastVerifiedAtMs)
+    .slice(0, limit);
+}
+
+export async function pruneKnowledgeCache(
+  uid: string,
+  params: { nowMs?: number; maxEntries: number; maxBytes: number }
+): Promise<{ evictedCount: number }> {
+  await initDurableLocalStore();
+  const nowMs = params.nowMs ?? Date.now();
+  const all = await queryKnowledgeCache(uid, { limit: 500 });
+  const toDelete = new Set<string>();
+
+  // 1. Expired entries first
+  const active: KnowledgeCacheRow[] = [];
+  for (const row of all) {
+    if (row.expiresAtMs <= nowMs) {
+      toDelete.add(row.id);
+    } else {
+      active.push(row);
+    }
+  }
+
+  // 2. LRU eviction (oldest lastVerifiedAtMs first) if over entry count or byte cap
+  active.sort((a, b) => a.lastVerifiedAtMs - b.lastVerifiedAtMs);
+  let totalBytes = active.reduce((sum, r) => sum + (r.sizeBytes || 0), 0);
+  let remainingCount = active.length;
+  for (const row of active) {
+    if (remainingCount <= params.maxEntries && totalBytes <= params.maxBytes) {
+      break;
+    }
+    toDelete.add(row.id);
+    remainingCount -= 1;
+    totalBytes -= row.sizeBytes || 0;
+  }
+
+  if (toDelete.size === 0) return { evictedCount: 0 };
+
+  if (sqliteConn) {
+    for (const id of toDelete) {
+      await sqliteConn.run(`DELETE FROM knowledge_cache WHERE id = ? AND uid = ?`, [id, uid]);
+    }
+    return { evictedCount: toDelete.size };
+  }
+  for (const id of toDelete) {
+    memKnowledgeCache.delete(id);
+    await idbDelete(`kcache:${uid}:${id}`);
+  }
+  return { evictedCount: toDelete.size };
+}
+
+export async function clearKnowledgeCacheForUid(uid: string): Promise<void> {
+  await initDurableLocalStore();
+  if (sqliteConn) {
+    await sqliteConn.run(`DELETE FROM knowledge_cache WHERE uid = ?`, [uid]);
+    return;
+  }
+  const fromIdb = await idbGetAllPrefix<KnowledgeCacheRow>(`kcache:${uid}:`);
+  for (const r of fromIdb) {
+    await idbDelete(`kcache:${uid}:${r.id}`);
+  }
+  for (const [k, v] of memKnowledgeCache.entries()) {
+    if (v.uid === uid) {
+      memKnowledgeCache.delete(k);
+      await idbDelete(`kcache:${uid}:${k}`);
+    }
+  }
+}
+
+export async function getKnowledgeCacheStats(uid: string): Promise<{
+  entryCount: number;
+  estimatedBytes: number;
+}> {
+  const rows = await queryKnowledgeCache(uid, { limit: 500 });
+  const estimatedBytes = rows.reduce((sum, r) => sum + (r.sizeBytes || 0), 0);
+  return { entryCount: rows.length, estimatedBytes };
+}
+
 export async function getDurableStorageStats(uid: string): Promise<DurableStorageStats> {
   await initDurableLocalStore();
   const convs = await listLocalConversations(uid);
   const queue = await listPendingSyncOperations(uid);
+  const kcacheStats = await getKnowledgeCacheStats(uid);
   let messagesCount = 0;
-  let estimatedBytes = JSON.stringify(convs).length;
+  let estimatedBytes = JSON.stringify(convs).length + kcacheStats.estimatedBytes;
 
   for (const c of convs.slice(0, 50)) {
     const msgs = await listLocalMessages(uid, c.id);
@@ -633,6 +891,7 @@ export async function getDurableStorageStats(uid: string): Promise<DurableStorag
     messagesCount,
     savedItemsCount,
     pendingSyncCount: queue.length,
+    knowledgeCacheCount: kcacheStats.entryCount,
     estimatedBytes,
   };
 }
@@ -645,6 +904,7 @@ export async function clearAllDurableLocalData(uid: string): Promise<void> {
     await sqliteConn.run(`DELETE FROM saved_items WHERE uid = ?`, [uid]);
     await sqliteConn.run(`DELETE FROM sync_queue WHERE uid = ?`, [uid]);
     await sqliteConn.run(`DELETE FROM kv_settings WHERE uid = ?`, [uid]);
+    await sqliteConn.run(`DELETE FROM knowledge_cache WHERE uid = ?`, [uid]);
     return;
   }
   for (const [k, v] of memConversations.entries()) {
@@ -665,4 +925,5 @@ export async function clearAllDurableLocalData(uid: string): Promise<void> {
       await idbDelete(`sq:${uid}:${k}`);
     }
   }
+  await clearKnowledgeCacheForUid(uid);
 }

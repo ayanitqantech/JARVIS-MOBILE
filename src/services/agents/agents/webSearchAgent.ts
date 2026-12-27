@@ -1,17 +1,19 @@
 /**
- * Web Search Agent for the JARVIS Mobile Agent Ecosystem (Phase 3).
+ * Web Search Agent for the JARVIS External Knowledge & Agent Ecosystem.
  *
- * Uses pluggable keyless/opt-in `SearchProviderAdapter` modules routed through
- * the existing Phase 1 Registry & Phase 2 Central Agent Orchestrator.
+ * Uses a provider-independent `SearchProviderRegistry` supporting 6 built-in
+ * adapters without modifying the Agent Orchestrator:
+ * 1. `firecrawl` (priority 10 — Firecrawl Search API v2; keyless or secret/BYOK)
+ * 2. `tavily` (priority 20 — opt-in, requires API key)
+ * 3. `exa` (priority 30 — opt-in, requires API key)
+ * 4. `custom_searxng` (priority 40 — opt-in, requires user HTTPS URL)
+ * 5. `wikimedia` (priority 50 — active fallback, keyless encyclopedic/Bengali)
+ * 6. `duckduckgo_instant` (priority 60 — active fallback, keyless instant answers)
  *
- * Verified honest capabilities (2026-12-27):
- * - Default providers (`wikimedia`, `duckduckgo_instant`) provide encyclopedic
- *   and instant-answer lookups over CORS-friendly HTTPS APIs with zero API key.
- * - They are NOT a comprehensive organic general web search index. When queries
- *   for breaking news or niche sites return empty results, the Agent states this
- *   honestly instead of fabricating links.
- * - Optional `custom_searxng` is disabled by default and requires an explicit
- *   user-supplied public HTTPS URL.
+ * Invariants:
+ * - One user search request counts as ONE logical user search even when
+ *   failover queries multiple providers internally.
+ * - Per-provider API consumption is tracked separately in the registry.
  * - All external content is marked `untrustedExternalContent: true` so the
  *   Orchestrator / Result Formatter wraps it in prompt-injection fences.
  */
@@ -36,14 +38,30 @@ import {
   createDuckDuckGoInstantAdapter,
 } from "../searchProviders/duckDuckGoInstantAdapter";
 import {
-  deduplicateSearchItems,
-  resolveSearchLanguage,
-} from "../searchProviders/httpHelpers";
+  EXA_PROVIDER_ID,
+  createExaSearchAdapter,
+} from "../searchProviders/exaSearchAdapter";
+import {
+  FIRECRAWL_PROVIDER_ID,
+  createFirecrawlSearchAdapter,
+} from "../searchProviders/firecrawlSearchAdapter";
+import { resolveSearchLanguage } from "../searchProviders/httpHelpers";
+import {
+  SearchProviderRegistry,
+  deduplicateAcrossProviders,
+  type SearchProviderRegistryEntry,
+} from "../searchProviders/searchProviderRegistry";
+import {
+  TAVILY_PROVIDER_ID,
+  createTavilySearchAdapter,
+} from "../searchProviders/tavilySearchAdapter";
 import type {
   NormalizedSearchItem,
   SearchFetchFunction,
   SearchProviderAdapter,
+  SearchProviderConsumptionStats,
   SearchProviderOutcome,
+  SearchSourceKind,
 } from "../searchProviders/types";
 import {
   WIKIMEDIA_PROVIDER_ID,
@@ -53,19 +71,30 @@ import {
 export const WEB_SEARCH_AGENT_ID = "net.web_search";
 export const WEB_SEARCH_DEFAULT_LIMIT = 5;
 export const WEB_SEARCH_MAX_LIMIT = 10;
-export const WEB_SEARCH_TIMEOUT_MS = 10_000;
+export const WEB_SEARCH_TIMEOUT_MS = 12_000;
 export const WEB_SEARCH_CACHE_TTL_MS = 10 * 60 * 1_000; // 10 minutes
 const PER_PROVIDER_TIMEOUT_MS = 6_000;
 
-const ALLOWED_PROVIDER_IDS = [
+export const ALLOWED_PROVIDER_IDS = [
+  FIRECRAWL_PROVIDER_ID,
+  TAVILY_PROVIDER_ID,
+  EXA_PROVIDER_ID,
+  CUSTOM_SEARXNG_PROVIDER_ID,
   WIKIMEDIA_PROVIDER_ID,
   DUCKDUCKGO_PROVIDER_ID,
-  CUSTOM_SEARXNG_PROVIDER_ID,
 ] as const;
 
 export interface WebSearchAgentOptions {
+  /** Optional custom `SearchProviderRegistry` for full priority/failover control. */
+  readonly providerRegistry?: SearchProviderRegistry;
   /** Custom adapter list (primarily for testing or future BYOK adapters). */
   readonly adapters?: readonly SearchProviderAdapter[];
+  /** Explicitly enable/disable Firecrawl adapter (defaults to true unless legacy `fetchImpl` mock is supplied alone). */
+  readonly enableFirecrawl?: boolean;
+  /** Optional per-provider BYOK key resolver (never stored or logged). */
+  readonly resolveProviderApiKey?: (
+    providerId: string
+  ) => string | undefined | Promise<string | undefined>;
   /** Optional user-configured HTTPS SearXNG instance URL (disabled when omitted). */
   readonly customSearxngUrl?: string;
   /** Optional injectable fetch implementation for deterministic tests. */
@@ -89,6 +118,8 @@ export interface WebSearchResultData extends Record<string, unknown> {
   readonly totalResults: number;
   readonly isGeneralWebIndex: boolean;
   readonly coverage:
+    | "general_web"
+    | "news"
     | "encyclopedic"
     | "instant_answer"
     | "encyclopedic_and_instant_answer"
@@ -105,58 +136,121 @@ export interface WebSearchResultData extends Record<string, unknown> {
     readonly code: string;
     readonly message: string;
   }[];
+  readonly providerConsumption?: readonly SearchProviderConsumptionStats[];
 }
 
-function buildDefaultAdapters(
-  options: WebSearchAgentOptions
-): readonly SearchProviderAdapter[] {
+export function createDefaultSearchProviderRegistry(
+  options: WebSearchAgentOptions = {}
+): SearchProviderRegistry {
+  const registry = new SearchProviderRegistry();
   if (options.adapters) {
-    return options.adapters;
+    options.adapters.forEach((adapter, idx) => {
+      registry.register(adapter, {
+        enabled: true,
+        priority: adapter.metadata?.defaultPriority ?? (idx + 1) * 10,
+      });
+    });
+    return registry;
   }
 
-  const adapters: SearchProviderAdapter[] = [
-    createWikimediaSearchAdapter({
+  const enableFirecrawl =
+    options.enableFirecrawl ?? options.fetchImpl === undefined;
+
+  if (enableFirecrawl) {
+    registry.register(
+      createFirecrawlSearchAdapter({
+        fetchImpl: options.fetchImpl,
+        nowMs: options.nowMs,
+        maxResponseBytes: options.maxResponseBytes,
+        resolveApiKey: options.resolveProviderApiKey
+          ? () => options.resolveProviderApiKey!(FIRECRAWL_PROVIDER_ID)
+          : undefined,
+      }),
+      { enabled: true, priority: 10 }
+    );
+  }
+
+  registry.register(
+    createTavilySearchAdapter({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
       maxResponseBytes: options.maxResponseBytes,
+      resolveApiKey: options.resolveProviderApiKey
+        ? () => options.resolveProviderApiKey!(TAVILY_PROVIDER_ID)
+        : undefined,
     }),
-    createDuckDuckGoInstantAdapter({
+    { enabled: false, priority: 20 }
+  );
+
+  registry.register(
+    createExaSearchAdapter({
       fetchImpl: options.fetchImpl,
       nowMs: options.nowMs,
       maxResponseBytes: options.maxResponseBytes,
+      resolveApiKey: options.resolveProviderApiKey
+        ? () => options.resolveProviderApiKey!(EXA_PROVIDER_ID)
+        : undefined,
     }),
-  ];
+    { enabled: false, priority: 30 }
+  );
 
   if (options.customSearxngUrl && options.customSearxngUrl.trim().length > 0) {
-    adapters.push(
+    registry.register(
       createCustomSearxngAdapter({
         instanceUrl: options.customSearxngUrl,
         fetchImpl: options.fetchImpl,
         nowMs: options.nowMs,
         maxResponseBytes: options.maxResponseBytes,
-      })
+      }),
+      { enabled: true, priority: 40 }
     );
   }
 
-  return adapters;
+  registry.register(
+    createWikimediaSearchAdapter({
+      fetchImpl: options.fetchImpl,
+      nowMs: options.nowMs,
+      maxResponseBytes: options.maxResponseBytes,
+    }),
+    { enabled: true, priority: 50 }
+  );
+
+  registry.register(
+    createDuckDuckGoInstantAdapter({
+      fetchImpl: options.fetchImpl,
+      nowMs: options.nowMs,
+      maxResponseBytes: options.maxResponseBytes,
+    }),
+    { enabled: true, priority: 60 }
+  );
+
+  return registry;
 }
 
-function resolveRequestedAdapters(
-  allAdapters: readonly SearchProviderAdapter[],
-  requestedIds: readonly string[] | undefined
-): readonly SearchProviderAdapter[] {
-  if (!requestedIds || requestedIds.length === 0) {
-    return allAdapters;
+function resolveHostnameLabel(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return undefined;
   }
-  const byId = new Map(allAdapters.map((adapter) => [adapter.id, adapter]));
-  const selected: SearchProviderAdapter[] = [];
+}
+
+function resolveRequestedEntries(
+  registry: SearchProviderRegistry,
+  requestedIds: readonly string[] | undefined
+): readonly SearchProviderRegistryEntry[] {
+  if (!requestedIds || requestedIds.length === 0) {
+    return registry.listEnabled();
+  }
+  const allById = new Map(registry.listAll().map((entry) => [entry.adapter.id, entry]));
+  const selected: SearchProviderRegistryEntry[] = [];
   const seen = new Set<string>();
   for (const id of requestedIds) {
     if (seen.has(id)) continue;
-    const adapter = byId.get(id);
-    if (adapter) {
+    const entry = allById.get(id);
+    if (entry && entry.enabled) {
       seen.add(id);
-      selected.push(adapter);
+      selected.push(entry);
     }
   }
   return selected;
@@ -175,15 +269,32 @@ function determineCoverage(
       coverage: "none",
       isGeneralWebIndex: false,
       coverageNotice:
-        "Default keyless sources (Wikimedia API and DuckDuckGo Instant Answer) cover encyclopedic and entity lookups, not real-time general web search.",
+        "No matching results were returned by the active search providers.",
     };
   }
 
   const kinds = new Set(withItems.map((o) => o.coverage));
+  const hasGeneralWeb = kinds.has("general_web");
+  const hasNews = kinds.has("news");
   const hasMetasearch = kinds.has("metasearch");
   const hasEncyclopedic = kinds.has("encyclopedic");
   const hasInstant = kinds.has("instant_answer");
 
+  if (hasNews && kinds.size === 1) {
+    return {
+      coverage: "news",
+      isGeneralWebIndex: true,
+      coverageNotice:
+        "Recent news results retrieved from live search providers. Always verify critical breaking news dates.",
+    };
+  }
+  if (hasGeneralWeb && kinds.size === 1) {
+    return {
+      coverage: "general_web",
+      isGeneralWebIndex: true,
+      coverageNotice: "Live web search results retrieved from configured providers.",
+    };
+  }
   if (hasMetasearch && kinds.size === 1) {
     return {
       coverage: "metasearch",
@@ -192,12 +303,12 @@ function determineCoverage(
         "Results retrieved via your configured external SearXNG instance.",
     };
   }
-  if (hasMetasearch) {
+  if (hasGeneralWeb || hasNews || hasMetasearch) {
     return {
       coverage: "mixed",
       isGeneralWebIndex: true,
       coverageNotice:
-        "Combined results from your configured SearXNG instance and keyless encyclopedic/instant-answer sources.",
+        "Combined results from live web/news search and encyclopedic/instant-answer fallback sources.",
     };
   }
   if (hasEncyclopedic && hasInstant) {
@@ -233,7 +344,7 @@ function buildAttribution(
   if (attrs.length === 0) return undefined;
   if (attrs.length === 1) return attrs[0];
   return Object.freeze({
-    text: attrs.map((a) => a.text).join(" · "),
+    text: Array.from(new Set(attrs.map((a) => a.text))).join(" · "),
     ...(attrs[0].url ? { url: attrs[0].url } : {}),
   });
 }
@@ -257,8 +368,9 @@ function buildSummaryText(
     `Found ${items.length} result${items.length === 1 ? "" : "s"} for "${safeQuery}":`,
   ];
   for (const item of items) {
+    const datePart = item.publishedAt ? ` [${item.publishedAt}]` : "";
     const snippetPreview = item.snippet ? ` — ${item.snippet}` : "";
-    lines.push(`- ${item.title} (${item.source})${snippetPreview}`);
+    lines.push(`- ${item.title} (${item.source}${datePart})${snippetPreview}`);
   }
   if (failedCount > 0) {
     lines.push(
@@ -317,15 +429,16 @@ function mapAggregateFailure(
 export function createWebSearchAgent(
   options: WebSearchAgentOptions = {}
 ): AgentDefinition {
-  const allAdapters = buildDefaultAdapters(options);
+  const registry =
+    options.providerRegistry ?? createDefaultSearchProviderRegistry(options);
   const nowMs = options.nowMs ?? (() => Date.now());
-  const perProviderTimeoutMs =
+  const perProviderTimeoutOverride =
     typeof options.perProviderTimeoutMs === "number" &&
     Number.isInteger(options.perProviderTimeoutMs) &&
     options.perProviderTimeoutMs >= 100 &&
     options.perProviderTimeoutMs <= WEB_SEARCH_TIMEOUT_MS
       ? options.perProviderTimeoutMs
-      : PER_PROVIDER_TIMEOUT_MS;
+      : undefined;
   const cacheTtlMs =
     typeof options.cacheTtlMs === "number" &&
     Number.isInteger(options.cacheTtlMs) &&
@@ -337,10 +450,10 @@ export function createWebSearchAgent(
     metadata: {
       id: WEB_SEARCH_AGENT_ID,
       name: "Web Search",
-      version: "1.0.0",
+      version: "2.0.0",
       description:
-        "Searches Wikimedia (encyclopedic facts) and DuckDuckGo Instant Answer summaries (plus an optional user-configured SearXNG instance). Not a full real-time general web index.",
-      capabilities: ["web_search", "fact_lookup", "encyclopedic_search"],
+        "Multi-provider external knowledge search using Firecrawl Search API v2 (primary), optional Tavily/Exa/SearXNG adapters, and Wikimedia + DuckDuckGo Instant Answer fallbacks.",
+      capabilities: ["web_search", "news_search", "fact_lookup", "encyclopedic_search"],
       requiresNetwork: true,
     },
     permissionPolicy: {
@@ -381,17 +494,32 @@ export function createWebSearchAgent(
           maxLength: 64,
           pattern: /^(?:bilingual|[a-z]{2,3}(?:[-_][a-z0-9]{1,8})*)$/i,
           description:
-            "Optional BCP-47 language/locale tag (e.g., en, bn, bn-BD, en-US, bn-BD-u-nu-latn) or bilingual.",
+            "Optional BCP-47 language/locale tag (e.g., en, bn, bn-BD, en-US) or bilingual.",
         },
         providers: {
           type: "array",
           minItems: 1,
-          maxItems: 3,
+          maxItems: 6,
           items: {
             type: "string",
             enum: ALLOWED_PROVIDER_IDS,
           },
           description: "Optional allowlist of configured search providers to query.",
+        },
+        sources: {
+          type: "array",
+          minItems: 1,
+          maxItems: 2,
+          items: {
+            type: "string",
+            enum: ["web", "news"],
+          },
+          description: "Optional source categories (`web`, `news`).",
+        },
+        freshness: {
+          type: "string",
+          enum: ["day", "week", "month", "year"],
+          description: "Optional freshness window hint.",
         },
       },
     },
@@ -437,18 +565,23 @@ export function createWebSearchAgent(
       const requestedProviders = Array.isArray(input.providers)
         ? (input.providers as readonly string[])
         : undefined;
+      const requestedSources = Array.isArray(input.sources)
+        ? (input.sources as readonly SearchSourceKind[])
+        : undefined;
+      const freshness =
+        typeof input.freshness === "string" &&
+        ["day", "week", "month", "year"].includes(input.freshness)
+          ? (input.freshness as "day" | "week" | "month" | "year")
+          : undefined;
 
-      const selectedAdapters = resolveRequestedAdapters(
-        allAdapters,
-        requestedProviders
-      );
-      if (selectedAdapters.length === 0) {
+      const selectedEntries = resolveRequestedEntries(registry, requestedProviders);
+      if (selectedEntries.length === 0) {
         return buildAgentErrorResult({
           agentId: WEB_SEARCH_AGENT_ID,
           status: "failed",
           code: "unsupported",
           userMessage:
-            "None of the requested search providers are currently configured.",
+            "None of the requested search providers are currently enabled.",
           retryable: false,
           latencyMs: nowMs() - startMs,
         }) as AgentResult<WebSearchResultData>;
@@ -459,7 +592,8 @@ export function createWebSearchAgent(
       const failedOutcomes: Extract<SearchProviderOutcome, { ok: false }>[] = [];
       const collectedItems: NormalizedSearchItem[] = [];
 
-      for (const adapter of selectedAdapters) {
+      for (const entry of selectedEntries) {
+        const { adapter, timeoutMs } = entry;
         if (context.signal.aborted) {
           return buildAgentErrorResult({
             agentId: WEB_SEARCH_AGENT_ID,
@@ -471,11 +605,11 @@ export function createWebSearchAgent(
           }) as AgentResult<WebSearchResultData>;
         }
 
-        // Skip additional default adapters only when caller did NOT explicitly list them
-        // and we already have enough unique results.
+        // Stop querying fallback adapters when we already have enough unique results
+        // and caller did not explicitly request a specific provider subset.
         if (
           (!requestedProviders || requestedProviders.length === 0) &&
-          deduplicateSearchItems(collectedItems, limit).length >= limit
+          deduplicateAcrossProviders(collectedItems, limit).length >= limit
         ) {
           break;
         }
@@ -486,7 +620,17 @@ export function createWebSearchAgent(
           limit,
           language,
           signal: context.signal,
-          timeoutMs: perProviderTimeoutMs,
+          timeoutMs: perProviderTimeoutOverride ?? timeoutMs ?? PER_PROVIDER_TIMEOUT_MS,
+          ...(requestedSources ? { sources: requestedSources } : {}),
+          ...(freshness ? { freshness } : {}),
+        });
+
+        registry.recordOutcome({
+          providerId: adapter.id,
+          ok: outcome.ok,
+          creditsUsed: outcome.ok ? outcome.creditsUsed : 0,
+          errorCode: outcome.ok ? undefined : outcome.code,
+          nowMs: nowMs(),
         });
 
         if (outcome.ok) {
@@ -519,22 +663,27 @@ export function createWebSearchAgent(
         }) as AgentResult<WebSearchResultData>;
       }
 
-      const finalItems = deduplicateSearchItems(collectedItems, limit);
+      const finalItems = deduplicateAcrossProviders(collectedItems, limit);
       const { coverage, isGeneralWebIndex, coverageNotice } =
         determineCoverage(successfulOutcomes);
       const attribution = buildAttribution(successfulOutcomes);
       const retrievedAt = new Date(nowMs()).toISOString();
 
       const sources: readonly AgentSourceItem[] = Object.freeze(
-        finalItems.map((item) =>
-          Object.freeze({
+        finalItems.map((item) => {
+          const domain = item.domain || resolveHostnameLabel(item.url);
+          return Object.freeze({
             title: item.title,
             url: item.url,
             snippet: item.snippet,
             source: item.source,
+            providerId: item.providerId,
+            retrievedAt: item.retrievedAt || retrievedAt,
             ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}),
-          })
-        )
+            ...(domain ? { domain } : {}),
+            ...(item.isCached !== undefined ? { isCached: item.isCached } : {}),
+          });
+        })
       );
 
       const data: WebSearchResultData = Object.freeze({
@@ -560,6 +709,7 @@ export function createWebSearchAgent(
             })
           )
         ),
+        providerConsumption: registry.getConsumptionStats(),
       });
 
       return Object.freeze({

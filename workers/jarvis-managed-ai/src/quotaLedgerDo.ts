@@ -1,12 +1,12 @@
 /**
  * Cloudflare Worker SQLite-backed Durable Object for strongly consistent,
- * distributed cross-edge quota reservation and rate-limiting.
+ * distributed cross-edge quota reservation, search quota enforcement,
+ * provider API consumption tracking, and rate-limiting.
  *
  * Free-tier compatibility:
  * Cloudflare Workers Free includes SQLite-backed Durable Objects (100 classes,
  * 5 GB total SQLite storage, 100,000 requests/day, 13,000 GB-seconds/day).
- * This provides single-writer atomic transactions per user without paying for
- * Workers Paid or hitting Workers KV's 1,000 writes/day eventual-consistency cap.
+ * Provides single-writer atomic transactions per user without Workers Paid.
  *
  * Note: Binding is intentionally optional so the Worker degrades cleanly to
  * isolate-local tracking when `QUOTA_LEDGER_DO` is not yet bound in wrangler.toml.
@@ -68,6 +68,33 @@ export class QuotaLedgerDurableObject {
       )
     `);
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS search_quota_buckets (
+        scope TEXT NOT NULL,
+        bucket_key TEXT NOT NULL,
+        used_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (scope, bucket_key)
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS search_quota_inflight (
+        reservation_id TEXT PRIMARY KEY,
+        date_key TEXT NOT NULL,
+        month_key TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      )
+    `);
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS search_provider_usage (
+        bucket_date TEXT NOT NULL,
+        provider_id TEXT NOT NULL,
+        calls INTEGER NOT NULL DEFAULT 0,
+        successes INTEGER NOT NULL DEFAULT 0,
+        failures INTEGER NOT NULL DEFAULT 0,
+        credits_est INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (bucket_date, provider_id)
+      )
+    `);
+    this.sql.exec(`
       CREATE TABLE IF NOT EXISTS rate_hits (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         route_key TEXT NOT NULL,
@@ -77,10 +104,14 @@ export class QuotaLedgerDurableObject {
     this.initialized = true;
   }
 
-  private readUsed(scope: "daily" | "monthly", bucketKey: string): number {
+  private readUsedFrom(
+    table: "quota_buckets" | "search_quota_buckets",
+    scope: "daily" | "monthly",
+    bucketKey: string
+  ): number {
     const rows = this.sql
       .exec(
-        "SELECT used_count FROM quota_buckets WHERE scope = ? AND bucket_key = ?",
+        `SELECT used_count FROM ${table} WHERE scope = ? AND bucket_key = ?`,
         scope,
         bucketKey
       )
@@ -88,9 +119,14 @@ export class QuotaLedgerDurableObject {
     return Number(rows[0]?.used_count ?? 0);
   }
 
-  private incrementUsed(scope: "daily" | "monthly", bucketKey: string, delta: number): void {
+  private incrementUsedIn(
+    table: "quota_buckets" | "search_quota_buckets",
+    scope: "daily" | "monthly",
+    bucketKey: string,
+    delta: number
+  ): void {
     this.sql.exec(
-      `INSERT INTO quota_buckets (scope, bucket_key, used_count)
+      `INSERT INTO ${table} (scope, bucket_key, used_count)
        VALUES (?, ?, ?)
        ON CONFLICT(scope, bucket_key)
        DO UPDATE SET used_count = used_count + excluded.used_count`,
@@ -100,17 +136,24 @@ export class QuotaLedgerDurableObject {
     );
   }
 
-  private pruneStaleReservations(nowMs: number): void {
+  private pruneStale(
+    table: "quota_inflight" | "search_quota_inflight",
+    nowMs: number
+  ): void {
     const cutoff = nowMs - STALE_RESERVATION_TTL_MS;
-    this.sql.exec("DELETE FROM quota_inflight WHERE created_at_ms < ?", cutoff);
+    this.sql.exec(`DELETE FROM ${table} WHERE created_at_ms < ?`, cutoff);
   }
 
-  private handleReserve(body: {
-    reservationId?: unknown;
-    dailyLimit?: unknown;
-    monthlyLimit?: unknown;
-    nowMs?: unknown;
-  }): Response {
+  private handleReserveFor(
+    bucketTable: "quota_buckets" | "search_quota_buckets",
+    inflightTable: "quota_inflight" | "search_quota_inflight",
+    body: {
+      reservationId?: unknown;
+      dailyLimit?: unknown;
+      monthlyLimit?: unknown;
+      nowMs?: unknown;
+    }
+  ): Response {
     const nowMs =
       typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
     const dailyLimit =
@@ -126,27 +169,22 @@ export class QuotaLedgerDurableObject {
         ? body.reservationId.trim().slice(0, 128)
         : `res_${crypto.randomUUID()}`;
 
-    this.pruneStaleReservations(nowMs);
+    this.pruneStale(inflightTable, nowMs);
     const bucket = getWorkerUtcBucket(nowMs);
 
-    const dailyUsed = this.readUsed("daily", bucket.dateKey);
-    const monthlyUsed = this.readUsed("monthly", bucket.monthKey);
+    const dailyUsed = this.readUsedFrom(bucketTable, "daily", bucket.dateKey);
+    const monthlyUsed = this.readUsedFrom(bucketTable, "monthly", bucket.monthKey);
 
-    const activeDailyRows = this.sql
-      .exec(
-        "SELECT COUNT(*) AS cnt FROM quota_inflight WHERE date_key = ?",
-        bucket.dateKey
-      )
-      .toArray();
-    const activeMonthlyRows = this.sql
-      .exec(
-        "SELECT COUNT(*) AS cnt FROM quota_inflight WHERE month_key = ?",
-        bucket.monthKey
-      )
-      .toArray();
-
-    const activeDaily = Number(activeDailyRows[0]?.cnt ?? 0);
-    const activeMonthly = Number(activeMonthlyRows[0]?.cnt ?? 0);
+    const activeDaily = Number(
+      this.sql
+        .exec(`SELECT COUNT(*) AS cnt FROM ${inflightTable} WHERE date_key = ?`, bucket.dateKey)
+        .toArray()[0]?.cnt ?? 0
+    );
+    const activeMonthly = Number(
+      this.sql
+        .exec(`SELECT COUNT(*) AS cnt FROM ${inflightTable} WHERE month_key = ?`, bucket.monthKey)
+        .toArray()[0]?.cnt ?? 0
+    );
 
     if (dailyUsed + activeDaily >= dailyLimit) {
       return Response.json(
@@ -154,6 +192,10 @@ export class QuotaLedgerDurableObject {
           ok: false,
           scope: "daily",
           limit: dailyLimit,
+          dailyLimit,
+          dailyUsed,
+          monthlyLimit,
+          monthlyUsed,
           resetAt: bucket.dailyResetAt,
         },
         { status: 429 }
@@ -165,6 +207,10 @@ export class QuotaLedgerDurableObject {
           ok: false,
           scope: "monthly",
           limit: monthlyLimit,
+          dailyLimit,
+          dailyUsed,
+          monthlyLimit,
+          monthlyUsed,
           resetAt: bucket.monthlyResetAt,
         },
         { status: 429 }
@@ -172,7 +218,7 @@ export class QuotaLedgerDurableObject {
     }
 
     this.sql.exec(
-      "INSERT OR REPLACE INTO quota_inflight (reservation_id, date_key, month_key, created_at_ms) VALUES (?, ?, ?, ?)",
+      `INSERT OR REPLACE INTO ${inflightTable} (reservation_id, date_key, month_key, created_at_ms) VALUES (?, ?, ?, ?)`,
       reservationId,
       bucket.dateKey,
       bucket.monthKey,
@@ -182,53 +228,126 @@ export class QuotaLedgerDurableObject {
     return Response.json({
       ok: true,
       reservationId,
+      dailyUsed,
+      monthlyUsed,
       remainingDaily: Math.max(0, dailyLimit - (dailyUsed + activeDaily + 1)),
+      remainingMonthly: Math.max(0, monthlyLimit - (monthlyUsed + activeMonthly + 1)),
       resetAt: bucket.dailyResetAt,
+      monthlyResetAt: bucket.monthlyResetAt,
     });
   }
 
-  private handleCommit(body: { reservationId?: unknown }): Response {
+  private handleCommitFor(
+    bucketTable: "quota_buckets" | "search_quota_buckets",
+    inflightTable: "quota_inflight" | "search_quota_inflight",
+    body: { reservationId?: unknown }
+  ): Response {
     const reservationId =
       typeof body.reservationId === "string" ? body.reservationId.trim() : "";
     if (!reservationId) {
       return Response.json({ ok: false, error: "reservationId required" }, { status: 400 });
     }
-    const rows = this.sql
-      .exec(
-        "SELECT date_key, month_key FROM quota_inflight WHERE reservation_id = ?",
-        reservationId
-      )
-      .toArray();
-    const row = rows[0];
+    const row = this.sql
+      .exec(`SELECT date_key, month_key FROM ${inflightTable} WHERE reservation_id = ?`, reservationId)
+      .toArray()[0];
     if (!row) {
       return Response.json({ ok: false, settled: false });
     }
     // Always charge the reservation's original UTC bucket to prevent midnight rollover skew.
     const dateKey = String(row.date_key);
     const monthKey = String(row.month_key);
-    this.sql.exec("DELETE FROM quota_inflight WHERE reservation_id = ?", reservationId);
-    this.incrementUsed("daily", dateKey, 1);
-    this.incrementUsed("monthly", monthKey, 1);
+    this.sql.exec(`DELETE FROM ${inflightTable} WHERE reservation_id = ?`, reservationId);
+    this.incrementUsedIn(bucketTable, "daily", dateKey, 1);
+    this.incrementUsedIn(bucketTable, "monthly", monthKey, 1);
     return Response.json({ ok: true, settled: true, dateKey, monthKey });
   }
 
-  private handleRelease(body: { reservationId?: unknown }): Response {
+  private handleReleaseFor(
+    inflightTable: "quota_inflight" | "search_quota_inflight",
+    body: { reservationId?: unknown }
+  ): Response {
     const reservationId =
       typeof body.reservationId === "string" ? body.reservationId.trim() : "";
     if (!reservationId) {
       return Response.json({ ok: false, error: "reservationId required" }, { status: 400 });
     }
-    const rows = this.sql
-      .exec(
-        "SELECT reservation_id FROM quota_inflight WHERE reservation_id = ?",
-        reservationId
-      )
-      .toArray();
-    if (!rows[0]) {
+    const row = this.sql
+      .exec(`SELECT reservation_id FROM ${inflightTable} WHERE reservation_id = ?`, reservationId)
+      .toArray()[0];
+    if (!row) {
       return Response.json({ ok: false, released: false });
     }
-    this.sql.exec("DELETE FROM quota_inflight WHERE reservation_id = ?", reservationId);
+    this.sql.exec(`DELETE FROM ${inflightTable} WHERE reservation_id = ?`, reservationId);
     return Response.json({ ok: true, released: true });
+  }
+
+  private handleSearchUsage(body: { nowMs?: unknown }): Response {
+    const nowMs =
+      typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
+    this.pruneStale("search_quota_inflight", nowMs);
+    const bucket = getWorkerUtcBucket(nowMs);
+    const dailyUsed = this.readUsedFrom("search_quota_buckets", "daily", bucket.dateKey);
+    const monthlyUsed = this.readUsedFrom("search_quota_buckets", "monthly", bucket.monthKey);
+    const providerRows = this.sql
+      .exec(
+        "SELECT provider_id, calls, successes, failures, credits_est FROM search_provider_usage WHERE bucket_date = ?",
+        bucket.dateKey
+      )
+      .toArray();
+    return Response.json({
+      ok: true,
+      dateKey: bucket.dateKey,
+      monthKey: bucket.monthKey,
+      dailyUsed,
+      monthlyUsed,
+      dailyResetAt: bucket.dailyResetAt,
+      monthlyResetAt: bucket.monthlyResetAt,
+      providerUsage: providerRows.map((r) => ({
+        providerId: String(r.provider_id),
+        calls: Number(r.calls ?? 0),
+        successes: Number(r.successes ?? 0),
+        failures: Number(r.failures ?? 0),
+        creditsEst: Number(r.credits_est ?? 0),
+      })),
+    });
+  }
+
+  private handleRecordSearchProviderUsage(body: {
+    providerId?: unknown;
+    ok?: unknown;
+    creditsEst?: unknown;
+    nowMs?: unknown;
+  }): Response {
+    const providerId =
+      typeof body.providerId === "string" ? body.providerId.trim().slice(0, 40) : "";
+    if (!providerId || !/^[a-z0-9_-]+$/i.test(providerId)) {
+      return Response.json({ ok: false, error: "Invalid providerId" }, { status: 400 });
+    }
+    const nowMs =
+      typeof body.nowMs === "number" && Number.isFinite(body.nowMs) ? body.nowMs : Date.now();
+    const bucket = getWorkerUtcBucket(nowMs);
+    const ok = body.ok === true;
+    const credits =
+      typeof body.creditsEst === "number" && Number.isFinite(body.creditsEst)
+        ? Math.max(0, Math.floor(body.creditsEst))
+        : 0;
+
+    this.sql.exec(
+      `INSERT INTO search_provider_usage (bucket_date, provider_id, calls, successes, failures, credits_est)
+       VALUES (?, ?, 1, ?, ?, ?)
+       ON CONFLICT(bucket_date, provider_id)
+       DO UPDATE SET
+         calls = calls + 1,
+         successes = successes + excluded.successes,
+         failures = failures + excluded.failures,
+         credits_est = credits_est + excluded.credits_est`,
+      bucket.dateKey,
+      providerId,
+      ok ? 1 : 0,
+      ok ? 0 : 1,
+      credits
+    );
+    return Response.json({ ok: true });
   }
 
   private handleRateCheck(body: {
@@ -281,11 +400,21 @@ export class QuotaLedgerDurableObject {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     switch (url.pathname) {
       case "/reserve":
-        return this.handleReserve(body);
+        return this.handleReserveFor("quota_buckets", "quota_inflight", body);
       case "/commit":
-        return this.handleCommit(body);
+        return this.handleCommitFor("quota_buckets", "quota_inflight", body);
       case "/release":
-        return this.handleRelease(body);
+        return this.handleReleaseFor("quota_inflight", body);
+      case "/search-reserve":
+        return this.handleReserveFor("search_quota_buckets", "search_quota_inflight", body);
+      case "/search-commit":
+        return this.handleCommitFor("search_quota_buckets", "search_quota_inflight", body);
+      case "/search-release":
+        return this.handleReleaseFor("search_quota_inflight", body);
+      case "/search-usage":
+        return this.handleSearchUsage(body);
+      case "/search-provider-usage":
+        return this.handleRecordSearchProviderUsage(body);
       case "/rate-check":
         return this.handleRateCheck(body);
       default:

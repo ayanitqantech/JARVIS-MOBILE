@@ -180,6 +180,7 @@ export type MobileScreen =
 export type SettingsSection =
   | "main"
   | "ai_provider"
+  | "knowledge_search"
   | "image_file_apis"
   | "voice"
   | "memory"

@@ -313,6 +313,20 @@ function sanitizeSources(rawSources: unknown): readonly AgentSourceItem[] | unde
       typeof item.publishedAt === "string" && item.publishedAt.trim().length > 0
         ? redactAgentText(item.publishedAt, 64)
         : undefined;
+    const retrievedAt =
+      typeof item.retrievedAt === "string" && item.retrievedAt.trim().length > 0
+        ? redactAgentText(item.retrievedAt, 64)
+        : undefined;
+    const domain =
+      typeof item.domain === "string" && item.domain.trim().length > 0
+        ? redactAgentText(item.domain, 120)
+        : undefined;
+    const providerId =
+      typeof item.providerId === "string" && item.providerId.trim().length > 0
+        ? redactAgentText(item.providerId, 64)
+        : undefined;
+    const isCached =
+      typeof item.isCached === "boolean" ? item.isCached : undefined;
 
     seenUrls.add(safeUrl);
     clean.push(
@@ -322,6 +336,10 @@ function sanitizeSources(rawSources: unknown): readonly AgentSourceItem[] | unde
         snippet,
         source: source || "external",
         ...(publishedAt ? { publishedAt } : {}),
+        ...(retrievedAt ? { retrievedAt } : {}),
+        ...(domain ? { domain } : {}),
+        ...(providerId ? { providerId } : {}),
+        ...(isCached !== undefined ? { isCached } : {}),
       })
     );
   }

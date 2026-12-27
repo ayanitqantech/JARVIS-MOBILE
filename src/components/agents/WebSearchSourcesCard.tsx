@@ -14,6 +14,21 @@ function getHostnameLabel(rawUrl: string): string {
   }
 }
 
+function formatShortTimestamp(raw?: string): string {
+  if (!raw) return "";
+  const ts = Date.parse(raw);
+  if (!Number.isFinite(ts)) return "";
+  try {
+    return new Date(ts).toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    });
+  } catch {
+    return "";
+  }
+}
+
 /**
  * Compact, mobile-safe source & attribution card rendered below assistant
  * responses backed by the `net.web_search` Agent.
@@ -32,7 +47,7 @@ export function WebSearchSourcesCard({ agentMeta }: WebSearchSourcesCardProps) {
       return {
         ...item,
         url: safeUrl,
-        host: getHostnameLabel(safeUrl),
+        host: item.domain?.trim() || getHostnameLabel(safeUrl),
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -45,6 +60,10 @@ export function WebSearchSourcesCard({ agentMeta }: WebSearchSourcesCardProps) {
     typeof agentMeta.data?.isGeneralWebIndex === "boolean"
       ? agentMeta.data.isGeneralWebIndex
       : false;
+  const isCachedFallback =
+    Boolean(agentMeta.data?.isCachedFallback) ||
+    Boolean(agentMeta.cached?.hit) ||
+    safeSources.some((s) => s.isCached === true);
   const safeAttributionUrl = agentMeta.attribution?.url
     ? sanitizeAgentSourceUrl(agentMeta.attribution.url)
     : null;
@@ -72,11 +91,23 @@ export function WebSearchSourcesCard({ agentMeta }: WebSearchSourcesCardProps) {
                 : `Sources (${safeSources.length})`}
           </span>
         </div>
-        {!isError && !isEmpty && !isGeneralWebIndex && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-            <Info className="h-3 w-3 shrink-0" />
-            <span>Encyclopedic / instant answers</span>
-          </span>
+        {!isError && !isEmpty && (
+          <div className="flex items-center gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
+            {isCachedFallback ? (
+              <span className="font-medium text-amber-700 dark:text-amber-300">
+                Offline cache
+              </span>
+            ) : isGeneralWebIndex ? (
+              <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                Live
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1">
+                <Info className="h-3 w-3 shrink-0" />
+                <span>Encyclopedic / instant answers</span>
+              </span>
+            )}
+          </div>
         )}
       </div>
 
@@ -88,25 +119,33 @@ export function WebSearchSourcesCard({ agentMeta }: WebSearchSourcesCardProps) {
 
       {safeSources.length > 0 && (
         <ul className="mt-2 max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
-          {safeSources.map((src, idx) => (
-            <li key={`${src.url}-${idx}`} className="min-w-0">
-              <button
-                type="button"
-                onClick={() => openExternalUrl(src.url)}
-                className="group flex w-full min-w-0 items-start justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-2.5 py-2 text-left transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/10 dark:bg-[#1f222a] dark:hover:border-white/20 dark:hover:bg-[#252832]"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="break-words font-medium leading-snug text-zinc-900 group-hover:underline dark:text-zinc-100">
-                    {src.title}
+          {safeSources.map((src, idx) => {
+            const publishedLabel = formatShortTimestamp(src.publishedAt);
+            const retrievedLabel = formatShortTimestamp(src.retrievedAt);
+            const metaParts = [src.source, src.host];
+            if (publishedLabel) metaParts.push(`Pub ${publishedLabel}`);
+            else if (retrievedLabel) metaParts.push(`Fetched ${retrievedLabel}`);
+            if (src.isCached) metaParts.push("Cached");
+            return (
+              <li key={`${src.url}-${idx}`} className="min-w-0">
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(src.url)}
+                  className="group flex w-full min-w-0 items-start justify-between gap-2 rounded-lg border border-zinc-200/80 bg-white px-2.5 py-2 text-left transition-colors hover:border-zinc-300 hover:bg-zinc-50 dark:border-white/10 dark:bg-[#1f222a] dark:hover:border-white/20 dark:hover:bg-[#252832]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="break-words font-medium leading-snug text-zinc-900 group-hover:underline dark:text-zinc-100">
+                      {src.title}
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                      {metaParts.join(" · ")}
+                    </div>
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                    {src.source} · {src.host}
-                  </div>
-                </div>
-                <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400 transition-colors group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-200" />
-              </button>
-            </li>
-          ))}
+                  <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-zinc-400 transition-colors group-hover:text-zinc-700 dark:text-zinc-500 dark:group-hover:text-zinc-200" />
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 
