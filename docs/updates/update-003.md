@@ -1,24 +1,28 @@
 # JARVIS Mobile — Update 003
 
 - **Record type:** Bug-fix implementation
-- **Status:** IMPLEMENTED — VERIFICATION PENDING
+- **Status:** MERGED TO MAIN — CI AND ANDROID APK BUILD PASSED
 - **Baseline commit:** `9d473cbb96ea33dc1ddc25416ec5a26678deaaa4`
-- **Branch:** `fix/byok-gemini-default-routing`
+- **Feature branch:** `fix/byok-gemini-default-routing`
+- **Pull request:** [#1 — fix(byok): stop forcing Gemini for Personal AI](https://github.com/ayanitqantech/JARVIS-MOBILE/pull/1) (merged)
+- **Merge commit on main:** `e6a1d1eff822b45821b81fac20e13e1d4a3bbebd`
+- **Android workflow:** [Run #19 — Android Debug APK Build](https://github.com/ayanitqantech/JARVIS-MOBILE/actions/runs/52141545052) — SUCCESS
+- **APK pre-release:** [JARVIS Debug Build 19](https://github.com/ayanitqantech/JARVIS-MOBILE/releases/tag/debug-19-1)
+- **APK asset:** `app-debug.apk` — 21,176,141 bytes
+- **APK SHA-256:** `82bb04cf82fe1cf228fcfd1cbd5e6607186655abf1e4b36eeee7d8be9d7b2977`
 
 ## Goal
 
 Repair Personal AI (BYOK) provider selection so an unconfigured default Gemini binding does not force Gemini API credentials when another Personal provider is already configured. Preserve strict separation from Managed AI.
 
-## Verified current-state findings
+## Findings
 
-- Chat and reasoning capability defaults point to the built-in `gemini` instance.
-- Their default `allowFallback` is `false`.
-- Personal AI mode selection only changes the saved execution mode; it does not select a configured provider.
-- The legacy credential migration path handled Groq and OpenAI but omitted Gemini.
-- The legacy secure-key mirror mapping also omitted Gemini.
-- Managed AI credentials are held in a separate service/configuration path and must not be used by Personal BYOK.
+- Chat and reasoning capability defaults pointed to the built-in `gemini` instance, with `allowFallback: false`.
+- Personal AI mode selection only changed the saved execution mode; it did not select a configured provider.
+- Legacy Gemini migration and secure-key mirroring were missing.
+- Managed AI credentials use a separate service/configuration path and are not used by the Personal BYOK routing path.
 
-## In scope
+## Implemented changes
 
 1. Migrate legacy Gemini API credentials into the canonical Universal Provider primary slot.
 2. Restore legacy Gemini primary-slot mirroring for backward compatibility.
@@ -26,42 +30,48 @@ Repair Personal AI (BYOK) provider selection so an unconfigured default Gemini b
 4. Keep normal provider-failure failover governed by existing user settings.
 5. If no eligible Personal provider is configured, return an actionable configuration error without attempting the default Gemini endpoint.
 6. Add regression tests for legacy Gemini migration, missing-default-key recovery, and no-key behavior.
+7. Add the BYOK regression test command to the Android APK workflow before typecheck/build.
 
-## Out of scope
+## Scope and safety
 
-- Changing Managed AI provider configuration or credentials.
-- Changing API pricing, quotas, provider model catalogs, or environment variables.
-- Enabling fallback after authentication, quota, network, or server failures when the user has disabled it.
-- Changing application version metadata or release tags.
-
-## Acceptance criteria
-
-- A legacy Gemini key is migrated to `uprov:gemini:primary` without exposing the secret.
-- With Gemini unconfigured and Groq configured, a default Personal chat request uses Groq and never calls Gemini.
-- With no Personal provider configured, the request fails before making an upstream provider request and gives a provider-neutral setup instruction.
+- No Managed AI credentials or `.env` configuration were changed.
 - Explicit provider overrides remain strict.
-- Managed AI credentials are never read by the Personal BYOK routing path.
+- Normal provider failures continue to obey the existing fallback preference.
+- No app version metadata was changed.
 
-## Verification plan and current status
+## Verification results
 
-- **NOT RUN:** `npm run lint` — no repository execution environment is exposed by the GitHub connector.
-- **NOT RUN:** `node --import tsx --test tests/chatProviderRouting.test.ts`.
-- **NOT RUN:** `npm run build:web`.
-- **NOT RUN:** Android APK workflow. The existing workflow supports `workflow_dispatch`, but the connected GitHub actions tools expose run inspection/retry only, not workflow dispatch. The workflow now includes the BYOK regression test command before typecheck/build; manually dispatch it against this branch to verify the fix and APK.
-- **PASS:** Latest branch comparison against main shows no divergence from base (ahead only); PR mergeability is checked separately.
-- **NOT RUN:** Final runtime verification on a physical Android device.
+| Check | Result |
+|---|---|
+| Personal BYOK provider routing regression tests | **PASS** |
+| TypeScript typecheck | **PASS** |
+| Production web build | **PASS** |
+| Web build output verification | **PASS** |
+| Compiled bundle secret check | **PASS** |
+| Capacitor Android sync and forensic asset verification | **PASS** |
+| Firebase Android configuration validation | **PASS** |
+| Android Debug APK Gradle build | **PASS** |
+| APK identity, launcher, icons, web assets, and signing verification | **PASS** |
+| APK pre-release publication | **PASS** |
+| Physical-device Personal BYOK runtime test | **NOT RUN** |
+
+Workflow run #19 completed successfully on `main` at merge commit `e6a1d1eff822b45821b81fac20e13e1d4a3bbebd`. All workflow steps, including APK build and APK verification, completed successfully.
 
 ## Risks and rollback
 
 - Routing recovery is intentionally limited to a missing credential on the selected default provider; normal provider failures retain existing fallback policy.
-- Rollback by reverting the scoped commits on this feature branch; do not rewrite shared history.
+- To revert this merged change without rewriting shared history, create a new branch from the current `main` and run:
+  `git revert -m 1 e6a1d1eff822b45821b81fac20e13e1d4a3bbebd`
+- Review the generated revert diff and CI results before merging the rollback PR.
+- Keep this update record for diagnosis and rollback traceability.
 
 ## Completion checklist
 
-- [ ] Implementation reviewed
-- [ ] Regression tests pass
-- [ ] Typecheck passes
-- [ ] Web build passes
-- [ ] Android build status recorded
-- [ ] Final diff reviewed
-- [ ] Pull request created
+- [x] Implementation reviewed
+- [x] Regression tests pass
+- [x] Typecheck passes
+- [x] Web build passes
+- [x] Android APK build and verification pass
+- [x] Final diff reviewed
+- [x] Pull request merged to main
+- [ ] Physical-device runtime verification
