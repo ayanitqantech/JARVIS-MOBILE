@@ -503,6 +503,8 @@ export interface ChatMessage {
     memoriesUsed: number;
     fallbackUsed?: boolean;
   };
+  /** Local-only structured Agent metadata persisted in SQLite `meta_json` / IndexedDB. Never sent to Firestore. */
+  agentMeta?: import("../services/agents/resultFormatter").AgentMetaJsonPayload;
 }
 
 export interface ConversationThread {

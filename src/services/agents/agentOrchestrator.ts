@@ -19,7 +19,8 @@
  */
 
 import { AgentRegistry, createAgentRegistry } from "./agentRegistry";
-import { AgentCacheStore } from "./cacheStore";
+import { ensureDefaultAgentsRegistered } from "./bootstrapAgents";
+import { AgentCacheStore, createAgentCacheStore } from "./cacheStore";
 import { validateAgentParameters } from "./parameterValidator";
 import { evaluateAgentPermissions } from "./permissionManager";
 import {
@@ -1028,13 +1029,16 @@ export function createAgentOrchestrator(
 let defaultOrchestratorInstance: AgentOrchestrator | null = null;
 
 /**
- * Returns the shared empty default Orchestrator instance.
- * Starts with zero registered Agents in Phase 2 so existing chat behavior is
- * completely unaffected until Phase 3+ explicitly registers Agents.
+ * Returns the shared default Orchestrator instance.
+ * Lazily registers built-in default Agents (`net.web_search`) exactly once
+ * with a UID-isolated in-memory TTL cache for avoiding repeated searches.
  */
 export function getDefaultAgentOrchestrator(): AgentOrchestrator {
   if (!defaultOrchestratorInstance) {
-    defaultOrchestratorInstance = createAgentOrchestrator();
+    defaultOrchestratorInstance = createAgentOrchestrator({
+      cacheStore: createAgentCacheStore({ maxEntries: 100 }),
+    });
   }
+  ensureDefaultAgentsRegistered(defaultOrchestratorInstance.registry);
   return defaultOrchestratorInstance;
 }

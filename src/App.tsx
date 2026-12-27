@@ -55,6 +55,7 @@ import {
   type UiColorMode,
 } from "./services/localAccountStore";
 import { isManagedAiConfigured } from "./services/managed/managedConfig";
+import type { NeuralAgentStatusUpdate } from "./services/neural/types";
 import {
   clearAllDurableLocalData,
   deleteLocalConversation,
@@ -172,6 +173,7 @@ export default function App() {
   });
 
   const [isGenerating, setIsGenerating] = useState(false);
+  const [agentStatus, setAgentStatus] = useState<NeuralAgentStatusUpdate | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceCaption, setVoiceCaption] = useState("");
@@ -793,6 +795,7 @@ export default function App() {
       abortControllerRef.current = controller;
 
       setIsGenerating(true);
+      setAgentStatus(null);
       const streamMsgId = `msg_${Date.now()}_stream`;
       let hasStreamedBubble = false;
 
@@ -821,6 +824,10 @@ export default function App() {
           overrideModelId: isManagedTurn ? undefined : options?.overrideModelId,
           voiceMode: Boolean(options?.voiceOnly),
           signal: controller.signal,
+          onAgentStatus: (status) => {
+            if (controller.signal.aborted) return;
+            setAgentStatus(status.state === "done" || status.state === "error" ? null : status);
+          },
           onStreamText: (accumulatedText) => {
             if (controller.signal.aborted || !accumulatedText) return;
             hasStreamedBubble = true;
@@ -858,8 +865,10 @@ export default function App() {
               ? "Google Gemini Image"
               : result.providerId === "local_gate"
                 ? "JARVIS Neural Gate"
-                : PROVIDER_CATALOG[result.providerId as ProviderId]?.name ||
-                  result.providerId);
+                : result.providerId === "local_agent"
+                  ? "JARVIS Web Search"
+                  : PROVIDER_CATALOG[result.providerId as ProviderId]?.name ||
+                    result.providerId);
 
         const mediaItems =
           result.generatedMediaList && result.generatedMediaList.length > 0
@@ -909,25 +918,34 @@ export default function App() {
                 }))
               : undefined,
           neuralMeta: result.capability
-            ? result.executionMode === "managed" ||
-              result.providerId === "jarvis_managed"
+            ? result.providerId === "local_agent"
               ? {
-                  providerLabel: "JARVIS",
+                  providerLabel: "JARVIS Web Search",
                   modelId: "",
                   capability: result.capability,
-                  memoriesUsed: result.memoriesUsed || 0,
-                  fallbackUsed: false,
-                }
-              : {
-                  providerLabel: result.modelId
-                    ? `JARVIS (${result.modelId})`
-                    : `JARVIS (${providerDisplayName})`,
-                  modelId: result.modelId,
-                  capability: result.capability,
-                  memoriesUsed: result.memoriesUsed || 0,
+                  memoriesUsed: 0,
                   fallbackUsed: result.fallbackUsed,
                 }
+              : result.executionMode === "managed" ||
+                  result.providerId === "jarvis_managed"
+                ? {
+                    providerLabel: "JARVIS",
+                    modelId: "",
+                    capability: result.capability,
+                    memoriesUsed: result.memoriesUsed || 0,
+                    fallbackUsed: false,
+                  }
+                : {
+                    providerLabel: result.modelId
+                      ? `JARVIS (${result.modelId})`
+                      : `JARVIS (${providerDisplayName})`,
+                    modelId: result.modelId,
+                    capability: result.capability,
+                    memoriesUsed: result.memoriesUsed || 0,
+                    fallbackUsed: result.fallbackUsed,
+                  }
             : undefined,
+          ...(result.agentMeta ? { agentMeta: result.agentMeta } : {}),
         };
 
         setEphemeralByThread((prev) => {
@@ -1002,6 +1020,7 @@ export default function App() {
           removeEphemeral(threadId, streamMsgId);
         }
         setIsGenerating(false);
+        setAgentStatus(null);
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
         }
@@ -1731,6 +1750,7 @@ export default function App() {
                   universalProviders={universalProviders}
                   capabilityDefaults={capabilityDefaults}
                   isGenerating={isGenerating}
+                  agentStatus={agentStatus}
                   isSpeaking={isSpeaking}
                   voiceError={voiceError}
                   selectedOverrideInstanceId={chatProviderOverride}

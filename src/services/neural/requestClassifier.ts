@@ -1,5 +1,95 @@
 import type { ChatAttachment } from "../../types/jarvis";
+import { parseExplicitAgentSlashCommand } from "../agents/agentOrchestrator";
 import type { RequestClassification } from "./types";
+
+export interface WebSearchIntentMatch {
+  readonly shouldSearch: boolean;
+  readonly query: string;
+  readonly explicit: boolean;
+}
+
+const WEB_SEARCH_EXPLICIT_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  "search",
+  "web",
+  "lookup",
+]);
+
+const WEB_SEARCH_EXCLUSION_PATTERNS: readonly RegExp[] = [
+  /^\s*(hi|hello|hey|thanks|thank\s+you|good\s+(morning|afternoon|evening|night)|bye|ok|okay|yes|no)\b[!?.]*\s*$/i,
+  /\b(calculate|compute|evaluate|convert\s+\d|what\s+time\s+is\s+it|current\s+time|set\s+(?:a\s+)?timer)\b/i,
+  /^\s*[\d\s+\-*/().^%=]+\s*$/,
+  /\b(write|fix|debug|refactor|explain)\s+(this|my|the)?\s*(code|function|bug|error|component|sql|regex)\b/i,
+  /^\s*\/(?!search\b|web\b|lookup\b)[a-z]/i,
+];
+
+const WEB_SEARCH_INTENT_PATTERNS: readonly RegExp[] = [
+  /^(?:please\s+|can\s+you\s+|could\s+you\s+)?search(?:\s+the)?\s+(?:web|internet|online)\s+(?:for|about)\s+(.+)$/i,
+  /^(?:please\s+|can\s+you\s+|could\s+you\s+)?search\s+(?:for|about)\s+(.+)$/i,
+  /^(?:please\s+|can\s+you\s+|could\s+you\s+)?look\s+up\s+(.+)$/i,
+  /^(?:please\s+|can\s+you\s+|could\s+you\s+)?find\s+(?:information|info|details|facts|articles|sources|reliable\s+sources)\s+(?:about|on|for)\s+(.+?)(?:\s+on\s+the\s+(?:web|internet|online))?$/i,
+  /^(?:what\s+(?:is|are)\s+the\s+)?(latest|recent|current)\s+(?:news|updates|developments|reports)\s+(?:about|on|for|regarding)\s+(.+)$/i,
+  /^(?:please\s+|can\s+you\s+|could\s+you\s+)?check\s+online\s+(?:for|about)\s+(.+)$/i,
+  // Bengali explicit search intents
+  /^(.+?)\s+(?:সম্পর্কে|ব্যাপারে|নিয়ে|নিয়ে)?\s*(?:ওয়েব\s*সার্চ|ওয়েব\s*সার্চ|সার্চ|খুঁজে\s*(?:দাও|বের\s*করো|দেখো)|ইন্টারনেটে\s*খুঁজে\s*(?:দাও|বের\s*করো))$/u,
+  /^(?:সাম্প্রতিক|সর্বশেষ|তাজা)\s+(?:খবর|আপডেট|তথ্য)\s+(.+)$/u,
+];
+
+function cleanExtractedQuery(raw: string): string {
+  return raw
+    .replace(/\s+on\s+the\s+(?:web|internet|online)\s*[?.!]*$/i, "")
+    .replace(/^[:"'`]+|[:"'`?.!]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
+/**
+ * Conservatively detects whether a normal Chat prompt clearly asks for
+ * external / web-sourced information. Never triggers on bare questions,
+ * casual conversation, math, coding help, or restricted device actions.
+ */
+export function detectWebSearchIntent(prompt: string): WebSearchIntentMatch {
+  const trimmed = (prompt || "").trim();
+  if (!trimmed || trimmed.length < 3) {
+    return { shouldSearch: false, query: "", explicit: false };
+  }
+
+  // Respect explicit slash commands via the existing Phase 2 parser.
+  const slash = parseExplicitAgentSlashCommand(trimmed);
+  if (slash && WEB_SEARCH_EXPLICIT_SLASH_COMMANDS.has(slash.command)) {
+    const query = cleanExtractedQuery(slash.rawArgs);
+    if (!query) {
+      return { shouldSearch: false, query: "", explicit: true };
+    }
+    return { shouldSearch: true, query, explicit: true };
+  }
+
+  // Never hijack restricted device actions (local_gate handles them).
+  if (RESTRICTED_DEVICE_ACTION_PATTERNS.some((re) => re.test(trimmed))) {
+    return { shouldSearch: false, query: "", explicit: false };
+  }
+
+  // Never hijack casual chat, math, or coding prompts.
+  if (WEB_SEARCH_EXCLUSION_PATTERNS.some((re) => re.test(trimmed))) {
+    return { shouldSearch: false, query: "", explicit: false };
+  }
+
+  for (let i = 0; i < WEB_SEARCH_INTENT_PATTERNS.length; i += 1) {
+    const match = WEB_SEARCH_INTENT_PATTERNS[i].exec(trimmed);
+    if (!match) continue;
+    // Pattern for "(latest|recent|current) news about X" captures modifier in group 1 and topic in group 2.
+    const rawCandidate =
+      match.length >= 3 && match[2]
+        ? `${match[1]} news ${match[2]}`
+        : match[1] || "";
+    const query = cleanExtractedQuery(rawCandidate);
+    if (query.length >= 2) {
+      return { shouldSearch: true, query, explicit: false };
+    }
+  }
+
+  return { shouldSearch: false, query: "", explicit: false };
+}
 
 const RESTRICTED_DEVICE_ACTION_PATTERNS: RegExp[] = [
   /\b(wipe|factory\s+reset|format)\s+(my\s+)?(phone|device|android|storage)\b/i,

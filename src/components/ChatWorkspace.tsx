@@ -58,6 +58,8 @@ import type {
   PublicProviderView,
   UniversalProviderInstance,
 } from "../types/jarvis";
+import type { NeuralAgentStatusUpdate } from "../services/neural/types";
+import { WebSearchSourcesCard } from "./agents/WebSearchSourcesCard";
 import { MarkdownMessage } from "./MarkdownMessage";
 
 interface ChatWorkspaceProps {
@@ -71,6 +73,7 @@ interface ChatWorkspaceProps {
   universalProviders?: UniversalProviderInstance[];
   capabilityDefaults?: CapabilityDefaultsMap;
   isGenerating: boolean;
+  agentStatus?: NeuralAgentStatusUpdate | null;
   isSpeaking: boolean;
   voiceError?: string | null;
   selectedOverrideInstanceId?: string;
@@ -217,6 +220,13 @@ const MessageRow = memo(function MessageRow({
         <div className="space-y-2">
           <MarkdownMessage content={msg.content} isStreaming={isStreaming} />
 
+          {!isStreaming &&
+            msg.agentMeta &&
+            (msg.agentMeta.kind === "web_search" ||
+              msg.agentMeta.agentId === "net.web_search") && (
+              <WebSearchSourcesCard agentMeta={msg.agentMeta} />
+            )}
+
           {isStreaming ? (
             <div className="flex items-center gap-2 pt-1">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" />
@@ -342,6 +352,7 @@ export function ChatWorkspace({
   universalProviders = [],
   capabilityDefaults,
   isGenerating,
+  agentStatus,
   isSpeaking,
   voiceError,
   selectedOverrideInstanceId,
@@ -1003,7 +1014,13 @@ export function ChatWorkspace({
               <div className="flex items-center justify-between gap-3 py-1 text-xs text-zinc-500 dark:text-zinc-400">
                 <div className="flex items-center gap-2">
                   <Loader2 className="h-4 w-4 animate-spin text-zinc-500 dark:text-zinc-400" />
-                  <span>Thinking...</span>
+                  <span>
+                    {agentStatus?.state === "searching"
+                      ? "Searching sources..."
+                      : agentStatus?.state === "summarizing"
+                        ? "Summarizing search results..."
+                        : "Thinking..."}
+                  </span>
                 </div>
                 <button
                   type="button"

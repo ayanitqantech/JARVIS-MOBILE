@@ -283,6 +283,102 @@ export async function deleteLocalConversation(
   await idbDelete(`conv:${uid}:${threadId}`);
 }
 
+function isPlainMetaObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isSafeHttpsUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2_048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && !parsed.username && !parsed.password && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeLoadedAgentMeta(
+  raw: unknown
+): ChatMessage["agentMeta"] | undefined {
+  if (!isPlainMetaObject(raw)) return undefined;
+  if (raw.schemaVersion !== 1) return undefined;
+  if (typeof raw.agentId !== "string" || !raw.agentId.trim()) return undefined;
+  if (typeof raw.kind !== "string" || typeof raw.status !== "string") return undefined;
+  if (typeof raw.ok !== "boolean") return undefined;
+  if (typeof raw.summaryText !== "string") return undefined;
+  if (typeof raw.untrustedExternalContent !== "boolean") return undefined;
+  if (typeof raw.latencyMs !== "number" || !Number.isFinite(raw.latencyMs)) return undefined;
+  if (typeof raw.recordedAtMs !== "number" || !Number.isFinite(raw.recordedAtMs)) return undefined;
+
+  let safeSources: NonNullable<ChatMessage["agentMeta"]>["sources"] | undefined;
+  if (Array.isArray(raw.sources)) {
+    const filtered = raw.sources
+      .filter((item): item is Record<string, unknown> => isPlainMetaObject(item))
+      .map((item) => {
+        if (!isSafeHttpsUrl(item.url)) return null;
+        if (typeof item.title !== "string" || typeof item.source !== "string") return null;
+        return {
+          title: item.title,
+          url: item.url,
+          snippet: typeof item.snippet === "string" ? item.snippet : "",
+          source: item.source,
+          ...(typeof item.publishedAt === "string" ? { publishedAt: item.publishedAt } : {}),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .slice(0, 12);
+    if (filtered.length > 0) safeSources = filtered;
+  }
+
+  let safeAttribution: NonNullable<ChatMessage["agentMeta"]>["attribution"] | undefined;
+  if (isPlainMetaObject(raw.attribution) && typeof raw.attribution.text === "string") {
+    safeAttribution = {
+      text: raw.attribution.text,
+      ...(isSafeHttpsUrl(raw.attribution.url) ? { url: raw.attribution.url } : {}),
+    };
+  }
+
+  let safeError: NonNullable<ChatMessage["agentMeta"]>["error"] | undefined;
+  if (
+    isPlainMetaObject(raw.error) &&
+    typeof raw.error.code === "string" &&
+    typeof raw.error.userMessage === "string" &&
+    typeof raw.error.retryable === "boolean"
+  ) {
+    safeError = {
+      code: raw.error.code as NonNullable<ChatMessage["agentMeta"]>["error"] extends { code: infer C } ? C : never,
+      userMessage: raw.error.userMessage,
+      retryable: raw.error.retryable,
+      ...(typeof raw.error.statusCode === "number" && Number.isFinite(raw.error.statusCode)
+        ? { statusCode: raw.error.statusCode }
+        : {}),
+    };
+  }
+
+  return {
+    schemaVersion: 1,
+    ...(typeof raw.requestId === "string" ? { requestId: raw.requestId } : {}),
+    agentId: raw.agentId,
+    kind: raw.kind as NonNullable<ChatMessage["agentMeta"]>["kind"],
+    status: raw.status as NonNullable<ChatMessage["agentMeta"]>["status"],
+    ok: raw.ok,
+    summaryText: raw.summaryText,
+    data: isPlainMetaObject(raw.data) ? raw.data : null,
+    ...(safeSources ? { sources: safeSources } : {}),
+    ...(safeAttribution ? { attribution: safeAttribution } : {}),
+    untrustedExternalContent: raw.untrustedExternalContent,
+    latencyMs: raw.latencyMs,
+    ...(safeError ? { error: safeError } : {}),
+    recordedAtMs: raw.recordedAtMs,
+  };
+}
+
 export async function upsertLocalMessage(
   uid: string,
   threadId: string,
@@ -290,9 +386,13 @@ export async function upsertLocalMessage(
   createdAtMs = Date.now()
 ): Promise<void> {
   await initDurableLocalStore();
+  const safeAgentMeta = message.agentMeta
+    ? sanitizeLoadedAgentMeta(message.agentMeta)
+    : undefined;
   const metaJson = JSON.stringify({
     neuralMeta: message.neuralMeta,
     error: message.error,
+    ...(safeAgentMeta ? { agentMeta: safeAgentMeta } : {}),
   });
   if (sqliteConn) {
     await sqliteConn.run(
@@ -312,7 +412,14 @@ export async function upsertLocalMessage(
     );
     return;
   }
-  const rec = { ...message, uid, threadId, createdAtMs, deleted: false };
+  const rec = {
+    ...message,
+    ...(safeAgentMeta ? { agentMeta: safeAgentMeta } : { agentMeta: undefined }),
+    uid,
+    threadId,
+    createdAtMs,
+    deleted: false,
+  };
   memMessages.set(message.id, rec);
   await idbPut(`msg:${uid}:${threadId}:${message.id}`, rec);
 }
@@ -329,12 +436,17 @@ export async function listLocalMessages(
       [uid, threadId]
     );
     return (res.values || []).map((row) => {
-      let meta: { neuralMeta?: ChatMessage["neuralMeta"]; error?: boolean } = {};
+      let meta: {
+        neuralMeta?: ChatMessage["neuralMeta"];
+        error?: boolean;
+        agentMeta?: unknown;
+      } = {};
       try {
         if (row.meta_json) meta = JSON.parse(String(row.meta_json));
       } catch {
         // ignore bad meta JSON
       }
+      const agentMeta = sanitizeLoadedAgentMeta(meta.agentMeta);
       return {
         id: String(row.id),
         role: row.role === "assistant" ? "assistant" : "user",
@@ -342,6 +454,7 @@ export async function listLocalMessages(
         timestamp: String(row.timestamp_label),
         neuralMeta: meta.neuralMeta,
         error: meta.error,
+        ...(agentMeta ? { agentMeta } : {}),
       };
     });
   }
@@ -363,14 +476,18 @@ export async function listLocalMessages(
   }
   return Array.from(byId.values())
     .sort((a, b) => a.createdAtMs - b.createdAtMs)
-    .map(({ id, role, content, timestamp, neuralMeta, error }) => ({
-      id,
-      role,
-      content,
-      timestamp,
-      neuralMeta,
-      error,
-    }));
+    .map(({ id, role, content, timestamp, neuralMeta, error, agentMeta }) => {
+      const safeAgentMeta = sanitizeLoadedAgentMeta(agentMeta);
+      return {
+        id,
+        role,
+        content,
+        timestamp,
+        neuralMeta,
+        error,
+        ...(safeAgentMeta ? { agentMeta: safeAgentMeta } : {}),
+      };
+    });
 }
 
 export async function saveKvSetting(

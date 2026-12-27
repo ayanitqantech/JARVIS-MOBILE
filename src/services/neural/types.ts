@@ -53,6 +53,12 @@ export interface PrivacyFilteredPayload {
   disclosure: OutboundDisclosureSummary;
 }
 
+export interface NeuralAgentStatusUpdate {
+  readonly state: "searching" | "summarizing" | "done" | "error";
+  readonly agentId: string;
+  readonly query?: string;
+}
+
 export interface NeuralExecuteInput {
   uid: string;
   threadId?: string;
@@ -75,6 +81,8 @@ export interface NeuralExecuteInput {
   signal?: AbortSignal;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
   agentRequest?: NeuralAgentExecutionHint;
+  enableAutoWebSearch?: boolean;
+  onAgentStatus?: (status: NeuralAgentStatusUpdate) => void;
 }
 
 export interface NeuralExecuteOutput {

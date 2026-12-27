@@ -9,7 +9,10 @@ import type {
   PublicProviderView,
   RequestCapability,
 } from "../types/jarvis";
+import type { AgentMetaJsonPayload } from "./agents/resultFormatter";
+import type { AgentResult } from "./agents/types";
 import { executeNeuralRequest } from "./neural/neuralController";
+import type { NeuralAgentStatusUpdate } from "./neural/types";
 import { invalidateProviderModelCache } from "./providers/modelCache";
 import {
   getProviderImplementation,
@@ -54,6 +57,9 @@ export interface ChatCompletionResult {
   slotUsed?: string;
   generatedMedia?: GeneratedMediaItem;
   generatedMediaList?: GeneratedMediaItem[];
+  blocked?: boolean;
+  agentResult?: AgentResult;
+  agentMeta?: AgentMetaJsonPayload;
 }
 
 interface ProviderRuntimeStatus {
@@ -408,6 +414,8 @@ export async function requestChatCompletion(params: {
   overrideModelId?: string;
   voiceMode?: boolean;
   signal?: AbortSignal;
+  enableAutoWebSearch?: boolean;
+  onAgentStatus?: (status: NeuralAgentStatusUpdate) => void;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
 }): Promise<ChatCompletionResult & { executionMode?: "managed" | "personal" }> {
   const res = await executeNeuralRequest({
@@ -430,6 +438,8 @@ export async function requestChatCompletion(params: {
     overrideModelId: params.overrideModelId,
     voiceMode: params.voiceMode,
     signal: params.signal,
+    enableAutoWebSearch: params.enableAutoWebSearch,
+    onAgentStatus: params.onAgentStatus,
     onStreamText: params.onStreamText,
   });
 
@@ -444,5 +454,8 @@ export async function requestChatCompletion(params: {
     slotUsed: res.slotUsed,
     generatedMedia: res.generatedMedia,
     generatedMediaList: res.generatedMediaList,
+    blocked: res.blocked,
+    agentResult: res.agentResult,
+    agentMeta: res.agentMeta,
   };
 }
