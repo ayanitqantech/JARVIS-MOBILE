@@ -13,7 +13,18 @@ import type {
   RequestCapability,
   RequestClassificationType,
 } from "../../types/jarvis";
+import type { AgentMetaJsonPayload } from "../agents/resultFormatter";
+import type { AgentResult } from "../agents/types";
 import type { ProviderChatMessage } from "../providers/types";
+
+export interface NeuralAgentExecutionHint {
+  agentId?: string;
+  capability?: string;
+  input: Record<string, unknown>;
+  userConfirmed?: boolean;
+  timeoutMs?: number;
+  skipCache?: boolean;
+}
 
 export interface RequestClassification {
   type: RequestClassificationType;
@@ -63,6 +74,7 @@ export interface NeuralExecuteInput {
   voiceMode?: boolean;
   signal?: AbortSignal;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
+  agentRequest?: NeuralAgentExecutionHint;
 }
 
 export interface NeuralExecuteOutput {
@@ -79,6 +91,8 @@ export interface NeuralExecuteOutput {
   autoSavedMemory?: LocalMemoryItem | null;
   disclosure: OutboundDisclosureSummary;
   blocked?: boolean;
+  agentResult?: AgentResult;
+  agentMeta?: AgentMetaJsonPayload;
 }
 
 export interface RetrievedNeuralContext {

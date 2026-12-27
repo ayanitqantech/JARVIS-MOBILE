@@ -100,6 +100,100 @@ function assertNonEmptyString(value: unknown, field: string): string {
   return value.trim();
 }
 
+const MAX_SCHEMA_DEPTH = 16;
+
+function isPlainSchemaObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function cloneAndFreezeSchemaValue(
+  value: unknown,
+  agentId: string,
+  depth: number,
+  seen: WeakSet<object>
+): unknown {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    throw new AgentRegistryError(
+      "invalid_definition",
+      `Agent "${agentId}" inputSchema exceeds maximum nesting depth of ${MAX_SCHEMA_DEPTH}.`
+    );
+  }
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "undefined"
+  ) {
+    return value;
+  }
+  if (value instanceof RegExp) {
+    // Return an isolated clone without freezing so strict-mode `pattern.lastIndex = 0` stays valid.
+    return new RegExp(value.source, value.flags);
+  }
+  if (typeof value !== "object") {
+    throw new AgentRegistryError(
+      "invalid_definition",
+      `Agent "${agentId}" inputSchema contains an unsupported value type.`
+    );
+  }
+  if (seen.has(value)) {
+    throw new AgentRegistryError(
+      "invalid_definition",
+      `Agent "${agentId}" inputSchema contains a circular reference.`
+    );
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const clonedArr = value.map((item) =>
+        cloneAndFreezeSchemaValue(item, agentId, depth + 1, seen)
+      );
+      return Object.freeze(clonedArr);
+    }
+    if (!isPlainSchemaObject(value)) {
+      throw new AgentRegistryError(
+        "invalid_definition",
+        `Agent "${agentId}" inputSchema must contain only plain objects, arrays, primitives, or RegExp instances.`
+      );
+    }
+    const clonedObj: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        throw new AgentRegistryError(
+          "invalid_definition",
+          `Agent "${agentId}" inputSchema contains forbidden key "${key}".`
+        );
+      }
+      clonedObj[key] = cloneAndFreezeSchemaValue(
+        value[key],
+        agentId,
+        depth + 1,
+        seen
+      );
+    }
+    return Object.freeze(clonedObj);
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function deepCloneAndFreezeInputSchema(
+  schema: AgentDefinition["inputSchema"],
+  agentId: string
+): AgentDefinition["inputSchema"] {
+  return cloneAndFreezeSchemaValue(
+    schema,
+    agentId,
+    0,
+    new WeakSet<object>()
+  ) as AgentDefinition["inputSchema"];
+}
+
 function validateDefinition(def: unknown): AgentDefinition {
   if (!def || typeof def !== "object") {
     throw new AgentRegistryError(
@@ -265,6 +359,12 @@ function validateDefinition(def: unknown): AgentDefinition {
     );
   }
 
+  // Deep-clone and freeze inputSchema so post-registration mutations cannot bypass parameter validation (Phase 1 finding A-1).
+  const clonedInputSchema = deepCloneAndFreezeInputSchema(
+    candidate.inputSchema,
+    id
+  );
+
   // Snapshot mutable metadata/config/policy arrays so external mutations cannot corrupt registry state.
   return Object.freeze({
     metadata: Object.freeze({
@@ -282,7 +382,7 @@ function validateDefinition(def: unknown): AgentDefinition {
       requiresConfirmation: candidate.permissionPolicy.requiresConfirmation,
     }),
     config: cloneConfig(candidate.config),
-    inputSchema: candidate.inputSchema,
+    inputSchema: clonedInputSchema,
     outputSchema: Object.freeze({
       kind: candidate.outputSchema.kind,
       version: candidate.outputSchema.version,

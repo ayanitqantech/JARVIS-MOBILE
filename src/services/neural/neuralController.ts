@@ -29,6 +29,7 @@ import {
   executeUniversalTextCapability,
   syncLegacyActiveProviderToUniversal,
 } from "../providers/universalProviderService";
+import { getDefaultAgentOrchestrator } from "../agents/agentOrchestrator";
 import { getLocalActiveProvider, sanitizeSecretString } from "../secureKeyStorage";
 import { buildPrivacyFilteredPayload } from "./privacyFilter";
 import { classifyRequest } from "./requestClassifier";
@@ -74,6 +75,7 @@ export async function executeNeuralRequest(
     voiceMode = false,
     signal,
     onStreamText,
+    agentRequest,
   } = input;
 
   // Determine strict execution mode: Managed AI and Personal BYOK NEVER mix or fall back across pools.
@@ -176,6 +178,69 @@ export async function executeNeuralRequest(
         redactedFieldTypes: [],
       },
       blocked: true,
+    };
+  }
+
+  // 1b. Optional explicit Agent execution hook (runs strictly AFTER `local_gate`,
+  // never touches Managed AI or Personal BYOK credential pools).
+  if (agentRequest) {
+    const orchestrator = getDefaultAgentOrchestrator();
+    const agentResponse = await orchestrator.execute({
+      uid,
+      agentId: agentRequest.agentId,
+      capability: agentRequest.capability,
+      input: agentRequest.input,
+      userConfirmed: agentRequest.userConfirmed,
+      upstreamGateBlocked: false,
+      timeoutMs: agentRequest.timeoutMs,
+      skipCache: agentRequest.skipCache,
+      signal,
+    });
+
+    const outcome: "success" | "blocked" | "error" = agentResponse.result.ok
+      ? "success"
+      : agentResponse.result.status === "denied"
+        ? "blocked"
+        : "error";
+
+    appendTrace(uid, {
+      id: `tr_${Date.now()}`,
+      timestampMs: Date.now(),
+      classification: classification.type,
+      requiredCapability: classification.requiredCapability,
+      selectedProvider: "local_agent",
+      selectedModel: agentResponse.result.agentId,
+      memoriesInjected: 0,
+      historyTurnsSent: 0,
+      redactionCount: 0,
+      fallbackTriggered: false,
+      outcome,
+      note: sanitizeSecretString(
+        agentResponse.result.ok
+          ? `Agent ${agentResponse.result.agentId} completed.`
+          : agentResponse.result.error?.userMessage || "Agent execution failed."
+      ),
+    });
+
+    return {
+      reply: agentResponse.formatted.firestoreContent,
+      providerId: "local_agent",
+      modelId: agentResponse.result.agentId,
+      executionMode: resolvedExecutionMode,
+      classification: classification.type,
+      requiredCapability: classification.requiredCapability,
+      fallbackUsed: false,
+      disclosure: {
+        historyTurnsSent: 0,
+        memoriesInjected: 0,
+        customInstructionsApplied: false,
+        attachmentsIncluded: 0,
+        redactionCount: 0,
+        redactedFieldTypes: [],
+      },
+      blocked: agentResponse.result.status === "denied",
+      agentResult: agentResponse.result,
+      agentMeta: agentResponse.formatted.metaJson,
     };
   }
 
