@@ -105,26 +105,34 @@ public class JarvisGoogleAuthPlugin extends Plugin {
                         call.reject("Google Sign-In returned an unsupported credential type.", ERROR_INVALID_CREDENTIAL);
                         return;
                     }
+                    GoogleIdTokenCredential googleCredential;
                     try {
-                        GoogleIdTokenCredential googleCredential =
-                            GoogleIdTokenCredential.createFrom(credential.getData());
-                        String idToken = googleCredential.getIdToken();
-                        if (idToken == null || idToken.trim().isEmpty()) {
-                            call.reject("Google Sign-In did not return a valid ID token.", ERROR_INVALID_CREDENTIAL);
+                        googleCredential = GoogleIdTokenCredential.createFrom(credential.getData());
+                    } catch (Exception ex) {
+                        // Kotlin's createFrom() throws GoogleIdTokenParsingException without declaring @Throws.
+                        if (ex instanceof GoogleIdTokenParsingException) {
+                            call.reject("Failed to parse Google ID token credential.", ERROR_INVALID_CREDENTIAL);
                             return;
                         }
-                        JSObject payload = new JSObject();
-                        payload.put("idToken", idToken);
-                        if (googleCredential.getId() != null && !googleCredential.getId().isEmpty()) {
-                            payload.put("email", googleCredential.getId());
+                        if (ex instanceof RuntimeException) {
+                            throw (RuntimeException) ex;
                         }
-                        if (googleCredential.getDisplayName() != null && !googleCredential.getDisplayName().isEmpty()) {
-                            payload.put("displayName", googleCredential.getDisplayName());
-                        }
-                        call.resolve(payload);
-                    } catch (GoogleIdTokenParsingException ex) {
-                        call.reject("Failed to parse Google ID token credential.", ERROR_INVALID_CREDENTIAL);
+                        throw new RuntimeException(ex);
                     }
+                    String idToken = googleCredential.getIdToken();
+                    if (idToken == null || idToken.trim().isEmpty()) {
+                        call.reject("Google Sign-In did not return a valid ID token.", ERROR_INVALID_CREDENTIAL);
+                        return;
+                    }
+                    JSObject payload = new JSObject();
+                    payload.put("idToken", idToken);
+                    if (googleCredential.getId() != null && !googleCredential.getId().isEmpty()) {
+                        payload.put("email", googleCredential.getId());
+                    }
+                    if (googleCredential.getDisplayName() != null && !googleCredential.getDisplayName().isEmpty()) {
+                        payload.put("displayName", googleCredential.getDisplayName());
+                    }
+                    call.resolve(payload);
                 }
 
                 @Override

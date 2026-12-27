@@ -22,3 +22,10 @@ ios/App/Pods/
 *.cer
 *.p8
 
+# IDE / Android Studio local files
+.idea/
+**/.idea/
+
+# Local Firebase Android configuration (inject securely in CI if needed)
+android/app/google-services.json
+
