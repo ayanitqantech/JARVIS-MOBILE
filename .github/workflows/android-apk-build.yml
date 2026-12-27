@@ -35,55 +35,35 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Restore and validate Firebase Android configuration
+      - name: Validate committed Firebase Android configuration
         shell: bash
-        env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import base64
-          import binascii
+          CONFIG_PATH="android/app/google-services.json"
+          if [ ! -s "$CONFIG_PATH" ]; then
+            echo "::error::Committed Firebase configuration is missing: $CONFIG_PATH"
+            exit 1
+          fi
+          python3 - "$CONFIG_PATH" <<'PY'
           import json
-          import os
           import sys
           from pathlib import Path
 
-          encoded = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
-          if not encoded:
-              print("::error::Required secret GOOGLE_SERVICES_JSON_BASE64 is missing.")
+          config = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          project = config.get("project_info", {})
+          clients = config.get("client", [])
+          if project.get("project_id") != "gen-lang-client-0699154599":
+              print("::error::Firebase project_id does not match the expected project.")
               sys.exit(1)
-
-          try:
-              content = base64.b64decode(encoded, validate=True)
-              config = json.loads(content)
-          except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError):
-              print("::error::GOOGLE_SERVICES_JSON_BASE64 must contain valid base64-encoded JSON.")
-              sys.exit(1)
-
-          if (
-              not isinstance(config, dict)
-              or not isinstance(config.get("project_info"), dict)
-              or config["project_info"].get("project_id") != "gen-lang-client-0699154599"
-          ):
-              print("::error::Firebase configuration project_id does not match the expected project.")
-              sys.exit(1)
-
-          clients = config.get("client")
-          has_expected_package = isinstance(clients, list) and any(
+          if not any(
               isinstance(client, dict)
-              and isinstance(client.get("client_info"), dict)
-              and isinstance(client["client_info"].get("android_client_info"), dict)
-              and client["client_info"]["android_client_info"].get("package_name")
-              == "com.ayanitqantech.jarvis"
+              and client.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  == "com.ayanitqantech.jarvis"
               for client in clients
-          )
-          if not has_expected_package:
-              print("::error::Firebase configuration does not contain the expected Android package.")
+          ):
+              print("::error::Firebase config does not contain the expected Android package.")
               sys.exit(1)
-
-          Path("android/app/google-services.json").write_bytes(content)
-          print("Restored and validated Firebase Android configuration.")
+          print("Validated committed Firebase Android configuration and package identity.")
           PY
 
       - name: Verify React, Capacitor, and Android project files
