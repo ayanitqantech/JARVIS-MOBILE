@@ -687,6 +687,28 @@ export function ChatWorkspace({
   }, [selectedOverrideInstance, isOverrideGateway, uid, reasoningMode]);
 
   const activeCapabilityKey = reasoningMode ? "reasoning" : "chat";
+  const effectiveChatInstanceId =
+    overrideInstanceId ||
+    capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId ||
+    settings.activeProvider;
+  const effectiveUniversalInstance = dedupedUniversalProviders.find(
+    (p) => p.instanceId === effectiveChatInstanceId
+  );
+
+  const hasEnabledUniversalKey = effectiveUniversalInstance
+    ? !effectiveUniversalInstance.requiresApiKey ||
+      effectiveUniversalInstance.keySlots.some((s) => s.enabled && s.hasKey)
+    : false;
+  const hasDisabledKeyedSlots = Boolean(
+    effectiveUniversalInstance &&
+      effectiveUniversalInstance.requiresApiKey &&
+      !hasEnabledUniversalKey &&
+      effectiveUniversalInstance.keySlots.some((s) => s.hasKey)
+  );
+  const missingActiveKey = effectiveUniversalInstance
+    ? effectiveUniversalInstance.requiresApiKey && !hasEnabledUniversalKey
+    : Boolean(activeProviderInfo && !activeProviderInfo.hasApiKey);
+
   // The default binding can be unconfigured while the routing service is able
   // to recover through another configured Personal BYOK provider. Do not keep
   // showing the stale Gemini key banner in that recoverable state.
@@ -710,27 +732,6 @@ export function ChatWorkspace({
         provider.keySlots.some((slot) => slot.enabled && slot.hasKey)
       );
     });
-  const effectiveChatInstanceId =
-    overrideInstanceId ||
-    capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId ||
-    settings.activeProvider;
-  const effectiveUniversalInstance = dedupedUniversalProviders.find(
-    (p) => p.instanceId === effectiveChatInstanceId
-  );
-
-  const hasEnabledUniversalKey = effectiveUniversalInstance
-    ? !effectiveUniversalInstance.requiresApiKey ||
-      effectiveUniversalInstance.keySlots.some((s) => s.enabled && s.hasKey)
-    : false;
-  const hasDisabledKeyedSlots = Boolean(
-    effectiveUniversalInstance &&
-      effectiveUniversalInstance.requiresApiKey &&
-      !hasEnabledUniversalKey &&
-      effectiveUniversalInstance.keySlots.some((s) => s.hasKey)
-  );
-  const missingActiveKey = effectiveUniversalInstance
-    ? effectiveUniversalInstance.requiresApiKey && !hasEnabledUniversalKey
-    : Boolean(activeProviderInfo && !activeProviderInfo.hasApiKey);
 
   const missingProviderDisplayName =
     effectiveUniversalInstance?.displayName ||
