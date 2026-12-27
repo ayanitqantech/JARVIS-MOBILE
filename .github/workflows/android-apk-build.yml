@@ -113,6 +113,12 @@ jobs:
             exit 1
           fi
 
+      - name: Run Personal BYOK provider routing regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --import tsx --test tests/chatProviderRouting.test.ts
+
       - name: Run typecheck and production web build
         shell: bash
         run: |
