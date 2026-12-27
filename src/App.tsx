@@ -217,6 +217,7 @@ export default function App() {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
         reasoningMode?: boolean;
+        forceWebSearch?: boolean;
         overrideProviderInstanceId?: string;
         overrideModelId?: string;
       }
@@ -784,6 +785,7 @@ export default function App() {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
         reasoningMode?: boolean;
+        forceWebSearch?: boolean;
         overrideProviderInstanceId?: string;
         overrideModelId?: string;
       }
@@ -818,6 +820,7 @@ export default function App() {
           pendingAttachments: options?.attachments,
           allowImplicitImageGen: false,
           reasoningMode: options?.reasoningMode,
+          forceWebSearch: options?.forceWebSearch,
           overrideProviderInstanceId: isManagedTurn
             ? undefined
             : options?.overrideProviderInstanceId,
@@ -1036,6 +1039,7 @@ export default function App() {
         voiceOnly?: boolean;
         attachments?: ChatAttachment[];
         reasoningMode?: boolean;
+        forceWebSearch?: boolean;
         overrideProviderInstanceId?: string;
         overrideModelId?: string;
       }
@@ -1179,6 +1183,7 @@ export default function App() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsGenerating(false);
+    setAgentStatus(null);
   }, []);
 
   const resolveTurnOptionsForHistory = useCallback(
@@ -1742,6 +1747,7 @@ export default function App() {
                 <ChatWorkspace
                   uid={activeUid}
                   messages={activeMessages}
+                  activeThreadId={activeThreadId}
                   activeThreadTitle={activeThreadTitle}
                   settings={settings}
                   executionMode={aiExecutionMode}

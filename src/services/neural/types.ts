@@ -82,6 +82,7 @@ export interface NeuralExecuteInput {
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
   agentRequest?: NeuralAgentExecutionHint;
   enableAutoWebSearch?: boolean;
+  forceWebSearch?: boolean;
   onAgentStatus?: (status: NeuralAgentStatusUpdate) => void;
 }
 

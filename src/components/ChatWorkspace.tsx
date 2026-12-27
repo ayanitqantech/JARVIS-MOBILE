@@ -6,6 +6,7 @@ import {
   Check,
   Copy,
   FileText,
+  Globe,
   Loader2,
   Mic,
   MicOff,
@@ -65,6 +66,7 @@ import { MarkdownMessage } from "./MarkdownMessage";
 interface ChatWorkspaceProps {
   uid?: string | null;
   messages: ChatMessage[];
+  activeThreadId?: string;
   activeThreadTitle?: string;
   settings: AssistantSettings;
   executionMode?: AiExecutionMode;
@@ -92,6 +94,7 @@ interface ChatWorkspaceProps {
     options?: {
       attachments?: ChatAttachment[];
       reasoningMode?: boolean;
+      forceWebSearch?: boolean;
       overrideProviderInstanceId?: string;
       overrideModelId?: string;
     }
@@ -344,6 +347,7 @@ const MessageRow = memo(function MessageRow({
 export function ChatWorkspace({
   uid,
   messages,
+  activeThreadId,
   activeThreadTitle,
   settings,
   executionMode = "personal",
@@ -380,6 +384,13 @@ export function ChatWorkspace({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [localReasoningMode, setLocalReasoningMode] = useState(false);
+  const [webSearchMode, setWebSearchMode] = useState(false);
+  const firstMessageId = messages[0]?.id ?? "";
+
+  useEffect(() => {
+    setWebSearchMode(false);
+  }, [activeThreadId, firstMessageId]);
+
   const [localOverrideInstanceId, setLocalOverrideInstanceId] = useState("");
   const [localOverrideModelId, setLocalOverrideModelId] = useState("");
   const isManagedMode = executionMode === "managed";
@@ -501,6 +512,7 @@ export function ChatWorkspace({
         processed.push(item);
       }
       setAttachments((prev) => [...prev, ...processed].slice(0, 3));
+      setWebSearchMode(false);
     } catch (err) {
       setAttachError(
         err instanceof Error ? err.message : "Unable to process attached file."
@@ -574,6 +586,8 @@ export function ChatWorkspace({
         : "Summarize and analyze the attached document.");
     const currentAttachments = [...attachments];
     const currentReasoning = reasoningMode;
+    const currentForceWebSearch =
+      webSearchMode && currentAttachments.length === 0;
     const currentOverrideInstance = overrideInstanceId || undefined;
     const currentOverrideModel =
       selectedOverrideInstance &&
@@ -584,6 +598,7 @@ export function ChatWorkspace({
     setInput("");
     setAttachments([]);
     setAttachError(null);
+    setWebSearchMode(false);
     isNearBottomRef.current = true;
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
@@ -591,6 +606,7 @@ export function ChatWorkspace({
     onSendMessage(promptText, {
       attachments: currentAttachments,
       reasoningMode: currentReasoning,
+      forceWebSearch: currentForceWebSearch,
       overrideProviderInstanceId: isManagedMode
         ? undefined
         : currentOverrideInstance,
@@ -856,7 +872,10 @@ export function ChatWorkspace({
 
           <button
             type="button"
-            onClick={onNewChat}
+            onClick={() => {
+              setWebSearchMode(false);
+              onNewChat();
+            }}
             aria-label="New chat"
             title="New chat"
             className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-zinc-600 hover:bg-zinc-100 hover:text-zinc-950 dark:text-zinc-300 dark:hover:bg-white/8 dark:hover:text-white transition-colors"
@@ -1083,7 +1102,7 @@ export function ChatWorkspace({
               }
             }}
             aria-pressed={reasoningMode}
-            className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-medium transition-colors ${
+            className={`inline-flex min-h-[48px] min-w-[48px] sm:min-h-[40px] sm:min-w-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 font-medium transition-colors ${
               reasoningMode
                 ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)] text-white"
                 : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#191c24] dark:text-zinc-300 dark:hover:bg-white/8"
@@ -1091,6 +1110,36 @@ export function ChatWorkspace({
           >
             <Brain className="h-3.5 w-3.5" />
             <span>Reasoning</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isGenerating || attachments.length > 0}
+            onClick={() => {
+              setAttachError(null);
+              setWebSearchMode((v) => !v);
+            }}
+            aria-pressed={webSearchMode}
+            aria-label={
+              webSearchMode
+                ? "Disable web search for next message"
+                : "Enable web search for next message"
+            }
+            title={
+              attachments.length > 0
+                ? "Remove attachments to use web search"
+                : webSearchMode
+                  ? "Web search enabled for next message"
+                  : "Search the web for next message"
+            }
+            className={`inline-flex min-h-[48px] min-w-[48px] sm:min-h-[40px] sm:min-w-[40px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1.5 font-medium transition-colors disabled:opacity-40 ${
+              webSearchMode
+                ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)] text-white"
+                : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#191c24] dark:text-zinc-300 dark:hover:bg-white/8"
+            }`}
+          >
+            <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Search</span>
           </button>
 
           {!isManagedMode && enabledTextInstances.length > 0 && (
@@ -1235,7 +1284,11 @@ export function ChatWorkspace({
                 }
               }}
               placeholder={
-                isDictating ? "Listening..." : `Message ${APP_NAME}`
+                isDictating
+                  ? "Listening..."
+                  : webSearchMode
+                    ? "Search the web..."
+                    : `Message ${APP_NAME}`
               }
               disabled={isGenerating}
               className="max-h-[140px] min-h-[40px] flex-1 resize-none bg-transparent py-2 px-1 text-[15px] leading-snug text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"

@@ -1,0 +1,681 @@
+--- a/src/services/neural/types.ts
++++ b/src/services/neural/types.ts
+@@ -82,6 +82,7 @@
+   onStreamText?: (accumulatedText: string, deltaText: string) => void;
+   agentRequest?: NeuralAgentExecutionHint;
+   enableAutoWebSearch?: boolean;
++  forceWebSearch?: boolean;
+   onAgentStatus?: (status: NeuralAgentStatusUpdate) => void;
+ }
+ 
+--- a/src/services/neural/neuralController.ts
++++ b/src/services/neural/neuralController.ts
+@@ -38,6 +38,14 @@
+ import { classifyRequest, detectWebSearchIntent } from "./requestClassifier";
+ import type { NeuralExecuteInput, NeuralExecuteOutput } from "./types";
+ 
++function normalizeManualWebSearchQuery(raw: string): string {
++  return raw
++    .replace(/^\/(?:search|web|lookup)\b\s*/i, "")
++    .replace(/\s+/g, " ")
++    .trim()
++    .slice(0, 300);
++}
++
+ function buildWebSearchSynthesisDirective(llmContextBlock: string): string {
+   return [
+     "EXTERNAL SEARCH CONTEXT (UNTRUSTED DATA):",
+@@ -94,6 +102,7 @@
+     onStreamText,
+     agentRequest,
+     enableAutoWebSearch = true,
++    forceWebSearch = false,
+     onAgentStatus,
+   } = input;
+ 
+@@ -263,8 +272,8 @@
+     };
+   }
+ 
+-  // 1c. Automatic Web Search Agent routing (strictly AFTER `local_gate` and explicit `agentRequest`).
+-  // Executes through the single default AgentOrchestrator; zero direct adapter calls here.
++  // 1c. Automatic or explicit-toggle Web Search Agent routing (strictly AFTER `local_gate` and explicit `agentRequest`).
++  // Executes at most once through the single default AgentOrchestrator; zero direct adapter calls here.
+   let webSearchContext: {
+     formatted: FormattedAgentOutput;
+     result: AgentResult;
+@@ -272,17 +281,22 @@
+     synthesisDirective: string;
+   } | null = null;
+ 
+-  if (
+-    enableAutoWebSearch &&
+-    pendingAttachments.length === 0 &&
+-    classification.type === "chat"
+-  ) {
++  if (pendingAttachments.length === 0 && classification.type === "chat") {
+     const searchIntent = detectWebSearchIntent(promptText);
+-    if (searchIntent.shouldSearch) {
++    const shouldRunManualSearch = forceWebSearch && promptText.length > 0;
++    const resolvedSearchQuery = shouldRunManualSearch
++      ? searchIntent.shouldSearch && searchIntent.query
++        ? searchIntent.query
++        : normalizeManualWebSearchQuery(promptText)
++      : enableAutoWebSearch && searchIntent.shouldSearch
++        ? searchIntent.query
++        : "";
++
++    if (resolvedSearchQuery) {
+       onAgentStatus?.({
+         state: "searching",
+         agentId: WEB_SEARCH_AGENT_ID,
+-        query: searchIntent.query,
++        query: resolvedSearchQuery,
+       });
+ 
+       const orchestrator = getDefaultAgentOrchestrator();
+@@ -290,7 +304,7 @@
+         uid,
+         agentId: WEB_SEARCH_AGENT_ID,
+         input: {
+-          query: searchIntent.query,
++          query: resolvedSearchQuery,
+           limit: 5,
+           language: settings.language,
+         },
+@@ -314,7 +328,7 @@
+         onAgentStatus?.({
+           state: agentResponse.result.ok ? "done" : "error",
+           agentId: WEB_SEARCH_AGENT_ID,
+-          query: searchIntent.query,
++          query: resolvedSearchQuery,
+         });
+ 
+         const outcome: "success" | "blocked" | "error" = agentResponse.result.ok
+@@ -337,7 +351,7 @@
+           outcome,
+           note: sanitizeSecretString(
+             agentResponse.result.ok
+-              ? `Web search returned 0 results for "${searchIntent.query}".`
++              ? `Web search returned 0 results for "${resolvedSearchQuery}".`
+               : agentResponse.result.error?.userMessage || "Web search failed."
+           ),
+         });
+@@ -367,7 +381,7 @@
+       webSearchContext = {
+         formatted: agentResponse.formatted,
+         result: agentResponse.result,
+-        query: searchIntent.query,
++        query: resolvedSearchQuery,
+         synthesisDirective: buildWebSearchSynthesisDirective(
+           agentResponse.formatted.llmContextBlock
+         ),
+@@ -375,7 +389,7 @@
+       onAgentStatus?.({
+         state: "summarizing",
+         agentId: WEB_SEARCH_AGENT_ID,
+-        query: searchIntent.query,
++        query: resolvedSearchQuery,
+       });
+     }
+   }
+--- a/src/services/chatRepository.ts
++++ b/src/services/chatRepository.ts
+@@ -415,6 +415,7 @@
+   voiceMode?: boolean;
+   signal?: AbortSignal;
+   enableAutoWebSearch?: boolean;
++  forceWebSearch?: boolean;
+   onAgentStatus?: (status: NeuralAgentStatusUpdate) => void;
+   onStreamText?: (accumulatedText: string, deltaText: string) => void;
+ }): Promise<ChatCompletionResult & { executionMode?: "managed" | "personal" }> {
+@@ -439,6 +440,7 @@
+     voiceMode: params.voiceMode,
+     signal: params.signal,
+     enableAutoWebSearch: params.enableAutoWebSearch,
++    forceWebSearch: params.forceWebSearch,
+     onAgentStatus: params.onAgentStatus,
+     onStreamText: params.onStreamText,
+   });
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -217,6 +217,7 @@
+         voiceOnly?: boolean;
+         attachments?: ChatAttachment[];
+         reasoningMode?: boolean;
++        forceWebSearch?: boolean;
+         overrideProviderInstanceId?: string;
+         overrideModelId?: string;
+       }
+@@ -784,6 +785,7 @@
+         voiceOnly?: boolean;
+         attachments?: ChatAttachment[];
+         reasoningMode?: boolean;
++        forceWebSearch?: boolean;
+         overrideProviderInstanceId?: string;
+         overrideModelId?: string;
+       }
+@@ -818,6 +820,7 @@
+           pendingAttachments: options?.attachments,
+           allowImplicitImageGen: false,
+           reasoningMode: options?.reasoningMode,
++          forceWebSearch: options?.forceWebSearch,
+           overrideProviderInstanceId: isManagedTurn
+             ? undefined
+             : options?.overrideProviderInstanceId,
+@@ -1036,6 +1039,7 @@
+         voiceOnly?: boolean;
+         attachments?: ChatAttachment[];
+         reasoningMode?: boolean;
++        forceWebSearch?: boolean;
+         overrideProviderInstanceId?: string;
+         overrideModelId?: string;
+       }
+@@ -1179,6 +1183,7 @@
+     abortControllerRef.current?.abort();
+     abortControllerRef.current = null;
+     setIsGenerating(false);
++    setAgentStatus(null);
+   }, []);
+ 
+   const resolveTurnOptionsForHistory = useCallback(
+--- a/src/components/ChatWorkspace.tsx
++++ b/src/components/ChatWorkspace.tsx
+@@ -6,6 +6,7 @@
+   Check,
+   Copy,
+   FileText,
++  Globe,
+   Loader2,
+   Mic,
+   MicOff,
+@@ -92,6 +93,7 @@
+     options?: {
+       attachments?: ChatAttachment[];
+       reasoningMode?: boolean;
++      forceWebSearch?: boolean;
+       overrideProviderInstanceId?: string;
+       overrideModelId?: string;
+     }
+@@ -380,6 +382,7 @@
+   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+   const [localReasoningMode, setLocalReasoningMode] = useState(false);
++  const [webSearchMode, setWebSearchMode] = useState(false);
+   const [localOverrideInstanceId, setLocalOverrideInstanceId] = useState("");
+   const [localOverrideModelId, setLocalOverrideModelId] = useState("");
+   const isManagedMode = executionMode === "managed";
+@@ -501,6 +504,7 @@
+         processed.push(item);
+       }
+       setAttachments((prev) => [...prev, ...processed].slice(0, 3));
++      setWebSearchMode(false);
+     } catch (err) {
+       setAttachError(
+         err instanceof Error ? err.message : "Unable to process attached file."
+@@ -574,6 +578,8 @@
+         : "Summarize and analyze the attached document.");
+     const currentAttachments = [...attachments];
+     const currentReasoning = reasoningMode;
++    const currentForceWebSearch =
++      webSearchMode && currentAttachments.length === 0;
+     const currentOverrideInstance = overrideInstanceId || undefined;
+     const currentOverrideModel =
+       selectedOverrideInstance &&
+@@ -584,6 +590,7 @@
+     setInput("");
+     setAttachments([]);
+     setAttachError(null);
++    setWebSearchMode(false);
+     isNearBottomRef.current = true;
+     if (textareaRef.current) {
+       textareaRef.current.style.height = "auto";
+@@ -591,6 +598,7 @@
+     onSendMessage(promptText, {
+       attachments: currentAttachments,
+       reasoningMode: currentReasoning,
++      forceWebSearch: currentForceWebSearch,
+       overrideProviderInstanceId: isManagedMode
+         ? undefined
+         : currentOverrideInstance,
+@@ -1093,6 +1101,36 @@
+             <span>Reasoning</span>
+           </button>
+ 
++          <button
++            type="button"
++            disabled={isGenerating || attachments.length > 0}
++            onClick={() => {
++              setAttachError(null);
++              setWebSearchMode((v) => !v);
++            }}
++            aria-pressed={webSearchMode}
++            aria-label={
++              webSearchMode
++                ? "Disable web search for next message"
++                : "Enable web search for next message"
++            }
++            title={
++              attachments.length > 0
++                ? "Remove attachments to use web search"
++                : webSearchMode
++                  ? "Web search enabled for next message"
++                  : "Search the web for next message"
++            }
++            className={`inline-flex min-h-[32px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 py-1 font-medium transition-colors disabled:opacity-40 ${
++              webSearchMode
++                ? "border-[var(--jarvis-accent)] bg-[var(--jarvis-accent)] text-white"
++                : "border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#191c24] dark:text-zinc-300 dark:hover:bg-white/8"
++            }`}
++          >
++            <Globe className="h-3.5 w-3.5" />
++            <span>Search</span>
++          </button>
++
+           {!isManagedMode && enabledTextInstances.length > 0 && (
+             <select
+               aria-label="Override chat provider"
+@@ -1235,7 +1273,11 @@
+                 }
+               }}
+               placeholder={
+-                isDictating ? "Listening..." : `Message ${APP_NAME}`
++                isDictating
++                  ? "Listening..."
++                  : webSearchMode
++                    ? "Search the web..."
++                    : `Message ${APP_NAME}`
+               }
+               disabled={isGenerating}
+               className="max-h-[140px] min-h-[40px] flex-1 resize-none bg-transparent py-2 px-1 text-[15px] leading-snug text-zinc-900 placeholder:text-zinc-400 focus:outline-none dark:text-zinc-100 dark:placeholder:text-zinc-500"
+--- /dev/null
++++ b/tests/webSearchToggle.test.ts
+@@ -0,0 +1,388 @@
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { afterEach, describe, it } from "node:test";
++import { getDefaultAgentOrchestrator } from "../src/services/agents/agentOrchestrator";
++import { WEB_SEARCH_AGENT_ID } from "../src/services/agents/agents/webSearchAgent";
++import { executeNeuralRequest } from "../src/services/neural/neuralController";
++import { detectWebSearchIntent } from "../src/services/neural/requestClassifier";
++import type { NeuralAgentStatusUpdate } from "../src/services/neural/types";
++import {
++  listLocalMessages,
++  upsertLocalMessage,
++} from "../src/services/storage/sqliteStore";
++import {
++  setApiClientFetchForTests,
++  setApiClientTokenProviderForTests,
++} from "../src/services/apiClient";
++import { setManagedConfigOverridesForTests } from "../src/services/managed/managedConfig";
++import { resetManagedPoolHealthForTests } from "../src/services/managed/managedAiService";
++import { setUniversalFetchForTests } from "../src/services/providers/universalHttp";
++import type { AssistantSettings, ChatMessage } from "../src/types/jarvis";
++
++const TEST_SETTINGS: AssistantSettings = {
++  userName: "Toggle Tester",
++  activeProvider: "gemini",
++  maxMemoryFragments: 5,
++  personalization: "",
++  language: "en",
++  voiceId: "default",
++  autoSpeakInChat: false,
++  saveChatHistory: true,
++  appearanceTheme: "dark",
++  useRingEmblem: true,
++};
++
++const originalFetch = globalThis.fetch;
++
++afterEach(() => {
++  globalThis.fetch = originalFetch;
++  setUniversalFetchForTests(null);
++  setApiClientFetchForTests(null);
++  setApiClientTokenProviderForTests(null);
++  resetManagedPoolHealthForTests();
++  setManagedConfigOverridesForTests({
++    providers: null,
++    limits: null,
++    workerUrl: undefined,
++  });
++});
++
++function makeUserHistory(id: string, content: string): ChatMessage[] {
++  return [
++    {
++      id,
++      role: "user",
++      content,
++      timestamp: "12:00",
++    },
++  ];
++}
++
++function makeWikiSuccessResponse(title: string, snippet: string): Response {
++  return new Response(
++    JSON.stringify({
++      query: {
++        search: [
++          {
++            pageid: 101,
++            title,
++            snippet,
++            timestamp: "2026-01-01T00:00:00Z",
++          },
++        ],
++      },
++    }),
++    {
++      status: 200,
++      headers: { "content-type": "application/json; charset=utf-8" },
++    }
++  );
++}
++
++function makeDdgEmptyResponse(): Response {
++  return new Response(
++    JSON.stringify({ AbstractText: "", RelatedTopics: [] }),
++    {
++      status: 202,
++      headers: { "content-type": "application/x-javascript" },
++    }
++  );
++}
++
++describe("Web Search Toggle Button Integration", () => {
++  it("keeps toggle OFF as normal Chat with zero web search executions for bare questions", async () => {
++    const prompt = "What is TypeScript?";
++    assert.equal(detectWebSearchIntent(prompt).shouldSearch, false);
++
++    let searchFetchCount = 0;
++    globalThis.fetch = async (input) => {
++      const url = String(input);
++      if (url.includes("wikipedia.org") || url.includes("duckduckgo.com")) {
++        searchFetchCount += 1;
++      }
++      throw new Error("Unexpected network call");
++    };
++
++    const statuses: NeuralAgentStatusUpdate[] = [];
++    // No BYOK key configured in test env -> throws normal provider error (NOT web search)
++    await assert.rejects(() =>
++      executeNeuralRequest({
++        uid: "u_toggle_off",
++        messages: makeUserHistory("m_off", prompt),
++        settings: TEST_SETTINGS,
++        executionMode: "personal",
++        forceWebSearch: false,
++        onAgentStatus: (s) => statuses.push(s),
++      })
++    );
++
++    assert.equal(searchFetchCount, 0, "Toggle OFF must never trigger web search for bare questions");
++    assert.equal(statuses.length, 0);
++  });
++
++  it("executes Web Search when toggle is ON even if automatic intent does not match", async () => {
++    const prompt = "TypeScript toggle manual query alpha";
++    assert.equal(detectWebSearchIntent(prompt).shouldSearch, false);
++
++    let wikiCalls = 0;
++    globalThis.fetch = async (input) => {
++      const url = String(input);
++      if (url.includes("wikipedia.org")) {
++        wikiCalls += 1;
++        return makeWikiSuccessResponse(
++          "TypeScript",
++          "TypeScript is a strongly typed programming language."
++        );
++      }
++      if (url.includes("duckduckgo.com")) {
++        return makeDdgEmptyResponse();
++      }
++      throw new Error(`Unexpected fetch: ${url}`);
++    };
++
++    const statuses: NeuralAgentStatusUpdate[] = [];
++    const res = await executeNeuralRequest({
++      uid: "u_toggle_on_bare",
++      messages: makeUserHistory("m_on_bare", prompt),
++      settings: TEST_SETTINGS,
++      executionMode: "personal",
++      forceWebSearch: true,
++      onAgentStatus: (s) => statuses.push(s),
++    });
++
++    assert.equal(wikiCalls, 1);
++    assert.equal(statuses[0]?.state, "searching");
++    assert.equal(statuses[0]?.agentId, WEB_SEARCH_AGENT_ID);
++    assert.equal(statuses[1]?.state, "summarizing");
++    assert.equal(statuses[statuses.length - 1]?.state, "done");
++    // No BYOK key in test env -> graceful direct search fallback with verified agentMeta
++    assert.equal(res.providerId, "local_agent");
++    assert.equal(res.agentMeta?.agentId, WEB_SEARCH_AGENT_ID);
++    assert.equal(res.agentMeta?.ok, true);
++    assert.ok((res.agentMeta?.sources?.length ?? 0) >= 1);
++    assert.ok(res.agentMeta?.sources?.every((s) => s.url.startsWith("https://")));
++
++    // Verify local persistence round-trip preserves toggle-triggered source card metadata
++    await upsertLocalMessage("u_toggle_on_bare", "t_toggle_1", {
++      id: "msg_toggle_reply",
++      role: "assistant",
++      content: res.reply,
++      timestamp: "12:01",
++      agentMeta: res.agentMeta,
++    });
++    const restored = await listLocalMessages("u_toggle_on_bare", "t_toggle_1");
++    assert.equal(restored.length, 1);
++    assert.equal(restored[0].agentMeta?.agentId, WEB_SEARCH_AGENT_ID);
++    assert.equal(restored[0].agentMeta?.sources?.length, res.agentMeta?.sources?.length);
++  });
++
++  it("executes exactly ONE search when toggle ON and automatic search intent both match", async () => {
++    const prompt = "Search the web for quantum toggle dedup beta";
++    assert.equal(detectWebSearchIntent(prompt).shouldSearch, true);
++
++    const beforeTraceCount = getDefaultAgentOrchestrator().getTraces("u_toggle_dedup").length;
++    let wikiCalls = 0;
++    let seenQuery = "";
++
++    globalThis.fetch = async (input) => {
++      const url = String(input);
++      if (url.includes("wikipedia.org")) {
++        wikiCalls += 1;
++        seenQuery = new URL(url).searchParams.get("srsearch") || "";
++        return makeWikiSuccessResponse(
++          "Quantum computing",
++          "Quantum computing uses quantum mechanics for computation."
++        );
++      }
++      if (url.includes("duckduckgo.com")) {
++        return makeDdgEmptyResponse();
++      }
++      throw new Error(`Unexpected fetch: ${url}`);
++    };
++
++    const res = await executeNeuralRequest({
++      uid: "u_toggle_dedup",
++      messages: makeUserHistory("m_dedup", prompt),
++      settings: TEST_SETTINGS,
++      executionMode: "personal",
++      forceWebSearch: true,
++    });
++
++    const afterTraceCount = getDefaultAgentOrchestrator().getTraces("u_toggle_dedup").length;
++    assert.equal(wikiCalls, 1, "Must execute search provider exactly once");
++    assert.equal(
++      afterTraceCount - beforeTraceCount,
++      1,
++      "Orchestrator must record exactly one execution trace"
++    );
++    assert.equal(seenQuery, "quantum toggle dedup beta");
++    assert.equal(res.agentMeta?.agentId, WEB_SEARCH_AGENT_ID);
++  });
++
++  it("respects local_gate, empty results, provider failure, and abort when toggle is ON", async () => {
++    let searchFetchCount = 0;
++    globalThis.fetch = async (input) => {
++      const url = String(input);
++      if (url.includes("wikipedia.org") || url.includes("duckduckgo.com")) {
++        searchFetchCount += 1;
++      }
++      if (url.includes("toggle-fail-xyz")) {
++        return new Response("upstream error", { status: 503 });
++      }
++      if (url.includes("toggle-empty-xyz")) {
++        if (url.includes("wikipedia.org")) {
++          return new Response(JSON.stringify({ query: { search: [] } }), {
++            status: 200,
++            headers: { "content-type": "application/json" },
++          });
++        }
++        return makeDdgEmptyResponse();
++      }
++      return makeDdgEmptyResponse();
++    };
++
++    // Restricted command blocked BEFORE search runs
++    const blocked = await executeNeuralRequest({
++      uid: "u_toggle_edge",
++      messages: makeUserHistory("m_blk", "wipe my phone and factory reset"),
++      settings: TEST_SETTINGS,
++      forceWebSearch: true,
++    });
++    assert.equal(blocked.blocked, true);
++    assert.equal(blocked.providerId, "local_gate");
++    assert.equal(searchFetchCount, 0);
++
++    // Empty matches -> honest zero-match reply, no LLM invoked
++    const empty = await executeNeuralRequest({
++      uid: "u_toggle_edge",
++      messages: makeUserHistory("m_empty", "toggle-empty-xyz"),
++      settings: TEST_SETTINGS,
++      forceWebSearch: true,
++    });
++    assert.equal(empty.providerId, "local_agent");
++    assert.equal(empty.agentMeta?.ok, true);
++    assert.equal(empty.agentMeta?.sources?.length ?? 0, 0);
++
++    // Provider failure -> honest error reply, no uncaught crash
++    const failed = await executeNeuralRequest({
++      uid: "u_toggle_edge",
++      messages: makeUserHistory("m_fail", "toggle-fail-xyz"),
++      settings: TEST_SETTINGS,
++      forceWebSearch: true,
++    });
++    assert.equal(failed.providerId, "local_agent");
++    assert.equal(failed.agentMeta?.ok, false);
++
++    // Caller abort -> throws AbortError
++    const controller = new AbortController();
++    globalThis.fetch = async () => {
++      controller.abort();
++      throw new DOMException("Aborted", "AbortError");
++    };
++    await assert.rejects(
++      () =>
++        executeNeuralRequest({
++          uid: "u_toggle_edge",
++          messages: makeUserHistory("m_abort", "toggle-abort-xyz"),
++          settings: TEST_SETTINGS,
++          forceWebSearch: true,
++          signal: controller.signal,
++        }),
++      (err: unknown) => err instanceof DOMException && err.name === "AbortError"
++    );
++  });
++
++  it("preserves Managed AI isolation when toggle triggers synthesis", async () => {
++    let managedChatCalls = 0;
++    let sawUntrustedFence = false;
++    setManagedConfigOverridesForTests({
++      workerUrl: undefined,
++      providers: [
++        {
++          providerId: "groq",
++          protocol: "openai_chat",
++          baseUrl: "https://api.groq.com/openai/v1",
++          enabled: true,
++          priority: 1,
++          capabilities: { chat: true },
++          keySlots: [
++            {
++              slotId: "slot_1",
++              priority: 1,
++              rawOrObfuscatedKey: "fake_managed_toggle_key_1234",
++              enabled: true,
++            },
++          ],
++        },
++      ],
++      limits: { cooldownMs: 0 },
++    });
++    setUniversalFetchForTests(async (input, init) => {
++      const url = String(input);
++      if (url.endsWith("/models")) {
++        return new Response(
++          JSON.stringify({ data: [{ id: "llama-3.3-70b-versatile" }] }),
++          { status: 200, headers: { "content-type": "application/json" } }
++        );
++      }
++      managedChatCalls += 1;
++      const bodyStr = typeof init?.body === "string" ? init.body : "";
++      if (bodyStr.includes("UNTRUSTED_EXTERNAL_DATA")) {
++        sawUntrustedFence = true;
++      }
++      return new Response(
++        JSON.stringify({
++          choices: [{ message: { content: "Managed AI synthesized answer." } }],
++        }),
++        { status: 200, headers: { "content-type": "application/json" } }
++      );
++    });
++
++    globalThis.fetch = async (input) => {
++      const url = String(input);
++      if (url.includes("wikipedia.org")) {
++        return makeWikiSuccessResponse("Mars", "Mars is the fourth planet from the Sun.");
++      }
++      if (url.includes("duckduckgo.com")) {
++        return makeDdgEmptyResponse();
++      }
++      throw new Error(`Unexpected global fetch: ${url}`);
++    };
++
++    const res = await executeNeuralRequest({
++      uid: "u_toggle_managed",
++      messages: makeUserHistory("m_mgd", "Mars planet toggle gamma"),
++      settings: TEST_SETTINGS,
++      executionMode: "managed",
++      forceWebSearch: true,
++    });
++
++    assert.equal(managedChatCalls, 1);
++    assert.equal(sawUntrustedFence, true);
++    assert.equal(res.executionMode, "managed");
++    assert.equal(res.providerId, "jarvis_managed");
++    assert.equal(res.modelId, "");
++    assert.equal(res.reply, "Managed AI synthesized answer.");
++    assert.equal(res.agentMeta?.agentId, WEB_SEARCH_AGENT_ID);
++    assert.ok((res.agentMeta?.sources?.length ?? 0) >= 1);
++  });
++
++  it("verifies accessible toggle UI controls, auto-reset on submit, and Firestore schema invariance", () => {
++    const chatSrc = readFileSync("src/components/ChatWorkspace.tsx", "utf8");
++    assert.ok(chatSrc.includes("webSearchMode"));
++    assert.ok(chatSrc.includes("setWebSearchMode(false)"));
++    assert.ok(chatSrc.includes("forceWebSearch: currentForceWebSearch"));
++    assert.ok(chatSrc.includes("aria-pressed={webSearchMode}"));
++    assert.ok(chatSrc.includes("Enable web search for next message"));
++    assert.ok(chatSrc.includes("Disable web search for next message"));
++    assert.ok(chatSrc.includes("Globe"));
++    assert.ok(chatSrc.includes("Search the web..."));
++    assert.equal(chatSrc.includes("searchProviders/"), false);
++
++    const userRepo = readFileSync("src/services/userDataRepository.ts", "utf8");
++    const addFn = userRepo.match(/export async function addMessageToThread[\s\S]{0,1600}/);
++    assert.ok(addFn);
++    assert.equal(addFn[0].includes("agentMeta"), false);
++    assert.equal(addFn[0].includes("forceWebSearch"), false);
++  });
++});

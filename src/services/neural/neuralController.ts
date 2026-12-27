@@ -38,6 +38,14 @@ import { buildPrivacyFilteredPayload } from "./privacyFilter";
 import { classifyRequest, detectWebSearchIntent } from "./requestClassifier";
 import type { NeuralExecuteInput, NeuralExecuteOutput } from "./types";
 
+function normalizeManualWebSearchQuery(raw: string): string {
+  return raw
+    .replace(/^\/(?:search|web|lookup)\b\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+}
+
 function buildWebSearchSynthesisDirective(llmContextBlock: string): string {
   return [
     "EXTERNAL SEARCH CONTEXT (UNTRUSTED DATA):",
@@ -94,6 +102,7 @@ export async function executeNeuralRequest(
     onStreamText,
     agentRequest,
     enableAutoWebSearch = true,
+    forceWebSearch = false,
     onAgentStatus,
   } = input;
 
@@ -263,8 +272,8 @@ export async function executeNeuralRequest(
     };
   }
 
-  // 1c. Automatic Web Search Agent routing (strictly AFTER `local_gate` and explicit `agentRequest`).
-  // Executes through the single default AgentOrchestrator; zero direct adapter calls here.
+  // 1c. Automatic or explicit-toggle Web Search Agent routing (strictly AFTER `local_gate` and explicit `agentRequest`).
+  // Executes at most once through the single default AgentOrchestrator; zero direct adapter calls here.
   let webSearchContext: {
     formatted: FormattedAgentOutput;
     result: AgentResult;
@@ -272,17 +281,22 @@ export async function executeNeuralRequest(
     synthesisDirective: string;
   } | null = null;
 
-  if (
-    enableAutoWebSearch &&
-    pendingAttachments.length === 0 &&
-    classification.type === "chat"
-  ) {
+  if (pendingAttachments.length === 0 && classification.type === "chat") {
     const searchIntent = detectWebSearchIntent(promptText);
-    if (searchIntent.shouldSearch) {
+    const shouldRunManualSearch = forceWebSearch && promptText.length > 0;
+    const resolvedSearchQuery = shouldRunManualSearch
+      ? searchIntent.shouldSearch && searchIntent.query
+        ? searchIntent.query
+        : normalizeManualWebSearchQuery(promptText)
+      : enableAutoWebSearch && searchIntent.shouldSearch
+        ? searchIntent.query
+        : "";
+
+    if (resolvedSearchQuery) {
       onAgentStatus?.({
         state: "searching",
         agentId: WEB_SEARCH_AGENT_ID,
-        query: searchIntent.query,
+        query: resolvedSearchQuery,
       });
 
       const orchestrator = getDefaultAgentOrchestrator();
@@ -290,7 +304,7 @@ export async function executeNeuralRequest(
         uid,
         agentId: WEB_SEARCH_AGENT_ID,
         input: {
-          query: searchIntent.query,
+          query: resolvedSearchQuery,
           limit: 5,
           language: settings.language,
         },
@@ -314,7 +328,7 @@ export async function executeNeuralRequest(
         onAgentStatus?.({
           state: agentResponse.result.ok ? "done" : "error",
           agentId: WEB_SEARCH_AGENT_ID,
-          query: searchIntent.query,
+          query: resolvedSearchQuery,
         });
 
         const outcome: "success" | "blocked" | "error" = agentResponse.result.ok
@@ -337,7 +351,7 @@ export async function executeNeuralRequest(
           outcome,
           note: sanitizeSecretString(
             agentResponse.result.ok
-              ? `Web search returned 0 results for "${searchIntent.query}".`
+              ? `Web search returned 0 results for "${resolvedSearchQuery}".`
               : agentResponse.result.error?.userMessage || "Web search failed."
           ),
         });
@@ -367,7 +381,7 @@ export async function executeNeuralRequest(
       webSearchContext = {
         formatted: agentResponse.formatted,
         result: agentResponse.result,
-        query: searchIntent.query,
+        query: resolvedSearchQuery,
         synthesisDirective: buildWebSearchSynthesisDirective(
           agentResponse.formatted.llmContextBlock
         ),
@@ -375,7 +389,7 @@ export async function executeNeuralRequest(
       onAgentStatus?.({
         state: "summarizing",
         agentId: WEB_SEARCH_AGENT_ID,
-        query: searchIntent.query,
+        query: resolvedSearchQuery,
       });
     }
   }

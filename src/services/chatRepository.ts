@@ -415,6 +415,7 @@ export async function requestChatCompletion(params: {
   voiceMode?: boolean;
   signal?: AbortSignal;
   enableAutoWebSearch?: boolean;
+  forceWebSearch?: boolean;
   onAgentStatus?: (status: NeuralAgentStatusUpdate) => void;
   onStreamText?: (accumulatedText: string, deltaText: string) => void;
 }): Promise<ChatCompletionResult & { executionMode?: "managed" | "personal" }> {
@@ -439,6 +440,7 @@ export async function requestChatCompletion(params: {
     voiceMode: params.voiceMode,
     signal: params.signal,
     enableAutoWebSearch: params.enableAutoWebSearch,
+    forceWebSearch: params.forceWebSearch,
     onAgentStatus: params.onAgentStatus,
     onStreamText: params.onStreamText,
   });
