@@ -1,0 +1,2001 @@
+diff --git a/src/services/agents/types.ts b/src/services/agents/types.ts
+new file mode 100644
+index 0000000..0328155
+--- /dev/null
++++ b/src/services/agents/types.ts
+@@ -0,0 +1,245 @@
++/**
++ * Core TypeScript contracts for the JARVIS Mobile Agent Ecosystem (Phase 1).
++ *
++ * These interfaces are strictly UI-independent and provider-independent so
++ * Agents remain decoupled from React components, Firebase schemas, and
++ * specific AI providers.
++ */
++
++export type AgentPermission =
++  | "none"
++  | "network"
++  | "location_optional"
++  | "notifications_optional"
++  | "external_navigation"
++  | "device_action"
++  | "file_write"
++  | "financial"
++  | "external_communication"
++  | "destructive";
++
++export type AgentExecutionStatus =
++  | "idle"
++  | "validating"
++  | "permission_check"
++  | "running"
++  | "succeeded"
++  | "timed_out"
++  | "denied"
++  | "offline"
++  | "rate_limited"
++  | "failed";
++
++export type AgentErrorCode =
++  | "invalid_input"
++  | "unknown_agent"
++  | "agent_disabled"
++  | "permission_denied"
++  | "confirmation_required"
++  | "timeout"
++  | "offline"
++  | "rate_limited"
++  | "invalid_output"
++  | "execution_error"
++  | "unsupported";
++
++export type AgentOutputKind =
++  | "calculator"
++  | "clock"
++  | "unit_converter"
++  | "weather"
++  | "web_search"
++  | "generic"
++  | "error";
++
++export interface AgentFieldSchemaBase {
++  required?: boolean;
++  description?: string;
++}
++
++export interface AgentStringFieldSchema extends AgentFieldSchemaBase {
++  type: "string";
++  minLength?: number;
++  maxLength?: number;
++  pattern?: RegExp;
++  enum?: readonly string[];
++}
++
++export interface AgentNumberFieldSchema extends AgentFieldSchemaBase {
++  type: "number";
++  min?: number;
++  max?: number;
++  integer?: boolean;
++  enum?: readonly number[];
++}
++
++export interface AgentBooleanFieldSchema extends AgentFieldSchemaBase {
++  type: "boolean";
++  enum?: readonly boolean[];
++}
++
++export interface AgentArrayFieldSchema extends AgentFieldSchemaBase {
++  type: "array";
++  minItems?: number;
++  maxItems?: number;
++  items: AgentFieldSchema;
++}
++
++export interface AgentObjectFieldSchema extends AgentFieldSchemaBase {
++  type: "object";
++  properties: Record<string, AgentFieldSchema>;
++  additionalProperties?: false;
++}
++
++export type AgentFieldSchema =
++  | AgentStringFieldSchema
++  | AgentNumberFieldSchema
++  | AgentBooleanFieldSchema
++  | AgentArrayFieldSchema
++  | AgentObjectFieldSchema;
++
++export interface AgentInputSchema {
++  type: "object";
++  properties: Record<string, AgentFieldSchema>;
++  additionalProperties: false;
++}
++
++export interface AgentOutputSchema {
++  kind: AgentOutputKind;
++  version: number;
++}
++
++export interface AgentCacheConfig {
++  enabled: boolean;
++  ttlMs: number;
++  maxEntries?: number;
++}
++
++export interface AgentMetadata {
++  readonly id: string;
++  readonly name: string;
++  readonly version: string;
++  readonly description: string;
++  readonly capabilities: readonly string[];
++  readonly requiresNetwork: boolean;
++}
++
++export interface AgentPermissionPolicy {
++  readonly permissions: readonly AgentPermission[];
++  readonly requiresConfirmation: boolean;
++}
++
++export interface AgentConfiguration {
++  readonly enabled: boolean;
++  readonly timeoutMs: number;
++  readonly maxRetries: number;
++  readonly cache?: AgentCacheConfig;
++}
++
++export interface AgentExecutionContext {
++  readonly requestId: string;
++  readonly uid: string;
++  readonly signal: AbortSignal;
++  readonly locale: string;
++  readonly timezone: string;
++  readonly nowMs: number;
++  readonly isOnline: boolean;
++}
++
++export interface AgentError {
++  readonly code: AgentErrorCode;
++  readonly userMessage: string;
++  readonly retryable: boolean;
++  readonly statusCode?: number;
++}
++
++export interface AgentSourceItem {
++  readonly title: string;
++  readonly url: string;
++  readonly snippet: string;
++  readonly source: string;
++  readonly publishedAt?: string;
++}
++
++export interface AgentAttribution {
++  readonly text: string;
++  readonly url?: string;
++}
++
++export interface AgentCacheMetadata {
++  readonly hit: boolean;
++  readonly ageMs: number;
++  readonly ttlMs: number;
++}
++
++export interface AgentResult<TData = Record<string, unknown>> {
++  readonly ok: boolean;
++  readonly agentId: string;
++  readonly status: AgentExecutionStatus;
++  readonly kind: AgentOutputKind;
++  readonly summaryText: string;
++  readonly data: TData | null;
++  readonly sources?: readonly AgentSourceItem[];
++  readonly attribution?: AgentAttribution;
++  readonly cached?: AgentCacheMetadata;
++  readonly untrustedExternalContent: boolean;
++  readonly latencyMs: number;
++  readonly error?: AgentError;
++}
++
++export interface AgentDefinition<
++  TInput extends Record<string, unknown> = Record<string, unknown>,
++  TData = Record<string, unknown>,
++> {
++  readonly metadata: AgentMetadata;
++  readonly permissionPolicy: AgentPermissionPolicy;
++  readonly config: AgentConfiguration;
++  readonly inputSchema: AgentInputSchema;
++  readonly outputSchema: AgentOutputSchema;
++  execute(
++    input: Readonly<TInput>,
++    context: AgentExecutionContext
++  ): Promise<AgentResult<TData>>;
++}
++
++/**
++ * Immutable public snapshot of a registered Agent without its executable handler.
++ * Safe for discovery, diagnostics, and future catalog generation.
++ */
++export interface PublicAgentDescriptor {
++  readonly metadata: AgentMetadata;
++  readonly permissionPolicy: AgentPermissionPolicy;
++  readonly config: AgentConfiguration;
++  readonly outputSchema: AgentOutputSchema;
++}
++
++export interface AgentValidationIssue {
++  readonly path: string;
++  readonly code:
++    | "invalid_root"
++    | "missing_required"
++    | "unknown_property"
++    | "forbidden_key"
++    | "invalid_type"
++    | "invalid_enum"
++    | "out_of_range"
++    | "invalid_length"
++    | "invalid_pattern"
++    | "max_depth_exceeded"
++    | "invalid_schema";
++  readonly message: string;
++}
++
++export type AgentValidationResult<T = Record<string, unknown>> =
++  | { readonly ok: true; readonly value: T }
++  | { readonly ok: false; readonly issues: readonly AgentValidationIssue[] };
++
++export interface AgentPermissionEvaluation {
++  readonly allowed: boolean;
++  readonly requiresConfirmation: boolean;
++  readonly status: "granted" | "confirmation_required" | "denied";
++  readonly reason: string;
++  readonly normalizedPermissions: readonly AgentPermission[];
++  readonly deniedPermissions: readonly string[];
++  readonly confirmationRequiredPermissions: readonly AgentPermission[];
++}
+diff --git a/src/services/agents/agentRegistry.ts b/src/services/agents/agentRegistry.ts
+new file mode 100644
+index 0000000..c89189d
+--- /dev/null
++++ b/src/services/agents/agentRegistry.ts
+@@ -0,0 +1,435 @@
++/**
++ * Controlled Map-based Agent Registry for the JARVIS Mobile Agent Ecosystem.
++ *
++ * Stores validated Agent definitions and exposes immutable descriptors so
++ * external callers cannot mutate internal registry state.
++ */
++
++import type {
++  AgentConfiguration,
++  AgentDefinition,
++  AgentPermission,
++  PublicAgentDescriptor,
++} from "./types";
++
++const AGENT_ID_PATTERN = /^[a-z][a-z0-9_.-]{1,63}$/;
++const MAX_TIMEOUT_MS = 120_000;
++const MAX_RETRIES = 5;
++
++export type AgentRegistryErrorCode =
++  | "invalid_definition"
++  | "duplicate_id"
++  | "not_found";
++
++export class AgentRegistryError extends Error {
++  readonly code: AgentRegistryErrorCode;
++
++  constructor(code: AgentRegistryErrorCode, message: string) {
++    super(message);
++    this.name = "AgentRegistryError";
++    this.code = code;
++  }
++}
++
++interface InternalRegistryEntry {
++  readonly definition: AgentDefinition;
++  enabled: boolean;
++}
++
++export interface AgentListOptions {
++  readonly enabledOnly?: boolean;
++  readonly requiresNetwork?: boolean;
++}
++
++function freezeArray<T>(items: readonly T[]): readonly T[] {
++  return Object.freeze([...items]);
++}
++
++function cloneConfig(
++  config: AgentConfiguration,
++  enabledOverride?: boolean
++): AgentConfiguration {
++  return Object.freeze({
++    enabled: enabledOverride ?? config.enabled,
++    timeoutMs: config.timeoutMs,
++    maxRetries: config.maxRetries,
++    ...(config.cache
++      ? {
++          cache: Object.freeze({
++            enabled: config.cache.enabled,
++            ttlMs: config.cache.ttlMs,
++            ...(config.cache.maxEntries !== undefined
++              ? { maxEntries: config.cache.maxEntries }
++              : {}),
++          }),
++        }
++      : {}),
++  });
++}
++
++function buildDescriptor(entry: InternalRegistryEntry): PublicAgentDescriptor {
++  const { definition, enabled } = entry;
++  return Object.freeze({
++    metadata: Object.freeze({
++      id: definition.metadata.id,
++      name: definition.metadata.name,
++      version: definition.metadata.version,
++      description: definition.metadata.description,
++      capabilities: freezeArray(definition.metadata.capabilities),
++      requiresNetwork: definition.metadata.requiresNetwork,
++    }),
++    permissionPolicy: Object.freeze({
++      permissions: freezeArray(definition.permissionPolicy.permissions),
++      requiresConfirmation: definition.permissionPolicy.requiresConfirmation,
++    }),
++    config: cloneConfig(definition.config, enabled),
++    outputSchema: Object.freeze({
++      kind: definition.outputSchema.kind,
++      version: definition.outputSchema.version,
++    }),
++  });
++}
++
++function assertNonEmptyString(value: unknown, field: string): string {
++  if (typeof value !== "string" || value.trim().length === 0) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent definition field "${field}" must be a non-empty string.`
++    );
++  }
++  return value.trim();
++}
++
++function validateDefinition(def: unknown): AgentDefinition {
++  if (!def || typeof def !== "object") {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      "Agent definition must be an object."
++    );
++  }
++
++  const candidate = def as Partial<AgentDefinition>;
++
++  if (!candidate.metadata || typeof candidate.metadata !== "object") {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      "Agent definition is missing metadata."
++    );
++  }
++
++  const id = assertNonEmptyString(candidate.metadata.id, "metadata.id");
++  if (!AGENT_ID_PATTERN.test(id)) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent ID "${id}" is invalid. Use lowercase alphanumeric characters, ".", "_", or "-" (2–64 chars, starting with a letter).`
++    );
++  }
++
++  const name = assertNonEmptyString(candidate.metadata.name, "metadata.name");
++  const version = assertNonEmptyString(
++    candidate.metadata.version,
++    "metadata.version"
++  );
++  const description = assertNonEmptyString(
++    candidate.metadata.description,
++    "metadata.description"
++  );
++
++  if (
++    !Array.isArray(candidate.metadata.capabilities) ||
++    candidate.metadata.capabilities.length === 0
++  ) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" must declare at least one capability.`
++    );
++  }
++  const capabilities = Array.from(
++    new Set(
++      candidate.metadata.capabilities.map((cap, idx) =>
++        assertNonEmptyString(cap, `metadata.capabilities[${idx}]`)
++      )
++    )
++  );
++
++  if (typeof candidate.metadata.requiresNetwork !== "boolean") {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" field "metadata.requiresNetwork" must be a boolean.`
++    );
++  }
++
++  if (
++    !candidate.permissionPolicy ||
++    typeof candidate.permissionPolicy !== "object" ||
++    !Array.isArray(candidate.permissionPolicy.permissions) ||
++    candidate.permissionPolicy.permissions.length === 0 ||
++    candidate.permissionPolicy.permissions.some(
++      (p) => typeof p !== "string" || p.trim().length === 0
++    ) ||
++    typeof candidate.permissionPolicy.requiresConfirmation !== "boolean"
++  ) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" has an invalid permissionPolicy declaration.`
++    );
++  }
++
++  if (!candidate.config || typeof candidate.config !== "object") {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" is missing config.`
++    );
++  }
++  if (typeof candidate.config.enabled !== "boolean") {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" field "config.enabled" must be a boolean.`
++    );
++  }
++  if (
++    typeof candidate.config.timeoutMs !== "number" ||
++    !Number.isInteger(candidate.config.timeoutMs) ||
++    candidate.config.timeoutMs < 1 ||
++    candidate.config.timeoutMs > MAX_TIMEOUT_MS
++  ) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" field "config.timeoutMs" must be an integer between 1 and ${MAX_TIMEOUT_MS}.`
++    );
++  }
++  if (
++    typeof candidate.config.maxRetries !== "number" ||
++    !Number.isInteger(candidate.config.maxRetries) ||
++    candidate.config.maxRetries < 0 ||
++    candidate.config.maxRetries > MAX_RETRIES
++  ) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" field "config.maxRetries" must be an integer between 0 and ${MAX_RETRIES}.`
++    );
++  }
++  if (candidate.config.cache) {
++    const { enabled, ttlMs, maxEntries } = candidate.config.cache;
++    if (
++      typeof enabled !== "boolean" ||
++      typeof ttlMs !== "number" ||
++      !Number.isInteger(ttlMs) ||
++      ttlMs < 0 ||
++      (maxEntries !== undefined &&
++        (typeof maxEntries !== "number" ||
++          !Number.isInteger(maxEntries) ||
++          maxEntries < 1))
++    ) {
++      throw new AgentRegistryError(
++        "invalid_definition",
++        `Agent "${id}" has an invalid config.cache configuration.`
++      );
++    }
++  }
++
++  if (
++    !candidate.inputSchema ||
++    typeof candidate.inputSchema !== "object" ||
++    candidate.inputSchema.type !== "object" ||
++    candidate.inputSchema.additionalProperties !== false ||
++    !candidate.inputSchema.properties ||
++    typeof candidate.inputSchema.properties !== "object" ||
++    Array.isArray(candidate.inputSchema.properties)
++  ) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" must define an object inputSchema with additionalProperties set to false.`
++    );
++  }
++
++  if (
++    !candidate.outputSchema ||
++    typeof candidate.outputSchema !== "object" ||
++    typeof candidate.outputSchema.kind !== "string" ||
++    candidate.outputSchema.kind.trim().length === 0 ||
++    typeof candidate.outputSchema.version !== "number" ||
++    !Number.isInteger(candidate.outputSchema.version) ||
++    candidate.outputSchema.version < 1
++  ) {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" has an invalid outputSchema declaration.`
++    );
++  }
++
++  if (typeof candidate.execute !== "function") {
++    throw new AgentRegistryError(
++      "invalid_definition",
++      `Agent "${id}" must provide an execute() function.`
++    );
++  }
++
++  // Snapshot mutable metadata/config/policy arrays so external mutations cannot corrupt registry state.
++  return Object.freeze({
++    metadata: Object.freeze({
++      id,
++      name,
++      version,
++      description,
++      capabilities: freezeArray(capabilities),
++      requiresNetwork: candidate.metadata.requiresNetwork,
++    }),
++    permissionPolicy: Object.freeze({
++      permissions: freezeArray(
++        candidate.permissionPolicy.permissions as readonly AgentPermission[]
++      ),
++      requiresConfirmation: candidate.permissionPolicy.requiresConfirmation,
++    }),
++    config: cloneConfig(candidate.config),
++    inputSchema: candidate.inputSchema,
++    outputSchema: Object.freeze({
++      kind: candidate.outputSchema.kind,
++      version: candidate.outputSchema.version,
++    }),
++    execute: candidate.execute.bind(candidate),
++  });
++}
++
++export class AgentRegistry {
++  private readonly entries = new Map<string, InternalRegistryEntry>();
++
++  register(definition: AgentDefinition): PublicAgentDescriptor {
++    const validated = validateDefinition(definition);
++    const id = validated.metadata.id;
++
++    if (this.entries.has(id)) {
++      throw new AgentRegistryError(
++        "duplicate_id",
++        `An Agent with ID "${id}" is already registered.`
++      );
++    }
++
++    const entry: InternalRegistryEntry = {
++      definition: validated,
++      enabled: validated.config.enabled,
++    };
++    this.entries.set(id, entry);
++    return buildDescriptor(entry);
++  }
++
++  unregister(agentId: string): boolean {
++    if (typeof agentId !== "string") return false;
++    return this.entries.delete(agentId.trim());
++  }
++
++  has(agentId: string): boolean {
++    if (typeof agentId !== "string") return false;
++    return this.entries.has(agentId.trim());
++  }
++
++  get size(): number {
++    return this.entries.size;
++  }
++
++  /**
++   * Returns a frozen wrapper around the registered Agent with the current
++   * enabled state, or null if not registered.
++   */
++  get(agentId: string): AgentDefinition | null {
++    if (typeof agentId !== "string") return null;
++    const entry = this.entries.get(agentId.trim());
++    if (!entry) return null;
++    return Object.freeze({
++      ...entry.definition,
++      config: cloneConfig(entry.definition.config, entry.enabled),
++    });
++  }
++
++  getDescriptor(agentId: string): PublicAgentDescriptor | null {
++    if (typeof agentId !== "string") return null;
++    const entry = this.entries.get(agentId.trim());
++    if (!entry) return null;
++    return buildDescriptor(entry);
++  }
++
++  listDescriptors(options: AgentListOptions = {}): readonly PublicAgentDescriptor[] {
++    const results: PublicAgentDescriptor[] = [];
++    for (const entry of this.entries.values()) {
++      if (options.enabledOnly && !entry.enabled) continue;
++      if (
++        options.requiresNetwork !== undefined &&
++        entry.definition.metadata.requiresNetwork !== options.requiresNetwork
++      ) {
++        continue;
++      }
++      results.push(buildDescriptor(entry));
++    }
++    return Object.freeze(results);
++  }
++
++  list(options: AgentListOptions = {}): readonly AgentDefinition[] {
++    const results: AgentDefinition[] = [];
++    for (const entry of this.entries.values()) {
++      if (options.enabledOnly && !entry.enabled) continue;
++      if (
++        options.requiresNetwork !== undefined &&
++        entry.definition.metadata.requiresNetwork !== options.requiresNetwork
++      ) {
++        continue;
++      }
++      results.push(
++        Object.freeze({
++          ...entry.definition,
++          config: cloneConfig(entry.definition.config, entry.enabled),
++        })
++      );
++    }
++    return Object.freeze(results);
++  }
++
++  findByCapability(
++    capability: string,
++    options: AgentListOptions = {}
++  ): readonly PublicAgentDescriptor[] {
++    if (typeof capability !== "string" || capability.trim().length === 0) {
++      return Object.freeze([]);
++    }
++    const target = capability.trim();
++    return this.listDescriptors(options).filter((descriptor) =>
++      descriptor.metadata.capabilities.includes(target)
++    );
++  }
++
++  isEnabled(agentId: string): boolean {
++    if (typeof agentId !== "string") return false;
++    return this.entries.get(agentId.trim())?.enabled ?? false;
++  }
++
++  setEnabled(agentId: string, enabled: boolean): PublicAgentDescriptor {
++    if (typeof agentId !== "string" || agentId.trim().length === 0) {
++      throw new AgentRegistryError(
++        "not_found",
++        "Agent ID must be a non-empty string."
++      );
++    }
++    const entry = this.entries.get(agentId.trim());
++    if (!entry) {
++      throw new AgentRegistryError(
++        "not_found",
++        `Agent "${agentId.trim()}" is not registered.`
++      );
++    }
++    if (typeof enabled !== "boolean") {
++      throw new AgentRegistryError(
++        "invalid_definition",
++        "enabled flag must be a boolean."
++      );
++    }
++    entry.enabled = enabled;
++    return buildDescriptor(entry);
++  }
++
++  clear(): void {
++    this.entries.clear();
++  }
++}
++
++export function createAgentRegistry(): AgentRegistry {
++  return new AgentRegistry();
++}
+diff --git a/src/services/agents/parameterValidator.ts b/src/services/agents/parameterValidator.ts
+new file mode 100644
+index 0000000..9112415
+--- /dev/null
++++ b/src/services/agents/parameterValidator.ts
+@@ -0,0 +1,338 @@
++/**
++ * Dependency-free strict runtime parameter validator for Agent inputs.
++ *
++ * Security invariants:
++ * - Rejects `__proto__`, `constructor`, and `prototype` keys at every nesting depth.
++ * - Rejects unknown properties (`additionalProperties: false`).
++ * - Never silently coerces invalid types.
++ * - Never executes input as code.
++ * - Bounds recursion depth to prevent stack-exhaustion payloads.
++ */
++
++import type {
++  AgentFieldSchema,
++  AgentInputSchema,
++  AgentValidationIssue,
++  AgentValidationResult,
++} from "./types";
++
++const FORBIDDEN_KEYS: ReadonlySet<string> = new Set([
++  "__proto__",
++  "constructor",
++  "prototype",
++]);
++
++const MAX_VALIDATION_DEPTH = 8;
++
++function isPlainObject(value: unknown): value is Record<string, unknown> {
++  if (value === null || typeof value !== "object" || Array.isArray(value)) {
++    return false;
++  }
++  const proto = Object.getPrototypeOf(value);
++  return proto === Object.prototype || proto === null;
++}
++
++function getAllOwnStringKeys(obj: Record<string, unknown>): string[] {
++  // Include non-enumerable own string keys so defined `__proto__` properties are caught too.
++  return Object.getOwnPropertyNames(obj);
++}
++
++function joinPath(base: string, key: string | number): string {
++  if (typeof key === "number") return `${base}[${key}]`;
++  return base ? `${base}.${key}` : key;
++}
++
++function validateValue(
++  value: unknown,
++  schema: AgentFieldSchema,
++  path: string,
++  depth: number,
++  issues: AgentValidationIssue[]
++): unknown {
++  if (depth > MAX_VALIDATION_DEPTH) {
++    issues.push({
++      path,
++      code: "max_depth_exceeded",
++      message: `Input exceeds maximum nesting depth of ${MAX_VALIDATION_DEPTH}.`,
++    });
++    return undefined;
++  }
++
++  switch (schema.type) {
++    case "string": {
++      if (typeof value !== "string") {
++        issues.push({
++          path,
++          code: "invalid_type",
++          message: `Expected a string at "${path}".`,
++        });
++        return undefined;
++      }
++      if (schema.minLength !== undefined && value.length < schema.minLength) {
++        issues.push({
++          path,
++          code: "invalid_length",
++          message: `String at "${path}" must be at least ${schema.minLength} characters long.`,
++        });
++      }
++      if (schema.maxLength !== undefined && value.length > schema.maxLength) {
++        issues.push({
++          path,
++          code: "invalid_length",
++          message: `String at "${path}" must be at most ${schema.maxLength} characters long.`,
++        });
++      }
++      if (schema.enum && !schema.enum.includes(value)) {
++        issues.push({
++          path,
++          code: "invalid_enum",
++          message: `String at "${path}" must be one of the allowed values.`,
++        });
++      }
++      if (schema.pattern) {
++        // Reset lastIndex defensively in case caller provided a global/sticky regex.
++        schema.pattern.lastIndex = 0;
++        if (!schema.pattern.test(value)) {
++          issues.push({
++            path,
++            code: "invalid_pattern",
++            message: `String at "${path}" does not match the required format.`,
++          });
++        }
++      }
++      return value;
++    }
++
++    case "number": {
++      if (typeof value !== "number" || !Number.isFinite(value)) {
++        issues.push({
++          path,
++          code: "invalid_type",
++          message: `Expected a finite number at "${path}".`,
++        });
++        return undefined;
++      }
++      if (schema.integer && !Number.isInteger(value)) {
++        issues.push({
++          path,
++          code: "invalid_type",
++          message: `Expected an integer at "${path}".`,
++        });
++      }
++      if (schema.min !== undefined && value < schema.min) {
++        issues.push({
++          path,
++          code: "out_of_range",
++          message: `Number at "${path}" must be >= ${schema.min}.`,
++        });
++      }
++      if (schema.max !== undefined && value > schema.max) {
++        issues.push({
++          path,
++          code: "out_of_range",
++          message: `Number at "${path}" must be <= ${schema.max}.`,
++        });
++      }
++      if (schema.enum && !schema.enum.includes(value)) {
++        issues.push({
++          path,
++          code: "invalid_enum",
++          message: `Number at "${path}" must be one of the allowed values.`,
++        });
++      }
++      return value;
++    }
++
++    case "boolean": {
++      if (typeof value !== "boolean") {
++        issues.push({
++          path,
++          code: "invalid_type",
++          message: `Expected a boolean at "${path}".`,
++        });
++        return undefined;
++      }
++      if (schema.enum && !schema.enum.includes(value)) {
++        issues.push({
++          path,
++          code: "invalid_enum",
++          message: `Boolean at "${path}" must be one of the allowed values.`,
++        });
++      }
++      return value;
++    }
++
++    case "array": {
++      if (!Array.isArray(value)) {
++        issues.push({
++          path,
++          code: "invalid_type",
++          message: `Expected an array at "${path}".`,
++        });
++        return undefined;
++      }
++      if (schema.minItems !== undefined && value.length < schema.minItems) {
++        issues.push({
++          path,
++          code: "invalid_length",
++          message: `Array at "${path}" must contain at least ${schema.minItems} items.`,
++        });
++      }
++      if (schema.maxItems !== undefined && value.length > schema.maxItems) {
++        issues.push({
++          path,
++          code: "invalid_length",
++          message: `Array at "${path}" must contain at most ${schema.maxItems} items.`,
++        });
++      }
++      const validatedItems: unknown[] = [];
++      for (let i = 0; i < value.length; i += 1) {
++        validatedItems.push(
++          validateValue(value[i], schema.items, joinPath(path, i), depth + 1, issues)
++        );
++      }
++      return validatedItems;
++    }
++
++    case "object": {
++      if (!isPlainObject(value)) {
++        issues.push({
++          path,
++          code: "invalid_type",
++          message: `Expected a plain object at "${path}".`,
++        });
++        return undefined;
++      }
++      return validateObjectFields(value, schema.properties, path, depth + 1, issues);
++    }
++
++    default: {
++      issues.push({
++        path,
++        code: "invalid_schema",
++        message: `Unsupported schema type at "${path}".`,
++      });
++      return undefined;
++    }
++  }
++}
++
++function validateObjectFields(
++  input: Record<string, unknown>,
++  properties: Record<string, AgentFieldSchema>,
++  basePath: string,
++  depth: number,
++  issues: AgentValidationIssue[]
++): Record<string, unknown> {
++  if (depth > MAX_VALIDATION_DEPTH) {
++    issues.push({
++      path: basePath || "<root>",
++      code: "max_depth_exceeded",
++      message: `Input exceeds maximum nesting depth of ${MAX_VALIDATION_DEPTH}.`,
++    });
++    return {};
++  }
++
++  // Catch forbidden keys on the schema itself defensively.
++  const ownKeys = getAllOwnStringKeys(input);
++  for (const key of ownKeys) {
++    const fieldPath = joinPath(basePath, key);
++    if (FORBIDDEN_KEYS.has(key)) {
++      issues.push({
++        path: fieldPath,
++        code: "forbidden_key",
++        message: `Forbidden property "${key}" is not allowed.`,
++      });
++      continue;
++    }
++    if (!Object.prototype.hasOwnProperty.call(properties, key)) {
++      issues.push({
++        path: fieldPath,
++        code: "unknown_property",
++        message: `Unknown property "${key}" is not allowed.`,
++      });
++    }
++  }
++
++  const output: Record<string, unknown> = {};
++  for (const key of Object.keys(properties)) {
++    const fieldPath = joinPath(basePath, key);
++    if (FORBIDDEN_KEYS.has(key)) {
++      issues.push({
++        path: fieldPath,
++        code: "invalid_schema",
++        message: `Schema cannot declare forbidden property "${key}".`,
++      });
++      continue;
++    }
++    const fieldSchema = properties[key];
++    const hasProp = Object.prototype.hasOwnProperty.call(input, key);
++    const fieldValue = hasProp ? input[key] : undefined;
++
++    if (!hasProp || fieldValue === undefined) {
++      if (fieldSchema.required) {
++        issues.push({
++          path: fieldPath,
++          code: "missing_required",
++          message: `Required property "${fieldPath}" is missing.`,
++        });
++      }
++      continue;
++    }
++
++    output[key] = validateValue(fieldValue, fieldSchema, fieldPath, depth, issues);
++  }
++
++  return output;
++}
++
++export function validateAgentParameters<
++  T extends Record<string, unknown> = Record<string, unknown>,
++>(input: unknown, schema: AgentInputSchema): AgentValidationResult<T> {
++  if (
++    !schema ||
++    typeof schema !== "object" ||
++    schema.type !== "object" ||
++    schema.additionalProperties !== false ||
++    !isPlainObject(schema.properties)
++  ) {
++    return {
++      ok: false,
++      issues: Object.freeze([
++        {
++          path: "<schema>",
++          code: "invalid_schema",
++          message: "Agent input schema must be an object schema with additionalProperties: false.",
++        },
++      ]),
++    };
++  }
++
++  if (!isPlainObject(input)) {
++    return {
++      ok: false,
++      issues: Object.freeze([
++        {
++          path: "<root>",
++          code: "invalid_root",
++          message: "Agent parameters must be a plain object.",
++        },
++      ]),
++    };
++  }
++
++  const issues: AgentValidationIssue[] = [];
++  const validated = validateObjectFields(input, schema.properties, "", 0, issues);
++
++  if (issues.length > 0) {
++    return {
++      ok: false,
++      issues: Object.freeze(issues),
++    };
++  }
++
++  return {
++    ok: true,
++    value: validated as T,
++  };
++}
+diff --git a/src/services/agents/permissionManager.ts b/src/services/agents/permissionManager.ts
+new file mode 100644
+index 0000000..8c355f4
+--- /dev/null
++++ b/src/services/agents/permissionManager.ts
+@@ -0,0 +1,155 @@
++/**
++ * Foundational permission evaluator for the JARVIS Mobile Agent Ecosystem.
++ *
++ * Keeps permission evaluation strictly separate from Agent execution.
++ * - Unknown/unsupported permissions are always denied.
++ * - Future non-read-only / action-based permissions ALWAYS require confirmation,
++ *   even if an Agent definition sets `requiresConfirmation: false`.
++ * - Respects upstream permission gates (such as existing `local_gate` blocks in
++ *   `requestClassifier.ts` / `neuralController.ts`) with no bypass path.
++ */
++
++import type {
++  AgentPermission,
++  AgentPermissionEvaluation,
++  AgentPermissionPolicy,
++} from "./types";
++
++const READ_ONLY_PERMISSIONS: ReadonlySet<AgentPermission> = new Set([
++  "none",
++  "network",
++  "location_optional",
++  "notifications_optional",
++  "external_navigation",
++]);
++
++const CONFIRMATION_REQUIRED_PERMISSIONS: ReadonlySet<AgentPermission> = new Set([
++  "device_action",
++  "file_write",
++  "financial",
++  "external_communication",
++  "destructive",
++]);
++
++const ALL_SUPPORTED_PERMISSIONS: ReadonlySet<string> = new Set([
++  ...READ_ONLY_PERMISSIONS,
++  ...CONFIRMATION_REQUIRED_PERMISSIONS,
++]);
++
++export interface EvaluatePermissionOptions {
++  /** Whether the user has explicitly confirmed this specific invocation. */
++  readonly userConfirmed?: boolean;
++  /** Whether an existing upstream gate (e.g., `local_gate`) already blocked the request. */
++  readonly upstreamGateBlocked?: boolean;
++  /** Optional reason supplied by the upstream gate. */
++  readonly upstreamGateReason?: string;
++}
++
++export function isSupportedAgentPermission(
++  permission: string
++): permission is AgentPermission {
++  return ALL_SUPPORTED_PERMISSIONS.has(permission);
++}
++
++export function isConfirmationMandatoryPermission(
++  permission: AgentPermission
++): boolean {
++  return CONFIRMATION_REQUIRED_PERMISSIONS.has(permission);
++}
++
++export function evaluateAgentPermissions(
++  policy: AgentPermissionPolicy,
++  options: EvaluatePermissionOptions = {}
++): AgentPermissionEvaluation {
++  // Never bypass an upstream security gate such as `local_gate`.
++  if (options.upstreamGateBlocked) {
++    return Object.freeze({
++      allowed: false,
++      requiresConfirmation: false,
++      status: "denied",
++      reason:
++        options.upstreamGateReason?.trim() ||
++        "Action blocked by existing JARVIS permission gate.",
++      normalizedPermissions: Object.freeze([]),
++      deniedPermissions: Object.freeze(["upstream_gate"]),
++      confirmationRequiredPermissions: Object.freeze([]),
++    });
++  }
++
++  if (
++    !policy ||
++    typeof policy !== "object" ||
++    !Array.isArray(policy.permissions) ||
++    policy.permissions.length === 0
++  ) {
++    return Object.freeze({
++      allowed: false,
++      requiresConfirmation: false,
++      status: "denied",
++      reason: "Invalid or empty Agent permission policy.",
++      normalizedPermissions: Object.freeze([]),
++      deniedPermissions: Object.freeze(["invalid_policy"]),
++      confirmationRequiredPermissions: Object.freeze([]),
++    });
++  }
++
++  const normalizedSet = new Set<AgentPermission>();
++  const deniedPermissions: string[] = [];
++  const confirmationRequired: AgentPermission[] = [];
++
++  for (const rawPerm of policy.permissions) {
++    if (typeof rawPerm !== "string" || !isSupportedAgentPermission(rawPerm)) {
++      deniedPermissions.push(String(rawPerm));
++      continue;
++    }
++    normalizedSet.add(rawPerm);
++    if (CONFIRMATION_REQUIRED_PERMISSIONS.has(rawPerm)) {
++      confirmationRequired.push(rawPerm);
++    }
++  }
++
++  const normalizedPermissions = Object.freeze(Array.from(normalizedSet));
++
++  if (deniedPermissions.length > 0) {
++    return Object.freeze({
++      allowed: false,
++      requiresConfirmation: false,
++      status: "denied",
++      reason: `Unsupported or unknown permission(s): ${deniedPermissions.join(", ")}.`,
++      normalizedPermissions,
++      deniedPermissions: Object.freeze(deniedPermissions),
++      confirmationRequiredPermissions: Object.freeze(confirmationRequired),
++    });
++  }
++
++  const mustConfirm =
++    Boolean(policy.requiresConfirmation) || confirmationRequired.length > 0;
++
++  if (mustConfirm && !options.userConfirmed) {
++    const detail =
++      confirmationRequired.length > 0
++        ? `Confirmation required for action permission(s): ${confirmationRequired.join(", ")}.`
++        : "Explicit user confirmation is required before executing this Agent.";
++    return Object.freeze({
++      allowed: false,
++      requiresConfirmation: true,
++      status: "confirmation_required",
++      reason: detail,
++      normalizedPermissions,
++      deniedPermissions: Object.freeze([]),
++      confirmationRequiredPermissions: Object.freeze(confirmationRequired),
++    });
++  }
++
++  return Object.freeze({
++    allowed: true,
++    requiresConfirmation: mustConfirm,
++    status: "granted",
++    reason: mustConfirm
++      ? "Permission granted after explicit user confirmation."
++      : "Read-only permission granted.",
++    normalizedPermissions,
++    deniedPermissions: Object.freeze([]),
++    confirmationRequiredPermissions: Object.freeze(confirmationRequired),
++  });
++}
+diff --git a/src/services/agents/cacheStore.ts b/src/services/agents/cacheStore.ts
+new file mode 100644
+index 0000000..70d1254
+--- /dev/null
++++ b/src/services/agents/cacheStore.ts
+@@ -0,0 +1,327 @@
++/**
++ * TTL-based in-memory cache for the JARVIS Mobile Agent Ecosystem.
++ *
++ * SQLite integration status (Phase 1):
++ * DEFERRED — `src/services/storage/sqliteStore.ts` currently uses prefix matching
++ * (`idbGetAllPrefix('kv:' + key)`) on web IndexedDB fallback and does not clear
++ * `memSettings` or IDB `kv:` entries inside `clearAllDurableLocalData(uid)`.
++ * Rather than forcing an unsafe integration or modifying `sqliteStore.ts` in
++ * Phase 1, this cache defaults to a strictly UID-isolated in-memory fast path
++ * and exposes an optional `AgentCacheBackingStore` interface for future safe
++ * persistence once `sqliteStore.ts` is updated separately.
++ */
++
++export interface AgentCacheEntry<T = unknown> {
++  readonly uid: string;
++  readonly agentId: string;
++  readonly key: string;
++  readonly value: T;
++  readonly storedAtMs: number;
++  readonly expiresAtMs: number;
++}
++
++export interface AgentCacheLookupResult<T> {
++  readonly value: T;
++  readonly ageMs: number;
++  readonly ttlMs: number;
++  readonly expiresAtMs: number;
++}
++
++/**
++ * Optional persistence adapter interface (deferred in Phase 1).
++ * Implementations store serialized JSON envelopes keyed by the encoded composite key.
++ */
++export interface AgentCacheBackingStore {
++  get(compositeKey: string): string | null;
++  set(compositeKey: string, serialized: string): void;
++  delete(compositeKey: string): void;
++  clear(): void;
++}
++
++export interface AgentCacheStoreOptions {
++  readonly maxEntries?: number;
++  readonly nowMs?: () => number;
++  readonly backingStore?: AgentCacheBackingStore;
++}
++
++const DEFAULT_MAX_ENTRIES = 200;
++
++const SECRET_KEY_PATTERN =
++  /(api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|oauth|secret|password|passcode|credential|authorization|bearer|cookie|private[-_]?key)/i;
++
++const SECRET_VALUE_PATTERN =
++  /(\b(AIza[0-9A-Za-z\-_]{12,}|gsk_[0-9A-Za-z]{12,}|sk-or-v1-[0-9A-Za-z\-_]{12,}|sk-ant-[0-9A-Za-z\-_]{12,}|sk-[0-9A-Za-z\-_]{12,}|sk_[0-9A-Za-z\-_]{12,}|hf_[0-9A-Za-z]{12,}|xi-[0-9A-Za-z\-_]{12,}|cf_[0-9A-Za-z\-_]{12,})\b|Bearer\s+[A-Za-z0-9\-._~+/=]{12,}|-----BEGIN\s+(RSA|EC|OPENSSH|PRIVATE)\s+KEY-----)/i;
++
++/**
++ * Length-prefixed composite key prevents delimiter-injection collisions
++ * between different users, agent IDs, or cache keys (e.g., containing `:`).
++ */
++function buildCompositeKey(uid: string, agentId: string, key: string): string {
++  return `${uid.length}:${uid}|${agentId.length}:${agentId}|${key.length}:${key}`;
++}
++
++function validateSegment(value: string, label: string): string | null {
++  if (typeof value !== "string" || value.trim().length === 0) return null;
++  // Return exact trimmed? Preserve exact uid/key bytes after rejecting empty/whitespace-only.
++  if (label === "uid" || label === "agentId") {
++    return value.trim();
++  }
++  return value;
++}
++
++function containsPotentialSecret(key: string, serializedValue: string): boolean {
++  if (SECRET_KEY_PATTERN.test(key)) return true;
++  if (SECRET_VALUE_PATTERN.test(serializedValue)) return true;
++  return false;
++}
++
++function safeParseEnvelope<T>(
++  raw: string,
++  expectedUid: string,
++  expectedAgentId: string,
++  expectedKey: string
++): AgentCacheEntry<T> | null {
++  try {
++    const parsed = JSON.parse(raw) as Partial<AgentCacheEntry<T>>;
++    if (
++      !parsed ||
++      typeof parsed !== "object" ||
++      parsed.uid !== expectedUid ||
++      parsed.agentId !== expectedAgentId ||
++      parsed.key !== expectedKey ||
++      typeof parsed.storedAtMs !== "number" ||
++      !Number.isFinite(parsed.storedAtMs) ||
++      typeof parsed.expiresAtMs !== "number" ||
++      !Number.isFinite(parsed.expiresAtMs) ||
++      parsed.expiresAtMs <= parsed.storedAtMs ||
++      !("value" in parsed)
++    ) {
++      return null;
++    }
++    return parsed as AgentCacheEntry<T>;
++  } catch {
++    return null;
++  }
++}
++
++export class AgentCacheStore {
++  private readonly entries = new Map<string, string>();
++  private readonly maxEntries: number;
++  private readonly nowMs: () => number;
++  private readonly backingStore?: AgentCacheBackingStore;
++
++  constructor(options: AgentCacheStoreOptions = {}) {
++    this.maxEntries =
++      typeof options.maxEntries === "number" &&
++      Number.isInteger(options.maxEntries) &&
++      options.maxEntries > 0
++        ? options.maxEntries
++        : DEFAULT_MAX_ENTRIES;
++    this.nowMs = options.nowMs ?? (() => Date.now());
++    this.backingStore = options.backingStore;
++  }
++
++  get size(): number {
++    return this.entries.size;
++  }
++
++  set<T>(
++    uid: string,
++    agentId: string,
++    key: string,
++    value: T,
++    ttlMs: number
++  ): boolean {
++    const safeUid = validateSegment(uid, "uid");
++    const safeAgentId = validateSegment(agentId, "agentId");
++    const safeKey = validateSegment(key, "key");
++    if (!safeUid || !safeAgentId || !safeKey) return false;
++    if (typeof ttlMs !== "number" || !Number.isFinite(ttlMs) || ttlMs <= 0) {
++      return false;
++    }
++
++    let serializedValue: string;
++    try {
++      serializedValue = JSON.stringify(value);
++      if (serializedValue === undefined) return false;
++    } catch {
++      return false;
++    }
++
++    // Refuse to cache credentials, API keys, or bearer tokens.
++    if (containsPotentialSecret(safeKey, serializedValue)) {
++      return false;
++    }
++
++    const now = this.nowMs();
++    const envelope: AgentCacheEntry<T> = {
++      uid: safeUid,
++      agentId: safeAgentId,
++      key: safeKey,
++      value: JSON.parse(serializedValue) as T,
++      storedAtMs: now,
++      expiresAtMs: now + ttlMs,
++    };
++
++    const serializedEnvelope = JSON.stringify(envelope);
++    const compositeKey = buildCompositeKey(safeUid, safeAgentId, safeKey);
++
++    if (this.entries.has(compositeKey)) {
++      this.entries.delete(compositeKey);
++    } else if (this.entries.size >= this.maxEntries) {
++      this.pruneExpired();
++      if (this.entries.size >= this.maxEntries) {
++        const oldestKey = this.entries.keys().next().value;
++        if (oldestKey !== undefined) {
++          this.deleteCompositeKey(oldestKey);
++        }
++      }
++    }
++
++    this.entries.set(compositeKey, serializedEnvelope);
++    if (this.backingStore) {
++      try {
++        this.backingStore.set(compositeKey, serializedEnvelope);
++      } catch {
++        // Backing store failure should not break in-memory cache operation.
++      }
++    }
++    return true;
++  }
++
++  get<T>(
++    uid: string,
++    agentId: string,
++    key: string
++  ): AgentCacheLookupResult<T> | null {
++    const safeUid = validateSegment(uid, "uid");
++    const safeAgentId = validateSegment(agentId, "agentId");
++    const safeKey = validateSegment(key, "key");
++    if (!safeUid || !safeAgentId || !safeKey) return null;
++
++    const compositeKey = buildCompositeKey(safeUid, safeAgentId, safeKey);
++    let raw = this.entries.get(compositeKey) ?? null;
++
++    if (raw === null && this.backingStore) {
++      try {
++        raw = this.backingStore.get(compositeKey);
++      } catch {
++        raw = null;
++      }
++      if (raw !== null) {
++        this.entries.set(compositeKey, raw);
++      }
++    }
++
++    if (raw === null) return null;
++
++    const entry = safeParseEnvelope<T>(raw, safeUid, safeAgentId, safeKey);
++    if (!entry) {
++      // Remove corrupted entry cleanly.
++      this.deleteCompositeKey(compositeKey);
++      return null;
++    }
++
++    const now = this.nowMs();
++    if (now >= entry.expiresAtMs) {
++      this.deleteCompositeKey(compositeKey);
++      return null;
++    }
++
++    // Refresh insertion order for LRU behavior.
++    this.entries.delete(compositeKey);
++    this.entries.set(compositeKey, raw);
++
++    return {
++      value: entry.value,
++      ageMs: Math.max(0, now - entry.storedAtMs),
++      ttlMs: Math.max(0, entry.expiresAtMs - entry.storedAtMs),
++      expiresAtMs: entry.expiresAtMs,
++    };
++  }
++
++  delete(uid: string, agentId: string, key: string): boolean {
++    const safeUid = validateSegment(uid, "uid");
++    const safeAgentId = validateSegment(agentId, "agentId");
++    const safeKey = validateSegment(key, "key");
++    if (!safeUid || !safeAgentId || !safeKey) return false;
++    return this.deleteCompositeKey(buildCompositeKey(safeUid, safeAgentId, safeKey));
++  }
++
++  invalidateAgent(uid: string, agentId: string): number {
++    const safeUid = validateSegment(uid, "uid");
++    const safeAgentId = validateSegment(agentId, "agentId");
++    if (!safeUid || !safeAgentId) return 0;
++    const prefix = `${safeUid.length}:${safeUid}|${safeAgentId.length}:${safeAgentId}|`;
++    return this.deleteByPrefix(prefix);
++  }
++
++  invalidateUser(uid: string): number {
++    const safeUid = validateSegment(uid, "uid");
++    if (!safeUid) return 0;
++    const prefix = `${safeUid.length}:${safeUid}|`;
++    return this.deleteByPrefix(prefix);
++  }
++
++  pruneExpired(): number {
++    const now = this.nowMs();
++    let removed = 0;
++    for (const [compositeKey, raw] of Array.from(this.entries.entries())) {
++      try {
++        const parsed = JSON.parse(raw) as { expiresAtMs?: unknown };
++        if (
++          typeof parsed?.expiresAtMs !== "number" ||
++          !Number.isFinite(parsed.expiresAtMs) ||
++          now >= parsed.expiresAtMs
++        ) {
++          this.deleteCompositeKey(compositeKey);
++          removed += 1;
++        }
++      } catch {
++        this.deleteCompositeKey(compositeKey);
++        removed += 1;
++      }
++    }
++    return removed;
++  }
++
++  clear(): void {
++    this.entries.clear();
++    if (this.backingStore) {
++      try {
++        this.backingStore.clear();
++      } catch {
++        // ignore backing store error on clear
++      }
++    }
++  }
++
++  private deleteCompositeKey(compositeKey: string): boolean {
++    const existed = this.entries.delete(compositeKey);
++    if (this.backingStore) {
++      try {
++        this.backingStore.delete(compositeKey);
++      } catch {
++        // ignore backing store error on delete
++      }
++    }
++    return existed;
++  }
++
++  private deleteByPrefix(prefix: string): number {
++    let removed = 0;
++    for (const key of Array.from(this.entries.keys())) {
++      if (key.startsWith(prefix)) {
++        this.deleteCompositeKey(key);
++        removed += 1;
++      }
++    }
++    return removed;
++  }
++}
++
++export function createAgentCacheStore(
++  options?: AgentCacheStoreOptions
++): AgentCacheStore {
++  return new AgentCacheStore(options);
++}
+diff --git a/tests/agentCoreAndRegistry.test.ts b/tests/agentCoreAndRegistry.test.ts
+new file mode 100644
+index 0000000..18887fd
+--- /dev/null
++++ b/tests/agentCoreAndRegistry.test.ts
+@@ -0,0 +1,465 @@
++import assert from "node:assert/strict";
++import { describe, it } from "node:test";
++import {
++  AgentRegistryError,
++  createAgentRegistry,
++} from "../src/services/agents/agentRegistry";
++import {
++  createAgentCacheStore,
++  type AgentCacheBackingStore,
++} from "../src/services/agents/cacheStore";
++import { validateAgentParameters } from "../src/services/agents/parameterValidator";
++import {
++  evaluateAgentPermissions,
++  isConfirmationMandatoryPermission,
++  isSupportedAgentPermission,
++} from "../src/services/agents/permissionManager";
++import type {
++  AgentDefinition,
++  AgentInputSchema,
++  AgentPermission,
++} from "../src/services/agents/types";
++
++function makeTestAgent(overrides: Partial<AgentDefinition> = {}): AgentDefinition {
++  return {
++    metadata: {
++      id: "local.test_agent",
++      name: "Test Agent",
++      version: "1.0.0",
++      description: "Sample test agent for registry verification.",
++      capabilities: ["test_cap", "math"],
++      requiresNetwork: false,
++    },
++    permissionPolicy: {
++      permissions: ["none"],
++      requiresConfirmation: false,
++    },
++    config: {
++      enabled: true,
++      timeoutMs: 1_000,
++      maxRetries: 0,
++      cache: {
++        enabled: true,
++        ttlMs: 60_000,
++        maxEntries: 10,
++      },
++    },
++    inputSchema: {
++      type: "object",
++      additionalProperties: false,
++      properties: {
++        query: { type: "string", required: true, minLength: 1, maxLength: 100 },
++      },
++    },
++    outputSchema: {
++      kind: "generic",
++      version: 1,
++    },
++    async execute(_input, ctx) {
++      return {
++        ok: true,
++        agentId: "local.test_agent",
++        status: "succeeded",
++        kind: "generic",
++        summaryText: `ok:${ctx.requestId}`,
++        data: {},
++        untrustedExternalContent: false,
++        latencyMs: 1,
++      };
++    },
++    ...overrides,
++  };
++}
++
++describe("AgentRegistry", () => {
++  it("registers, retrieves, lists, and filters agents cleanly", () => {
++    const registry = createAgentRegistry();
++    const localAgent = makeTestAgent();
++    const netAgent = makeTestAgent({
++      metadata: {
++        id: "net.sample",
++        name: "Network Sample",
++        version: "1.0.0",
++        description: "Sample network agent.",
++        capabilities: ["weather"],
++        requiresNetwork: true,
++      },
++      config: { enabled: false, timeoutMs: 5_000, maxRetries: 1 },
++      permissionPolicy: { permissions: ["network"], requiresConfirmation: false },
++    });
++
++    const desc1 = registry.register(localAgent);
++    registry.register(netAgent);
++
++    assert.equal(registry.size, 2);
++    assert.equal(registry.has("local.test_agent"), true);
++    assert.equal(desc1.metadata.id, "local.test_agent");
++    assert.equal(registry.get("local.test_agent")?.metadata.name, "Test Agent");
++    assert.equal(registry.get("missing.agent"), null);
++    assert.equal(registry.getDescriptor("missing.agent"), null);
++
++    assert.equal(registry.list().length, 2);
++    assert.equal(registry.listDescriptors({ enabledOnly: true }).length, 1);
++    assert.equal(registry.listDescriptors({ requiresNetwork: true }).length, 1);
++    assert.equal(registry.findByCapability("weather").length, 1);
++    assert.equal(registry.findByCapability("unknown").length, 0);
++  });
++
++  it("rejects duplicate IDs", () => {
++    const registry = createAgentRegistry();
++    registry.register(makeTestAgent());
++
++    assert.throws(
++      () => registry.register(makeTestAgent()),
++      (err: unknown) =>
++        err instanceof AgentRegistryError && err.code === "duplicate_id"
++    );
++  });
++
++  it("supports enable/disable and throws on unknown agent ID", () => {
++    const registry = createAgentRegistry();
++    registry.register(makeTestAgent());
++    assert.equal(registry.isEnabled("local.test_agent"), true);
++
++    const disabled = registry.setEnabled("local.test_agent", false);
++    assert.equal(disabled.config.enabled, false);
++    assert.equal(registry.isEnabled("local.test_agent"), false);
++    assert.equal(registry.get("local.test_agent")?.config.enabled, false);
++
++    assert.throws(
++      () => registry.setEnabled("does.not.exist", true),
++      (err: unknown) =>
++        err instanceof AgentRegistryError && err.code === "not_found"
++    );
++
++    assert.equal(registry.unregister("local.test_agent"), true);
++    assert.equal(registry.size, 0);
++  });
++
++  it("rejects invalid agent registrations", () => {
++    const registry = createAgentRegistry();
++
++    const invalidId = makeTestAgent({
++      metadata: {
++        id: "INVALID ID!",
++        name: "Bad",
++        version: "1.0.0",
++        description: "Bad ID",
++        capabilities: ["x"],
++        requiresNetwork: false,
++      },
++    });
++    assert.throws(() => registry.register(invalidId), AgentRegistryError);
++
++    const badTimeout = makeTestAgent({
++      config: { enabled: true, timeoutMs: 0, maxRetries: 0 },
++    });
++    assert.throws(() => registry.register(badTimeout), AgentRegistryError);
++
++    const badSchema = makeTestAgent({
++      inputSchema: {
++        type: "object",
++        additionalProperties: true as unknown as false,
++        properties: {},
++      },
++    });
++    assert.throws(() => registry.register(badSchema), AgentRegistryError);
++
++    const missingExecute = { ...makeTestAgent(), execute: undefined } as unknown as AgentDefinition;
++    assert.throws(() => registry.register(missingExecute), AgentRegistryError);
++  });
++
++  it("prevents callers from mutating internal registry state", () => {
++    const registry = createAgentRegistry();
++    const mutableCaps = ["math"];
++    const agent = makeTestAgent({
++      metadata: {
++        id: "local.immutable",
++        name: "Immutable",
++        version: "1.0.0",
++        description: "Tests snapshot immutability.",
++        capabilities: mutableCaps,
++        requiresNetwork: false,
++      },
++    });
++    const descriptor = registry.register(agent);
++    mutableCaps.push("injected");
++
++    assert.deepEqual(registry.getDescriptor("local.immutable")?.metadata.capabilities, [
++      "math",
++    ]);
++    assert.equal(Object.isFrozen(descriptor), true);
++    assert.equal(Object.isFrozen(descriptor.metadata), true);
++    assert.equal(Object.isFrozen(descriptor.metadata.capabilities), true);
++    assert.equal(Object.isFrozen(descriptor.config), true);
++  });
++});
++
++describe("parameterValidator", () => {
++  const schema: AgentInputSchema = {
++    type: "object",
++    additionalProperties: false,
++    properties: {
++      city: { type: "string", required: true, minLength: 2, maxLength: 50 },
++      days: { type: "number", required: true, integer: true, min: 1, max: 14 },
++      units: { type: "string", enum: ["metric", "imperial"] },
++      includeHourly: { type: "boolean" },
++      tags: {
++        type: "array",
++        maxItems: 3,
++        items: { type: "string", minLength: 1, maxLength: 16 },
++      },
++      options: {
++        type: "object",
++        additionalProperties: false,
++        properties: {
++          precision: { type: "number", min: 0, max: 6 },
++          label: { type: "string", pattern: /^[a-z0-9_-]+$/ },
++        },
++      },
++    },
++  };
++
++  it("accepts valid nested parameters without coercion", () => {
++    const res = validateAgentParameters(
++      {
++        city: "Dhaka",
++        days: 3,
++        units: "metric",
++        includeHourly: true,
++        tags: ["rain", "wind"],
++        options: { precision: 2, label: "daily_forecast" },
++      },
++      schema
++    );
++
++    assert.equal(res.ok, true);
++    if (res.ok) {
++      assert.equal(res.value.city, "Dhaka");
++      assert.equal(res.value.days, 3);
++      assert.deepEqual(res.value.tags, ["rain", "wind"]);
++    }
++  });
++
++  it("rejects missing required fields and invalid types without coercion", () => {
++    const missing = validateAgentParameters({ days: 2 }, schema);
++    assert.equal(missing.ok, false);
++    if (!missing.ok) {
++      assert.ok(missing.issues.some((i) => i.code === "missing_required" && i.path === "city"));
++    }
++
++    const wrongType = validateAgentParameters({ city: "Dhaka", days: "3" }, schema);
++    assert.equal(wrongType.ok, false);
++    if (!wrongType.ok) {
++      assert.ok(wrongType.issues.some((i) => i.code === "invalid_type" && i.path === "days"));
++    }
++
++    const nonFinite = validateAgentParameters({ city: "Dhaka", days: Number.NaN }, schema);
++    assert.equal(nonFinite.ok, false);
++  });
++
++  it("rejects out-of-range numbers, invalid enums, patterns, and unknown properties", () => {
++    const res = validateAgentParameters(
++      {
++        city: "X",
++        days: 99,
++        units: "kelvin",
++        extraField: "nope",
++        options: { precision: 9, label: "INVALID LABEL!", unknownNested: true },
++      },
++      schema
++    );
++
++    assert.equal(res.ok, false);
++    if (!res.ok) {
++      assert.ok(res.issues.some((i) => i.code === "invalid_length" && i.path === "city"));
++      assert.ok(res.issues.some((i) => i.code === "out_of_range" && i.path === "days"));
++      assert.ok(res.issues.some((i) => i.code === "invalid_enum" && i.path === "units"));
++      assert.ok(res.issues.some((i) => i.code === "unknown_property" && i.path === "extraField"));
++      assert.ok(
++        res.issues.some((i) => i.code === "invalid_pattern" && i.path === "options.label")
++      );
++      assert.ok(
++        res.issues.some(
++          (i) => i.code === "unknown_property" && i.path === "options.unknownNested"
++        )
++      );
++    }
++  });
++
++  it("rejects prototype-pollution keys (__proto__, constructor, prototype)", () => {
++    const withProto = JSON.parse(
++      '{"city":"Dhaka","days":1,"__proto__":{"polluted":true}}'
++    ) as Record<string, unknown>;
++    const protoRes = validateAgentParameters(withProto, schema);
++    assert.equal(protoRes.ok, false);
++    if (!protoRes.ok) {
++      assert.ok(protoRes.issues.some((i) => i.code === "forbidden_key"));
++    }
++
++    const ctorRes = validateAgentParameters(
++      { city: "Dhaka", days: 1, constructor: {} },
++      schema
++    );
++    assert.equal(ctorRes.ok, false);
++    if (!ctorRes.ok) {
++      assert.ok(ctorRes.issues.some((i) => i.code === "forbidden_key"));
++    }
++
++    const nestedPrototypeRes = validateAgentParameters(
++      { city: "Dhaka", days: 1, options: { prototype: {} } },
++      schema
++    );
++    assert.equal(nestedPrototypeRes.ok, false);
++    if (!nestedPrototypeRes.ok) {
++      assert.ok(
++        nestedPrototypeRes.issues.some(
++          (i) => i.code === "forbidden_key" && i.path === "options.prototype"
++        )
++      );
++    }
++  });
++
++  it("rejects malformed root inputs", () => {
++    assert.equal(validateAgentParameters(null, schema).ok, false);
++    assert.equal(validateAgentParameters([], schema).ok, false);
++    assert.equal(validateAgentParameters("city=Dhaka", schema).ok, false);
++    assert.equal(validateAgentParameters(new Date(), schema).ok, false);
++  });
++});
++
++describe("permissionManager", () => {
++  it("grants supported read-only permissions", () => {
++    const evalRes = evaluateAgentPermissions({
++      permissions: ["none"],
++      requiresConfirmation: false,
++    });
++    assert.equal(evalRes.allowed, true);
++    assert.equal(evalRes.requiresConfirmation, false);
++    assert.equal(evalRes.status, "granted");
++    assert.equal(isSupportedAgentPermission("network"), true);
++    assert.equal(isSupportedAgentPermission("root_shell"), false);
++  });
++
++  it("denies unknown or unsupported permissions", () => {
++    const evalRes = evaluateAgentPermissions({
++      permissions: ["network", "root_shell" as AgentPermission],
++      requiresConfirmation: false,
++    });
++    assert.equal(evalRes.allowed, false);
++    assert.equal(evalRes.status, "denied");
++    assert.deepEqual(evalRes.deniedPermissions, ["root_shell"]);
++  });
++
++  it("forces confirmation for non-read-only action permissions even if policy disables it", () => {
++    assert.equal(isConfirmationMandatoryPermission("destructive"), true);
++    const unconfirmed = evaluateAgentPermissions({
++      permissions: ["destructive"],
++      requiresConfirmation: false,
++    });
++    assert.equal(unconfirmed.allowed, false);
++    assert.equal(unconfirmed.requiresConfirmation, true);
++    assert.equal(unconfirmed.status, "confirmation_required");
++
++    const confirmed = evaluateAgentPermissions(
++      { permissions: ["device_action"], requiresConfirmation: false },
++      { userConfirmed: true }
++    );
++    assert.equal(confirmed.allowed, true);
++    assert.equal(confirmed.status, "granted");
++  });
++
++  it("never bypasses upstream local_gate blocks even when confirmed", () => {
++    const blocked = evaluateAgentPermissions(
++      { permissions: ["none"], requiresConfirmation: false },
++      {
++        userConfirmed: true,
++        upstreamGateBlocked: true,
++        upstreamGateReason: "Blocked by local_gate",
++      }
++    );
++    assert.equal(blocked.allowed, false);
++    assert.equal(blocked.status, "denied");
++    assert.equal(blocked.reason, "Blocked by local_gate");
++  });
++});
++
++describe("AgentCacheStore", () => {
++  it("stores, returns, expires by TTL, and supports explicit invalidation", () => {
++    let now = 10_000;
++    const cache = createAgentCacheStore({ nowMs: () => now });
++
++    assert.equal(cache.set("uid_1", "net.weather", "dhaka", { tempC: 29 }, 5_000), true);
++    const hit = cache.get<{ tempC: number }>("uid_1", "net.weather", "dhaka");
++    assert.ok(hit);
++    assert.equal(hit.value.tempC, 29);
++    assert.equal(hit.ageMs, 0);
++
++    // Advance past TTL -> expired
++    now += 5_001;
++    assert.equal(cache.get("uid_1", "net.weather", "dhaka"), null);
++
++    // Explicit invalidation
++    cache.set("uid_1", "net.weather", "chattogram", { tempC: 30 }, 10_000);
++    assert.equal(cache.delete("uid_1", "net.weather", "chattogram"), true);
++    assert.equal(cache.get("uid_1", "net.weather", "chattogram"), null);
++
++    cache.set("uid_1", "net.weather", "a", 1, 10_000);
++    cache.set("uid_1", "net.web_search", "b", 2, 10_000);
++    assert.equal(cache.invalidateAgent("uid_1", "net.weather"), 1);
++    assert.equal(cache.get("uid_1", "net.weather", "a"), null);
++    assert.equal(cache.get<number>("uid_1", "net.web_search", "b")?.value, 2);
++  });
++
++  it("isolates cache entries strictly between different users (including delimiter chars)", () => {
++    const cache = createAgentCacheStore();
++    cache.set("user:a", "net.weather", "b:c", { owner: "user:a" }, 60_000);
++    cache.set("user", "a:net.weather", "b:c", { owner: "user" }, 60_000);
++
++    assert.equal(
++      cache.get<{ owner: string }>("user:a", "net.weather", "b:c")?.value.owner,
++      "user:a"
++    );
++    assert.equal(cache.get("user_2", "net.weather", "b:c"), null);
++    assert.equal(cache.invalidateUser("user:a"), 1);
++    assert.equal(
++      cache.get<{ owner: string }>("user", "a:net.weather", "b:c")?.value.owner,
++      "user"
++    );
++  });
++
++  it("refuses to store secret-like keys or values", () => {
++    const cache = createAgentCacheStore();
++    assert.equal(cache.set("uid_1", "net.weather", "api_key", "abc", 60_000), false);
++    assert.equal(
++      cache.set("uid_1", "net.weather", "city", "Bearer abcdefghijklmnop", 60_000),
++      false
++    );
++    assert.equal(
++      cache.set("uid_1", "net.weather", "city", "AIzaSyFAKEKEY1234567890", 60_000),
++      false
++    );
++    assert.equal(cache.size, 0);
++  });
++
++  it("handles corrupted backing store entries safely without throwing", () => {
++    const backingMap = new Map<string, string>();
++    const backingStore: AgentCacheBackingStore = {
++      get: (k) => backingMap.get(k) ?? null,
++      set: (k, v) => {
++        backingMap.set(k, v);
++      },
++      delete: (k) => {
++        backingMap.delete(k);
++      },
++      clear: () => {
++        backingMap.clear();
++      },
++    };
++    const cache = createAgentCacheStore({ backingStore });
++    backingMap.set("5:uid_1|11:net.weather|5:dhaka", "{not-valid-json");
++
++    assert.equal(cache.get("uid_1", "net.weather", "dhaka"), null);
++    assert.equal(backingMap.has("5:uid_1|11:net.weather|5:dhaka"), false);
++  });
++});
