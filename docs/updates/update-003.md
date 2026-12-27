@@ -1,7 +1,7 @@
 # JARVIS Mobile — Update 003
 
 - **Record type:** Bug-fix implementation
-- **Status:** IN PROGRESS
+- **Status:** IMPLEMENTED — VERIFICATION PENDING
 - **Baseline commit:** `9d473cbb96ea33dc1ddc25416ec5a26678deaaa4`
 - **Branch:** `fix/byok-gemini-default-routing`
 
@@ -42,13 +42,14 @@ Repair Personal AI (BYOK) provider selection so an unconfigured default Gemini b
 - Explicit provider overrides remain strict.
 - Managed AI credentials are never read by the Personal BYOK routing path.
 
-## Verification plan
+## Verification plan and current status
 
-- Run `npm run lint`.
-- Run `node --import tsx --test tests/chatProviderRouting.test.ts`.
-- Run `npm run build:web`.
-- Run relevant Android APK workflow/build if CI credentials and workflow access permit.
-- Inspect final diff and branch/PR state.
+- **NOT RUN:** `npm run lint` — no repository execution environment is exposed by the GitHub connector.
+- **NOT RUN:** `node --import tsx --test tests/chatProviderRouting.test.ts`.
+- **NOT RUN:** `npm run build:web`.
+- **NOT RUN:** Android APK workflow. The existing workflow supports `workflow_dispatch`, but the connected GitHub actions tools expose run inspection/retry only, not workflow dispatch. The workflow now includes the BYOK regression test command before typecheck/build; manually dispatch it against this branch to verify the fix and APK.
+- **PASS:** Latest branch comparison against main shows no divergence from base (ahead only); PR mergeability is checked separately.
+- **NOT RUN:** Final runtime verification on a physical Android device.
 
 ## Risks and rollback
 
