@@ -123,17 +123,12 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
     });
 
     let geminiCalled = false;
-    const previousFetch = globalThis.fetch;
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      if (url.includes("generativelanguage.googleapis.com")) {
-        geminiCalled = true;
-      }
-      return previousFetch(input, init);
-    }) as typeof fetch;
-
     setUniversalFetchForTests(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("generativelanguage.googleapis.com")) {
+        geminiCalled = true;
+        return new Response("{}", { status: 500 });
+      }
       if (url === "https://api.groq.com/openai/v1/models") {
         return new Response(
           JSON.stringify({ data: [{ id: "llama-3.3-70b-versatile" }] }),
@@ -159,7 +154,7 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
       assert.equal(result.fallbackUsed, true);
       assert.equal(geminiCalled, false);
     } finally {
-      globalThis.fetch = previousFetch;
+      // The provider-specific fetch mock is reset by the shared afterEach hook.
     }
   });
 
