@@ -31,6 +31,7 @@ import {
 import {
   APP_NAME,
   PROMPT_SUGGESTIONS,
+  UNIVERSAL_PROVIDER_TEMPLATES,
 } from "../constants/jarvisDefaults";
 import { processAttachmentFile } from "../services/fileProcessor";
 import { isGatewayProviderType } from "../services/providers/officialKeyLinks";
@@ -686,6 +687,29 @@ export function ChatWorkspace({
   }, [selectedOverrideInstance, isOverrideGateway, uid, reasoningMode]);
 
   const activeCapabilityKey = reasoningMode ? "reasoning" : "chat";
+  // The default binding can be unconfigured while the routing service is able
+  // to recover through another configured Personal BYOK provider. Do not keep
+  // showing the stale Gemini key banner in that recoverable state.
+  const hasConfiguredCompatibleAlternative =
+    !overrideInstanceId &&
+    !hasDisabledKeyedSlots &&
+    Boolean(effectiveUniversalInstance?.keySlots.some((slot) => slot.enabled)) &&
+    enabledTextInstances.some((provider) => {
+      if (
+        provider.instanceId === effectiveUniversalInstance?.instanceId ||
+        !provider.capabilities[activeCapabilityKey]
+      ) {
+        return false;
+      }
+      const template = UNIVERSAL_PROVIDER_TEMPLATES[provider.providerType];
+      if (template?.requiresAccountId && !provider.accountId) {
+        return false;
+      }
+      return (
+        !provider.requiresApiKey ||
+        provider.keySlots.some((slot) => slot.enabled && slot.hasKey)
+      );
+    });
   const effectiveChatInstanceId =
     overrideInstanceId ||
     capabilityDefaults?.[activeCapabilityKey]?.providerInstanceId ||
@@ -852,7 +876,7 @@ export function ChatWorkspace({
             </div>
           )}
 
-          {!isManagedMode && missingActiveKey && (
+          {!isManagedMode && missingActiveKey && !hasConfiguredCompatibleAlternative && (
             <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-400/25 dark:bg-amber-500/10 dark:text-amber-200">
               <span className="min-w-0 leading-relaxed">
                 {hasDisabledKeyedSlots
