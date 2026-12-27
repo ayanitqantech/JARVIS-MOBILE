@@ -2984,7 +2984,8 @@ export async function executeUniversalTextCapability(params: {
         candidateManualModel || undefined,
         candidateExplicitOverride
       );
-      if (idx > 0) {
+      const reroutedFromDefault = candidate.instanceId !== primaryInst.instanceId;
+      if (reroutedFromDefault) {
         recordDiagnosticEvent(uid, {
           targetId: candidate.instanceId,
           targetLabel: candidate.displayName,
@@ -3000,7 +3001,7 @@ export async function executeUniversalTextCapability(params: {
         providerLabel: candidate.displayName,
         modelId: res.modelId,
         isAuto: res.isAuto,
-        fallbackUsed: idx > 0,
+        fallbackUsed: reroutedFromDefault,
       });
       return {
         reply: res.reply,
@@ -3009,7 +3010,7 @@ export async function executeUniversalTextCapability(params: {
         providerLabel: candidate.displayName,
         modelId: res.modelId,
         slotUsed: res.slotUsed,
-        fallbackUsed: idx > 0,
+        fallbackUsed: reroutedFromDefault,
       };
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
