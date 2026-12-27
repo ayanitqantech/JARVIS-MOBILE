@@ -37,7 +37,7 @@ import {
 } from "../searchProviders/duckDuckGoInstantAdapter";
 import {
   deduplicateSearchItems,
-  normalizeLanguageCode,
+  resolveSearchLanguage,
 } from "../searchProviders/httpHelpers";
 import type {
   NormalizedSearchItem,
@@ -378,9 +378,10 @@ export function createWebSearchAgent(
         language: {
           type: "string",
           minLength: 2,
-          maxLength: 10,
-          pattern: /^[a-z]{2}(?:-[a-z]{2,4})?$/i,
-          description: "Optional language tag (e.g., en, bn).",
+          maxLength: 64,
+          pattern: /^(?:bilingual|[a-z]{2,3}(?:[-_][a-z0-9]{1,8})*)$/i,
+          description:
+            "Optional BCP-47 language/locale tag (e.g., en, bn, bn-BD, en-US, bn-BD-u-nu-latn) or bilingual.",
         },
         providers: {
           type: "array",
@@ -428,9 +429,11 @@ export function createWebSearchAgent(
         typeof input.limit === "number" && Number.isInteger(input.limit)
           ? Math.max(1, Math.min(input.limit, WEB_SEARCH_MAX_LIMIT))
           : WEB_SEARCH_DEFAULT_LIMIT;
-      const language = normalizeLanguageCode(
-        typeof input.language === "string" ? input.language : context.locale
-      );
+      const rawLanguageInput =
+        typeof input.language === "string" && input.language.trim().length > 0
+          ? input.language
+          : context.locale;
+      const language = resolveSearchLanguage(rawLanguageInput, rawQuery);
       const requestedProviders = Array.isArray(input.providers)
         ? (input.providers as readonly string[])
         : undefined;

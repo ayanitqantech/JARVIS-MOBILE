@@ -38,6 +38,17 @@ import { buildPrivacyFilteredPayload } from "./privacyFilter";
 import { classifyRequest, detectWebSearchIntent } from "./requestClassifier";
 import type { NeuralExecuteInput, NeuralExecuteOutput } from "./types";
 
+function resolveAgentSearchLanguage(rawLanguage: unknown, query: string): string {
+  if (typeof rawLanguage !== "string") return "en";
+  const trimmed = rawLanguage.trim().toLowerCase();
+  if (!trimmed) return "en";
+  if (trimmed === "bilingual") {
+    return /[\u0980-\u09FF]/.test(query) ? "bn" : "en";
+  }
+  const base = trimmed.split(/[-_]/)[0];
+  return /^[a-z]{2,3}$/.test(base) ? base : "en";
+}
+
 function normalizeManualWebSearchQuery(raw: string): string {
   return raw
     .replace(/^\/(?:search|web|lookup)\b\s*/i, "")
@@ -300,13 +311,17 @@ export async function executeNeuralRequest(
       });
 
       const orchestrator = getDefaultAgentOrchestrator();
+      const searchLanguage = resolveAgentSearchLanguage(
+        settings.language,
+        resolvedSearchQuery
+      );
       const agentResponse = await orchestrator.execute({
         uid,
         agentId: WEB_SEARCH_AGENT_ID,
         input: {
           query: resolvedSearchQuery,
           limit: 5,
-          language: settings.language,
+          language: searchLanguage,
         },
         upstreamGateBlocked: false,
         signal,

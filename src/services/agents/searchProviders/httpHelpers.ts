@@ -79,10 +79,35 @@ const PRIVATE_OR_LOCAL_HOST_PATTERNS: readonly RegExp[] = [
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
+const BENGALI_SCRIPT_PATTERN = /[\u0980-\u09FF]/;
+const PRIMARY_LANG_SUBTAG_PATTERN = /^[a-z]{2,3}$/;
+
 export function normalizeLanguageCode(raw?: string): string {
   if (typeof raw !== "string") return "en";
-  const base = raw.trim().toLowerCase().split(/[-_]/)[0];
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === "bilingual") return "en";
+  const base = trimmed.split(/[-_]/)[0];
+  if (!PRIMARY_LANG_SUBTAG_PATTERN.test(base)) return "en";
   return ALLOWED_WIKIPEDIA_LANGUAGES.has(base) ? base : "en";
+}
+
+/**
+ * Resolves a search language code from JARVIS AssistantLanguage ("en" | "bn" | "bilingual"),
+ * standard/extended BCP-47 locale tags (e.g. "bn-BD", "en-US", "bn-BD-u-nu-latn"),
+ * or untrusted/malformed input. Falls back safely to "en" (or "bn" for Bengali queries
+ * when configured as "bilingual").
+ */
+export function resolveSearchLanguage(
+  raw: unknown,
+  query = ""
+): string {
+  if (typeof raw !== "string") return "en";
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return "en";
+  if (trimmed === "bilingual") {
+    return BENGALI_SCRIPT_PATTERN.test(query) ? "bn" : "en";
+  }
+  return normalizeLanguageCode(trimmed);
 }
 
 export function decodeHtmlEntities(raw: string): string {
