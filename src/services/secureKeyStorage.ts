@@ -406,7 +406,7 @@ function resolveLegacyMirrorKey(
   | { kind: "scoped"; scopedId: "cloudflare_api_token" | "voice_elevenlabs" }
   | null {
   if (slotId !== "primary" && slotId !== "default") return null;
-  if (instanceId === "groq" || instanceId === "openai") {
+  if (instanceId === "groq" || instanceId === "openai" || instanceId === "gemini") {
     return { kind: "provider", providerId: instanceId };
   }
   if (instanceId === "cloudflare") {

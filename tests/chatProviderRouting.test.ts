@@ -97,9 +97,90 @@ describe("Critical Chat Provider Routing & Credential Resolution", () => {
     wipeUidAccountData(UID);
   });
 
-  it("defaults chat and reasoning allowFallback to false so users are not silently routed back to Gemini", () => {
+  it("defaults chat and reasoning allowFallback to false so ordinary provider failures do not silently switch providers", () => {
     assert.equal(DEFAULT_CAPABILITY_DEFAULTS.chat.allowFallback, false);
     assert.equal(DEFAULT_CAPABILITY_DEFAULTS.reasoning.allowFallback, false);
+  });
+
+  it("migrates a legacy Gemini BYOK key into the canonical Universal Provider slot", async () => {
+    const legacyKey = "AIzaLegacyGeminiMigrationTest001";
+    await setLocalApiKey(UID, "gemini", legacyKey);
+
+    await ensureUniversalProvidersInitialized(UID);
+
+    assert.equal(
+      await getUniversalSlotKey(UID, "gemini", "primary"),
+      legacyKey
+    );
+  });
+
+  it("routes around an unconfigured default Gemini provider to an already-configured Personal BYOK provider", async () => {
+    await ensureUniversalProvidersInitialized(UID);
+    await saveProviderKeySlot(UID, "groq", {
+      slotId: "primary",
+      label: "Primary Groq",
+      apiKey: "gsk_byok_missing_gemini_test_001",
+    });
+
+    let geminiCalled = false;
+    setUniversalFetchForTests(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("generativelanguage.googleapis.com")) {
+        geminiCalled = true;
+        return new Response("{}", { status: 500 });
+      }
+      if (url === "https://api.groq.com/openai/v1/models") {
+        return new Response(
+          JSON.stringify({ data: [{ id: "llama-3.3-70b-versatile" }] }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url === "https://api.groq.com/openai/v1/chat/completions") {
+        return makeOpenAiSseResponse("llama-3.3-70b-versatile", "Groq BYOK selected.");
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const result = await executeUniversalTextCapability({
+      uid: UID,
+      capability: "chat",
+      messages: [{ role: "user", content: "Test configured BYOK routing" }],
+      systemInstruction: "Be concise.",
+    });
+
+    assert.equal(result.instanceId, "groq");
+    assert.equal(result.reply, "Groq BYOK selected.");
+    assert.equal(result.fallbackUsed, true);
+    assert.equal(geminiCalled, false);
+  });
+
+  it("does not call Gemini or any provider when no Personal BYOK credential is configured", async () => {
+    await ensureUniversalProvidersInitialized(UID);
+    let providerCalled = false;
+    const previousFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      providerCalled = true;
+      return previousFetch(input, init);
+    }) as typeof fetch;
+    setUniversalFetchForTests(async () => {
+      providerCalled = true;
+      return new Response("{}", { status: 404 });
+    });
+
+    try {
+      await assert.rejects(
+        executeUniversalTextCapability({
+          uid: UID,
+          capability: "chat",
+          messages: [{ role: "user", content: "Test missing BYOK credentials" }],
+          systemInstruction: "Be concise.",
+        }),
+        /No configured Personal AI provider is available/
+      );
+      assert.equal(providerCalled, false);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
   });
 
   it("routes OpenRouter and Groq chat overrides strictly to their endpoints with compatible models and never leaks Gemini model IDs", async () => {

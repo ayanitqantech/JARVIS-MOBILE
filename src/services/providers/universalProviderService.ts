@@ -426,6 +426,8 @@ async function readLegacySourceSecret(
       return (await getLocalApiKey(uid, "groq")).trim();
     case "openai":
       return (await getLocalApiKey(uid, "openai")).trim();
+    case "gemini":
+      return (await getLocalApiKey(uid, "gemini")).trim();
     case "cloudflare_api_token":
       return (await getScopedApiKey(uid, "cloudflare_api_token")).trim();
     case "voice_elevenlabs":
@@ -953,6 +955,22 @@ export async function ensureUniversalProvidersInitialized(
   }
 
   // Safely migrate legacy credentials into canonical Universal Provider primary slots
+  const geminiInst = byId.get("gemini");
+  if (geminiInst) {
+    const legacyGemini = await getLocalApiKey(uid, "gemini");
+    const mig = await migrateLegacySecretIntoSlot({
+      uid,
+      targetInst: geminiInst,
+      targetSlotId: "primary",
+      sourceSlot: "gemini",
+      legacySecret: legacyGemini,
+      storageMode,
+      diagnostics,
+    });
+    if (mig.changed) changed = true;
+    if (mig.diagnosticsChanged) diagnosticsChanged = true;
+  }
+
   const groqInst = byId.get("groq");
   if (groqInst) {
     const legacyGroq = await getLocalApiKey(uid, "groq");
@@ -2868,8 +2886,43 @@ export async function executeUniversalTextCapability(params: {
       ? binding.modelId
       : "");
 
+  const enabledPrimarySlots = primaryInst.keySlots.filter(
+    (slot) => slot.enabled
+  );
+  let primaryHasStoredCredential = !primaryInst.requiresApiKey;
+  if (primaryInst.requiresApiKey && enabledPrimarySlots.length > 0) {
+    for (const slot of enabledPrimarySlots) {
+      const keyRead = await readUniversalSlotKeyWithStatus(
+        uid,
+        primaryInst.instanceId,
+        slot.slotId
+      );
+      // Preserve the provider's detailed secure-storage diagnostic for corrupted
+      // or invalidated entries; only a genuinely missing key triggers auto-recovery.
+      if (keyRead.value.trim() || keyRead.status !== "missing") {
+        primaryHasStoredCredential = true;
+        break;
+      }
+    }
+  }
+  const hasDisabledPrimaryKey = primaryInst.keySlots.some(
+    (slot) => !slot.enabled && slot.hasKey
+  );
+  const primaryCredentialMissing =
+    !overrideInstanceId &&
+    primaryInst.enabled &&
+    primaryInst.requiresApiKey &&
+    enabledPrimarySlots.length > 0 &&
+    !hasDisabledPrimaryKey &&
+    !primaryHasStoredCredential;
+
+  // A missing credential is a configuration gap, not a provider failure. In that
+  // case, use another already-configured Personal BYOK provider even when normal
+  // failure failover is disabled. Explicit provider overrides remain strict.
   const shouldBuildFailoverChain =
-    !overrideInstanceId && routingPrefs.autoFailoverEnabled && binding.allowFallback;
+    !overrideInstanceId &&
+    (primaryCredentialMissing ||
+      (routingPrefs.autoFailoverEnabled && binding.allowFallback));
 
   const orderedCandidates = shouldBuildFailoverChain
     ? buildOrderedRoutingCandidates({
@@ -2879,6 +2932,12 @@ export async function executeUniversalTextCapability(params: {
         prefs: routingPrefs,
         filterEligible: (inst) => {
           if (!inst.capabilities[capKey]) return false;
+          if (
+            UNIVERSAL_PROVIDER_TEMPLATES[inst.providerType]?.requiresAccountId &&
+            !inst.accountId
+          ) {
+            return false;
+          }
           if (inst.requiresApiKey && !inst.keySlots.some((s) => s.enabled && s.hasKey)) {
             return false;
           }
@@ -2894,6 +2953,13 @@ export async function executeUniversalTextCapability(params: {
         },
       })
     : [primaryInst];
+
+  if (primaryCredentialMissing && orderedCandidates.length === 0) {
+    throw new ProviderRequestError(
+      "No configured Personal AI provider is available. Add an API key to an enabled provider in Settings → AI Providers & Models, or select a configured provider under Capability Default Routing.",
+      { errorType: "auth", statusCode: 401 }
+    );
+  }
 
   const targetChain =
     orderedCandidates.length > 0 ? orderedCandidates : [primaryInst];
@@ -2918,7 +2984,8 @@ export async function executeUniversalTextCapability(params: {
         candidateManualModel || undefined,
         candidateExplicitOverride
       );
-      if (idx > 0) {
+      const reroutedFromDefault = candidate.instanceId !== primaryInst.instanceId;
+      if (reroutedFromDefault) {
         recordDiagnosticEvent(uid, {
           targetId: candidate.instanceId,
           targetLabel: candidate.displayName,
@@ -2934,7 +3001,7 @@ export async function executeUniversalTextCapability(params: {
         providerLabel: candidate.displayName,
         modelId: res.modelId,
         isAuto: res.isAuto,
-        fallbackUsed: idx > 0,
+        fallbackUsed: reroutedFromDefault,
       });
       return {
         reply: res.reply,
@@ -2943,7 +3010,7 @@ export async function executeUniversalTextCapability(params: {
         providerLabel: candidate.displayName,
         modelId: res.modelId,
         slotUsed: res.slotUsed,
-        fallbackUsed: idx > 0,
+        fallbackUsed: reroutedFromDefault,
       };
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
