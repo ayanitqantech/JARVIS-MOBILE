@@ -22,3 +22,6 @@ ios/App/Pods/
 *.cer
 *.p8
 
+# Local Firebase Android configuration (inject securely in CI if needed)
+android/app/google-services.json
+

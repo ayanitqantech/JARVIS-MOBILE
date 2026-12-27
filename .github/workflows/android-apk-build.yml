@@ -35,6 +35,57 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Restore and validate Firebase Android configuration
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import binascii
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          encoded = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+          if not encoded:
+              print("::error::Required secret GOOGLE_SERVICES_JSON_BASE64 is missing.")
+              sys.exit(1)
+
+          try:
+              content = base64.b64decode(encoded, validate=True)
+              config = json.loads(content)
+          except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+              print("::error::GOOGLE_SERVICES_JSON_BASE64 must contain valid base64-encoded JSON.")
+              sys.exit(1)
+
+          if (
+              not isinstance(config, dict)
+              or not isinstance(config.get("project_info"), dict)
+              or config["project_info"].get("project_id") != "gen-lang-client-0699154599"
+          ):
+              print("::error::Firebase configuration project_id does not match the expected project.")
+              sys.exit(1)
+
+          clients = config.get("client")
+          has_expected_package = isinstance(clients, list) and any(
+              isinstance(client, dict)
+              and isinstance(client.get("client_info"), dict)
+              and isinstance(client["client_info"].get("android_client_info"), dict)
+              and client["client_info"]["android_client_info"].get("package_name")
+              == "com.ayanitqantech.jarvis"
+              for client in clients
+          )
+          if not has_expected_package:
+              print("::error::Firebase configuration does not contain the expected Android package.")
+              sys.exit(1)
+
+          Path("android/app/google-services.json").write_bytes(content)
+          print("Restored and validated Firebase Android configuration.")
+          PY
+
       - name: Verify React, Capacitor, and Android project files
         run: |
           set -euo pipefail
@@ -291,6 +342,29 @@ jobs:
           AAPT2_BIN=$(command -v aapt2 || find "$ANDROID_HOME/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)
           APKSIGNER_BIN=$(command -v apksigner || find "$ANDROID_HOME/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
           APKANALYZER_BIN=$(command -v apkanalyzer || find "$ANDROID_HOME" -name apkanalyzer -type f 2>/dev/null | sort -V | tail -n 1 || true)
+
+          if [ -z "$AAPT2_BIN" ]; then
+            echo "::error::aapt2 is required to verify APK Firebase resources."
+            exit 1
+          fi
+          APK_RESOURCES_FILE="$RUNNER_TEMP/jarvis-apk-resources.txt"
+          "$AAPT2_BIN" dump resources "$APK_PATH" > "$APK_RESOURCES_FILE"
+          python3 - "$APK_RESOURCES_FILE" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          lines = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+          for index, line in enumerate(lines[:-1]):
+              if re.search(r"\bstring/default_web_client_id\s*$", line) and re.fullmatch(
+                  r'\s*\(\)\s+"[^"]+"\s*', lines[index + 1]
+              ):
+                  print("Verified non-empty default_web_client_id is packaged in APK resources.")
+                  sys.exit(0)
+
+          print("::error::A non-empty default_web_client_id was not packaged in APK resources.")
+          sys.exit(1)
+          PY
 
           APP_ID=""
           ACTUAL_VC=""
