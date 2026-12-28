@@ -35,6 +35,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AppUpdate")
@@ -47,6 +48,7 @@ public class AppUpdatePlugin extends Plugin {
     private static final int CONNECT_TIMEOUT_MS = 20000;
     private static final int READ_TIMEOUT_MS = 30000;
     private static final String REQUIRED_SIGNATURE_ALGORITHM = "SHA256withECDSA";
+    private static final Pattern SHA256_HEX_PATTERN = Pattern.compile("^[a-f0-9]{64}$");
     private static final boolean REQUIRE_MANIFEST_SIGNATURE = !BuildConfig.DEBUG;
     private static final String PINNED_MANIFEST_PUBLIC_KEY_B64 =
         BuildConfig.UPDATE_MANIFEST_PUBLIC_KEY != null
@@ -99,6 +101,31 @@ public class AppUpdatePlugin extends Plugin {
             sb.append(String.format(Locale.US, "%02x", b & 0xff));
         }
         return sb.toString();
+    }
+
+    static String normalizeSha256Digest(String raw) {
+        if (raw == null) return "";
+        String normalized = raw.trim().toLowerCase(Locale.US);
+        return SHA256_HEX_PATTERN.matcher(normalized).matches() ? normalized : "";
+    }
+
+    /**
+     * Fails closed: returns true ONLY when both certificate digests are valid
+     * 64-character hexadecimal SHA-256 values and match.
+     */
+    static boolean doSigningCertificatesMatch(
+        String installedCertSha256,
+        String archiveCertSha256
+    ) {
+        String normalizedInstalled = normalizeSha256Digest(installedCertSha256);
+        String normalizedArchive = normalizeSha256Digest(archiveCertSha256);
+        if (normalizedInstalled.isEmpty() || normalizedArchive.isEmpty()) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+            normalizedInstalled.getBytes(StandardCharsets.US_ASCII),
+            normalizedArchive.getBytes(StandardCharsets.US_ASCII)
+        );
     }
 
     @SuppressWarnings("deprecation")
@@ -468,12 +495,27 @@ public class AppUpdatePlugin extends Plugin {
                 }
 
                 String archiveCertSha256 = extractSigningCertSha256(archiveInfo);
-                boolean certMatched = true;
-                if (
-                    !installedCertSha256.isEmpty() &&
-                    !archiveCertSha256.isEmpty() &&
-                    !installedCertSha256.equalsIgnoreCase(archiveCertSha256)
-                ) {
+                String normalizedInstalledCert = normalizeSha256Digest(installedCertSha256);
+                String normalizedArchiveCert = normalizeSha256Digest(archiveCertSha256);
+                if (normalizedInstalledCert.isEmpty()) {
+                    targetFile.delete();
+                    call.reject(
+                        "Unable to verify installed app signing certificate digest. Update blocked for safety."
+                    );
+                    return;
+                }
+                if (normalizedArchiveCert.isEmpty()) {
+                    targetFile.delete();
+                    call.reject(
+                        "Unable to verify downloaded APK signing certificate digest. Update blocked for safety."
+                    );
+                    return;
+                }
+                boolean certMatched = doSigningCertificatesMatch(
+                    normalizedInstalledCert,
+                    normalizedArchiveCert
+                );
+                if (!certMatched) {
                     targetFile.delete();
                     call.reject(
                         "Signing certificate mismatch: the update APK was signed with a different key than the installed app. Cannot safely upgrade without data loss."

@@ -1,8 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Exclude hardware-bound Android Keystore ciphertext & metadata from cloud/device auto-backup -->
-    <exclude domain="sharedpref" path="jarvis_secure_keystore_prefs.xml" />
-    <exclude domain="sharedpref" path="jarvis_keystore_meta_v1.xml" />
-    <!-- Exclude transient APK downloads and update staging cache -->
-    <exclude domain="file" path="apk_updates" />
+    <!--
+        Explicit allowlist backup policy (API 23-30, P3-S-02).
+        When any <include> rule is present, Android excludes everything not explicitly listed.
+
+        Backed up (safe, user-facing media):
+        - file/Pictures: User-saved images stored in app-private getFilesDir()/Pictures fallback on Android < 10.
+        - external/Pictures: User-saved images stored in getExternalFilesDir(Environment.DIRECTORY_PICTURES) on Android < 10.
+
+        Excluded by omission (sensitive, hardware-bound, transient, or cloud-synced per UID):
+        - sharedpref/jarvis_secure_keystore_prefs.xml (hardware-bound Keystore AES-GCM ciphertext)
+        - sharedpref/jarvis_keystore_meta_v1.xml (Keystore entry metadata)
+        - file/jarvis_persistent_state.json & .tmp (UID-scoped mirrored local account state)
+        - file/apk_updates (transient downloaded APK staging directory)
+        - file/shared_media (transient share-sheet media cache)
+        - database/* (WebView / Firebase offline caches and auth persistence)
+        - root/app_webview (WebView cookies, localStorage LevelDB, IndexedDB tokens)
+        - Other sharedpref/* and other external/* paths (only Pictures is allowlisted)
+        Cloud-synced user data (chats, profile, memories) is restored via Firebase authentication.
+    -->
+    <include domain="file" path="Pictures" />
+    <include domain="external" path="Pictures" />
 </full-backup-content>

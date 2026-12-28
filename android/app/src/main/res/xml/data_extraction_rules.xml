@@ -1,13 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
+    <!--
+        Explicit allowlist extraction policy (API 31+, P3-S-02).
+        When any <include> rule is present in a section, Android excludes everything else.
+
+        Both cloud-backup and device-transfer permit ONLY user-saved media directories
+        (file/Pictures and external/Pictures) and omit all sensitive/private/transient domains by default:
+        - sharedpref/jarvis_secure_keystore_prefs.xml & jarvis_keystore_meta_v1.xml (Keystore-bound)
+        - file/jarvis_persistent_state.json & .tmp (UID-scoped mirrored account state)
+        - file/apk_updates & file/shared_media (transient staging caches)
+        - database/* & root/app_webview (WebView cookies, localStorage, IndexedDB, Firebase tokens)
+        - All other sharedpref/* and other external/* paths (only Pictures is allowlisted)
+        Cloud-synced user data (chats, profile, memories) is restored via Firebase authentication.
+    -->
     <cloud-backup>
-        <exclude domain="sharedpref" path="jarvis_secure_keystore_prefs.xml" />
-        <exclude domain="sharedpref" path="jarvis_keystore_meta_v1.xml" />
-        <exclude domain="file" path="apk_updates" />
+        <include domain="file" path="Pictures" />
+        <include domain="external" path="Pictures" />
     </cloud-backup>
     <device-transfer>
-        <exclude domain="sharedpref" path="jarvis_secure_keystore_prefs.xml" />
-        <exclude domain="sharedpref" path="jarvis_keystore_meta_v1.xml" />
-        <exclude domain="file" path="apk_updates" />
+        <include domain="file" path="Pictures" />
+        <include domain="external" path="Pictures" />
     </device-transfer>
 </data-extraction-rules>
