@@ -1,0 +1,195 @@
+diff --git a/workers/jarvis-managed-ai/src/index.ts b/workers/jarvis-managed-ai/src/index.ts
+index 69d7770..83b5d70 100644
+--- a/workers/jarvis-managed-ai/src/index.ts
++++ b/workers/jarvis-managed-ai/src/index.ts
+@@ -487,14 +487,60 @@ export async function handleWorkerRequest(
+       });
+     }
+ 
+-    const searchRate = checkSlidingWindowRateLimit({
+-      key: `/search:${caller.uid}`,
+-      limit: searchPlan.requestsPerMinute,
+-      windowMs: 60_000,
+-    });
+-    if (!searchRate.allowed) {
++    let searchRateAllowed = true;
++    let searchRetryAfterSeconds = 0;
++    if (env.QUOTA_LEDGER_DO) {
++      try {
++        const rateStub = env.QUOTA_LEDGER_DO.get(env.QUOTA_LEDGER_DO.idFromName(caller.uid));
++        const rateRes = await rateStub.fetch("https://quota-ledger.internal/rate-check", {
++          method: "POST",
++          headers: { "Content-Type": "application/json" },
++          body: JSON.stringify({
++            routeKey: pathname,
++            limit: searchPlan.requestsPerMinute,
++            windowMs: 60_000,
++          }),
++        });
++        if (!rateRes.ok && rateRes.status !== 429) {
++          return jsonResponse({
++            status: 503,
++            body: {
++              error: "Rate limiter is temporarily unavailable. Please retry shortly.",
++              errorType: "other",
++            },
++            cors,
++            requestId,
++          });
++        }
++        const rateBody = (await rateRes.json().catch(() => ({}))) as {
++          allowed?: boolean;
++          retryAfterSeconds?: number;
++        };
++        searchRateAllowed = Boolean(rateBody.allowed);
++        searchRetryAfterSeconds = Number(rateBody.retryAfterSeconds ?? 1);
++      } catch {
++        return jsonResponse({
++          status: 503,
++          body: {
++            error: "Rate limiter is temporarily unavailable. Please retry shortly.",
++            errorType: "other",
++          },
++          cors,
++          requestId,
++        });
++      }
++    } else {
++      const searchRate = checkSlidingWindowRateLimit({
++        key: `/search:${caller.uid}`,
++        limit: searchPlan.requestsPerMinute,
++        windowMs: 60_000,
++      });
++      searchRateAllowed = searchRate.allowed;
++      searchRetryAfterSeconds = searchRate.retryAfterSeconds;
++    }
++    if (!searchRateAllowed) {
+       const headers = new Headers();
+-      headers.set("Retry-After", String(searchRate.retryAfterSeconds));
++      headers.set("Retry-After", String(searchRetryAfterSeconds));
+       return jsonResponse({
+         status: 429,
+         body: {
+@@ -544,13 +590,28 @@ export async function handleWorkerRequest(
+ 
+     // Reserve ONE logical search BEFORE calling any external provider.
+     // Client-submitted counters or plans are completely ignored.
+-    const searchReservation = await reserveSearchQuotaDistributed({
+-      uid: caller.uid,
+-      dailyLimit: searchPlan.dailyLimit,
+-      monthlyLimit: searchPlan.monthlyLimit,
+-      reservationId: requestId,
+-      ledgerNamespace: env.QUOTA_LEDGER_DO,
+-    });
++    // Always generate a server-side reservationId independent of client X-Request-Id
++    // to prevent duplicate-header idempotency collisions.
++    let searchReservation;
++    try {
++      searchReservation = await reserveSearchQuotaDistributed({
++        uid: caller.uid,
++        dailyLimit: searchPlan.dailyLimit,
++        monthlyLimit: searchPlan.monthlyLimit,
++        reservationId: generateWorkerRequestId(),
++        ledgerNamespace: env.QUOTA_LEDGER_DO,
++      });
++    } catch {
++      return jsonResponse({
++        status: 503,
++        body: {
++          error: "Search quota service is temporarily unavailable. Please retry shortly.",
++          errorType: "other",
++        },
++        cors,
++        requestId,
++      });
++    }
+ 
+     if (!searchReservation.ok) {
+       return jsonResponse({
+@@ -631,6 +692,7 @@ export async function handleWorkerRequest(
+             monthlyRemaining: Math.max(0, searchPlan.monthlyLimit - updatedUsage.monthlyUsed),
+             dailyResetAt: updatedUsage.dailyResetAt,
+             monthlyResetAt: updatedUsage.monthlyResetAt,
++            distributed: updatedUsage.distributed,
+           },
+           requestId,
+         },
+@@ -858,7 +920,7 @@ export async function handleWorkerRequest(
+     uid: caller.uid,
+     dailyLimit: quotaTier.dailyRequests,
+     monthlyLimit: quotaTier.monthlyRequests,
+-    reservationId: requestId,
++    reservationId: generateWorkerRequestId(),
+     ledgerNamespace: env.QUOTA_LEDGER_DO,
+   });
+   if (!quotaReservation.ok) {
+diff --git a/workers/jarvis-managed-ai/src/quotaLedgerDo.ts b/workers/jarvis-managed-ai/src/quotaLedgerDo.ts
+index 8397613..0d64114 100644
+--- a/workers/jarvis-managed-ai/src/quotaLedgerDo.ts
++++ b/workers/jarvis-managed-ai/src/quotaLedgerDo.ts
+@@ -217,8 +217,18 @@ export class QuotaLedgerDurableObject {
+       );
+     }
+ 
++    const existing = this.sql
++      .exec(`SELECT reservation_id FROM ${inflightTable} WHERE reservation_id = ?`, reservationId)
++      .toArray()[0];
++    if (existing) {
++      return Response.json(
++        { ok: false, duplicate: true, error: "Reservation ID already active." },
++        { status: 409 }
++      );
++    }
++
+     this.sql.exec(
+-      `INSERT OR REPLACE INTO ${inflightTable} (reservation_id, date_key, month_key, created_at_ms) VALUES (?, ?, ?, ?)`,
++      `INSERT OR IGNORE INTO ${inflightTable} (reservation_id, date_key, month_key, created_at_ms) VALUES (?, ?, ?, ?)`,
+       reservationId,
+       bucket.dateKey,
+       bucket.monthKey,
+diff --git a/workers/jarvis-managed-ai/src/quotaTracker.ts b/workers/jarvis-managed-ai/src/quotaTracker.ts
+index f2aa46f..419dd81 100644
+--- a/workers/jarvis-managed-ai/src/quotaTracker.ts
++++ b/workers/jarvis-managed-ai/src/quotaTracker.ts
+@@ -303,6 +303,9 @@ async function reserveDistributed(
+       nowMs: params.nowMs ?? Date.now(),
+     }),
+   });
++  if (!res.ok && res.status !== 429) {
++    throw new Error(`Quota ledger unavailable (HTTP ${res.status}).`);
++  }
+   const payload = (await res.json()) as {
+     ok?: boolean;
+     reservationId?: string;
+@@ -412,6 +415,9 @@ export async function getSearchQuotaUsageDistributed(params: {
+     headers: { "Content-Type": "application/json" },
+     body: JSON.stringify({ nowMs }),
+   });
++  if (!res.ok) {
++    throw new Error(`Quota ledger usage lookup failed (HTTP ${res.status}).`);
++  }
+   const payload = (await res.json().catch(() => ({}))) as {
+     dailyUsed?: number;
+     monthlyUsed?: number;
+diff --git a/workers/jarvis-managed-ai/wrangler.toml b/workers/jarvis-managed-ai/wrangler.toml
+index d9d510e..6c9d6c6 100644
+--- a/workers/jarvis-managed-ai/wrangler.toml
++++ b/workers/jarvis-managed-ai/wrangler.toml
+@@ -43,10 +43,10 @@ ADMIN_UIDS = "sm5n8s1P24Q33sosr2tLVR0fEVv2"
+ #   2. Uncomment BOTH sections below (tag must remain unique per schema migration).
+ #   3. Run `wrangler deploy --dry-run` in staging before deploying live.
+ #
+-# [[durable_objects.bindings]]
+-# name = "QUOTA_LEDGER_DO"
+-# class_name = "QuotaLedgerDurableObject"
+-#
+-# [[migrations]]
+-# tag = "v1"
+-# new_sqlite_classes = ["QuotaLedgerDurableObject"]
++[[durable_objects.bindings]]
++name = "QUOTA_LEDGER_DO"
++class_name = "QuotaLedgerDurableObject"
++
++[[migrations]]
++tag = "v1"
++new_sqlite_classes = ["QuotaLedgerDurableObject"]
