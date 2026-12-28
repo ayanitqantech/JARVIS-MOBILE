@@ -1,6 +1,112 @@
 import type { ChatAttachment } from "../../types/jarvis";
 import { parseExplicitAgentSlashCommand } from "../agents/agentOrchestrator";
+import { CALCULATOR_AGENT_ID } from "../agents/agents/calculatorAgent";
+import { CLOCK_AGENT_ID } from "../agents/agents/clockAgent";
+import { UNIT_CONVERTER_AGENT_ID } from "../agents/agents/unitConverterAgent";
 import type { RequestClassification } from "./types";
+
+export interface LocalOfflineAgentIntentMatch {
+  readonly agentId:
+    | typeof CALCULATOR_AGENT_ID
+    | typeof CLOCK_AGENT_ID
+    | typeof UNIT_CONVERTER_AGENT_ID;
+  readonly input: Record<string, unknown>;
+  readonly explicit: boolean;
+}
+
+const ARITHMETIC_EXPRESSION_PATTERN =
+  /^\s*(?:(?:sqrt|abs|round|floor|ceil|sin|cos|tan|log|ln)\s*\(|[\d(+\-.\s×÷−*/%^)])+$/i;
+
+const UNIT_CONVERSION_PATTERN =
+  /^\s*(-?\d+(?:\.\d+)?)\s*(°?[a-zA-Z²/]+)\s+(?:to|in|into)\s+(°?[a-zA-Z²/]+)\s*\??\s*$/i;
+
+const CLOCK_QUERY_PATTERN =
+  /^(?:what(?:'s|\s+is)\s+the\s+(?:current\s+)?time(?:\s+now)?|current\s+time|time\s+now|what\s+time\s+is\s+it)\s*\??\s*$/i;
+
+/**
+ * Conservatively detects explicit slash commands or unambiguous offline
+ * deterministic intents (`local.calculator`, `local.clock`, `local.unit_converter`).
+ * Never hijacks casual conversation, coding questions, or restricted device actions.
+ */
+export function detectLocalOfflineAgentIntent(
+  prompt: string
+): LocalOfflineAgentIntentMatch | null {
+  const trimmed = (prompt || "").trim();
+  if (!trimmed || trimmed.length < 2) return null;
+
+  if (RESTRICTED_DEVICE_ACTION_PATTERNS.some((re) => re.test(trimmed))) {
+    return null;
+  }
+
+  const slash = parseExplicitAgentSlashCommand(trimmed);
+  if (slash) {
+    if (slash.command === "calc" || slash.command === "calculate") {
+      if (!slash.rawArgs) return null;
+      return {
+        agentId: CALCULATOR_AGENT_ID,
+        input: { expression: slash.rawArgs },
+        explicit: true,
+      };
+    }
+    if (slash.command === "time" || slash.command === "clock") {
+      const tz = slash.rawArgs.trim();
+      return {
+        agentId: CLOCK_AGENT_ID,
+        input: tz ? { timezone: tz } : {},
+        explicit: true,
+      };
+    }
+    if (slash.command === "convert") {
+      const m = UNIT_CONVERSION_PATTERN.exec(slash.rawArgs);
+      if (!m) return null;
+      return {
+        agentId: UNIT_CONVERTER_AGENT_ID,
+        input: { value: Number(m[1]), from: m[2], to: m[3] },
+        explicit: true,
+      };
+    }
+    return null;
+  }
+
+  if (CLOCK_QUERY_PATTERN.test(trimmed)) {
+    return {
+      agentId: CLOCK_AGENT_ID,
+      input: {},
+      explicit: false,
+    };
+  }
+
+  const conv = UNIT_CONVERSION_PATTERN.exec(trimmed);
+  if (conv) {
+    const fromLower = conv[2].toLowerCase();
+    const toLower = conv[3].toLowerCase();
+    // Avoid hijacking natural English like "5 ways to learn"
+    if (fromLower !== "ways" && toLower !== "learn" && fromLower !== "times") {
+      return {
+        agentId: UNIT_CONVERTER_AGENT_ID,
+        input: { value: Number(conv[1]), from: conv[2], to: conv[3] },
+        explicit: false,
+      };
+    }
+  }
+
+  // Must contain at least one digit AND at least one arithmetic operator/function
+  if (
+    /\d/.test(trimmed) &&
+    /[+\-*/%^×÷−]|(?:sqrt|abs|round|floor|ceil|sin|cos|tan|log|ln)\s*\(/i.test(
+      trimmed
+    ) &&
+    ARITHMETIC_EXPRESSION_PATTERN.test(trimmed)
+  ) {
+    return {
+      agentId: CALCULATOR_AGENT_ID,
+      input: { expression: trimmed },
+      explicit: false,
+    };
+  }
+
+  return null;
+}
 
 export interface WebSearchIntentMatch {
   readonly shouldSearch: boolean;

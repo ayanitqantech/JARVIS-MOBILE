@@ -180,12 +180,70 @@ jobs:
           printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_TMP"
           ANDROID_KEYSTORE_PATH="$KEYSTORE_TMP" ./gradlew assembleRelease --no-daemon
 
+      - name: Verify signed release APK identity, non-debuggable flag, assets, and certificate
+        id: verify_release_apk
+        if: steps.release_check.outputs.enabled == 'true'
+        env:
+          EXPECTED_VC: ${{ steps.version.outputs.version_code }}
+          EXPECTED_VN: ${{ steps.version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          RELEASE_APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$RELEASE_APK"
+
+          AAPT2_BIN=$(command -v aapt2 || find "$ANDROID_HOME/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          APKSIGNER_BIN=$(command -v apksigner || find "$ANDROID_HOME/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$AAPT2_BIN" ] || [ -z "$APKSIGNER_BIN" ]; then
+            echo "::error::Both aapt2 and apksigner are required to verify the signed release APK."
+            exit 1
+          fi
+
+          BADGING=$("$AAPT2_BIN" dump badging "$RELEASE_APK")
+          APP_ID=$(echo "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1)
+          ACTUAL_VC=$(echo "$BADGING" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          ACTUAL_VN=$(echo "$BADGING" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+
+          if [ "$APP_ID" != "com.ayanitqantech.jarvis" ]; then
+            echo "::error::Release APK applicationId mismatch: expected com.ayanitqantech.jarvis, got '${APP_ID}'."
+            exit 1
+          fi
+          if [ "$ACTUAL_VC" != "$EXPECTED_VC" ]; then
+            echo "::error::Release APK versionCode mismatch: expected '${EXPECTED_VC}', got '${ACTUAL_VC}'."
+            exit 1
+          fi
+          if [ "$ACTUAL_VN" != "$EXPECTED_VN" ]; then
+            echo "::error::Release APK versionName mismatch: expected '${EXPECTED_VN}', got '${ACTUAL_VN}'."
+            exit 1
+          fi
+          if echo "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::Release APK must NOT be debuggable."
+            exit 1
+          fi
+
+          APK_ENTRIES_FILE="$RUNNER_TEMP/jarvis-release-apk-entries.txt"
+          unzip -Z1 "$RELEASE_APK" > "$APK_ENTRIES_FILE"
+          grep -Fxq 'assets/public/index.html' "$APK_ENTRIES_FILE" || {
+            echo "::error::Release APK is missing assets/public/index.html."
+            exit 1
+          }
+
+          SIGNER_OUTPUT=$("$APKSIGNER_BIN" verify --verbose --print-certs "$RELEASE_APK")
+          SIGNER_CERT_SHA256=$(echo "$SIGNER_OUTPUT" | sed -nE 's/.*(Signer #[0-9]+|V[0-9]+ Signer): certificate SHA-256 digest: ([0-9a-fA-F:]+).*/\2/p' | head -n 1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          if [[ ! "$SIGNER_CERT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Failed to extract valid SHA-256 signing certificate digest from release APK."
+            exit 1
+          fi
+          echo "signer_cert_sha256=${SIGNER_CERT_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "Verified signed release APK (id=${APP_ID}, vc=${ACTUAL_VC}, vn=${ACTUAL_VN}, non-debuggable, cert=${SIGNER_CERT_SHA256:0:12}…)."
+
       - name: Generate release APK SHA-256 checksum & update manifest
         if: steps.release_check.outputs.enabled == 'true'
         env:
           VERSION_CODE: ${{ steps.version.outputs.version_code }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          SIGNER_CERT_SHA256: ${{ steps.verify_release_apk.outputs.signer_cert_sha256 }}
           UPDATE_MANIFEST_PRIVATE_KEY_PEM: ${{ secrets.UPDATE_MANIFEST_PRIVATE_KEY_PEM }}
+          VITE_UPDATE_MANIFEST_PUBLIC_KEY: ${{ secrets.VITE_UPDATE_MANIFEST_PUBLIC_KEY || vars.VITE_UPDATE_MANIFEST_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           mkdir -p release-dist
@@ -211,12 +269,14 @@ jobs:
               apkDownloadUrl: process.argv[1],
               sha256: process.argv[2],
               fileSizeBytes: Number(process.argv[3]),
+              signingCertSha256: (process.env.SIGNER_CERT_SHA256 || "").toLowerCase() || undefined,
               releaseNotes: `JARVIS Mobile v${process.env.VERSION_NAME} (build ${process.env.VERSION_CODE})`,
               publishedAt: new Date().toISOString()
             };
             const pem = (process.env.UPDATE_MANIFEST_PRIVATE_KEY_PEM || "").trim();
-            if (!pem) {
-              console.error("UPDATE_MANIFEST_PRIVATE_KEY_PEM is required to sign release update-manifest.json.");
+            const pubB64 = (process.env.VITE_UPDATE_MANIFEST_PUBLIC_KEY || "").replace(/\s+/g, "");
+            if (!pem || !pubB64) {
+              console.error("UPDATE_MANIFEST_PRIVATE_KEY_PEM and VITE_UPDATE_MANIFEST_PUBLIC_KEY are required to sign and verify update-manifest.json.");
               process.exit(1);
             }
             const core = JSON.stringify({
@@ -229,9 +289,28 @@ jobs:
             const sign = crypto.createSign("SHA256");
             sign.update(core);
             sign.end();
+            const sigB64 = sign.sign(pem, "base64");
+            const sigBytes = Buffer.from(sigB64, "base64");
+            if (sigBytes.length < 8 || sigBytes[0] !== 0x30) {
+              console.error("Generated ECDSA signature is not valid ASN.1 DER.");
+              process.exit(1);
+            }
+            const pubKey = crypto.createPublicKey({
+              key: Buffer.from(pubB64, "base64"),
+              format: "der",
+              type: "spki"
+            });
+            const verify = crypto.createVerify("SHA256");
+            verify.update(core);
+            verify.end();
+            if (!verify.verify(pubKey, sigBytes)) {
+              console.error("Round-trip manifest signature verification failed against VITE_UPDATE_MANIFEST_PUBLIC_KEY.");
+              process.exit(1);
+            }
             manifest.signatureAlgorithm = "SHA256withECDSA";
-            manifest.signatureBase64 = sign.sign(pem, "base64");
+            manifest.signatureBase64 = sigB64;
             fs.writeFileSync("release-dist/update-manifest.json", JSON.stringify(manifest, null, 2));
+            console.log("Generated and round-trip verified release-dist/update-manifest.json.");
           ' "$APK_URL" "$SHA256_HEX" "$FILE_SIZE"
 
       - name: Upload signed release artifacts
@@ -247,5 +326,7 @@ jobs:
         if: steps.release_check.outputs.enabled == 'true' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: false
+          make_latest: true
           files: release-dist/*
           generate_release_notes: true

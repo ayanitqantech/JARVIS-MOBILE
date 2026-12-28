@@ -19,7 +19,10 @@
  */
 
 import { AgentRegistry, createAgentRegistry } from "./agentRegistry";
-import { ensureDefaultAgentsRegistered } from "./bootstrapAgents";
+import {
+  ensureDefaultAgentsRegistered,
+  ensureLocalOfflineAgentsRegistered,
+} from "./bootstrapAgents";
 import { AgentCacheStore, createAgentCacheStore } from "./cacheStore";
 import { validateAgentParameters } from "./parameterValidator";
 import { evaluateAgentPermissions } from "./permissionManager";
@@ -1040,5 +1043,6 @@ export function getDefaultAgentOrchestrator(): AgentOrchestrator {
     });
   }
   ensureDefaultAgentsRegistered(defaultOrchestratorInstance.registry);
+  ensureLocalOfflineAgentsRegistered(defaultOrchestratorInstance.registry);
   return defaultOrchestratorInstance;
 }

@@ -56,7 +56,7 @@ import {
   searchKnowledge,
 } from "../knowledge/builtin/retrievalEngine";
 import { buildPrivacyFilteredPayload } from "./privacyFilter";
-import { classifyRequest, detectWebSearchIntent } from "./requestClassifier";
+import { classifyRequest, detectLocalOfflineAgentIntent, detectWebSearchIntent } from "./requestClassifier";
 import type { NeuralExecuteInput, NeuralExecuteOutput } from "./types";
 
 function resolveAgentSearchLanguage(rawLanguage: unknown, query: string): string {
@@ -304,6 +304,64 @@ export async function executeNeuralRequest(
       agentResult: agentResponse.result,
       agentMeta: agentResponse.formatted.metaJson,
     };
+  }
+
+  // 1b-local. Deterministic offline local Agent routing (calculator, clock, unit converter).
+  // Runs strictly AFTER `local_gate` and explicit `agentRequest`, zero network, zero API key.
+  if (pendingAttachments.length === 0 && classification.type === "chat" && !forceWebSearch) {
+    const localIntent = detectLocalOfflineAgentIntent(promptText);
+    if (localIntent) {
+      const orchestrator = getDefaultAgentOrchestrator();
+      const localRes = await orchestrator.execute({
+        uid,
+        agentId: localIntent.agentId,
+        input: localIntent.input,
+        upstreamGateBlocked: false,
+        signal,
+      });
+      // Only short-circuit on success or explicit slash commands; otherwise fall back to normal chat
+      // (so phrases like "5 items to buy" don't return a unit-conversion error).
+      if (localRes.result.ok || localIntent.explicit) {
+        appendTrace(uid, {
+          id: `tr_${Date.now()}`,
+          timestampMs: Date.now(),
+          classification: classification.type,
+          requiredCapability: classification.requiredCapability,
+          selectedProvider: "local_agent",
+          selectedModel: localIntent.agentId,
+          memoriesInjected: 0,
+          historyTurnsSent: 0,
+          redactionCount: 0,
+          fallbackTriggered: false,
+          outcome: localRes.result.ok ? "success" : "error",
+          note: sanitizeSecretString(
+            localRes.result.ok
+              ? `Local agent ${localIntent.agentId} completed offline.`
+              : localRes.result.error?.userMessage || "Local agent failed."
+          ),
+        });
+        return {
+          reply: localRes.formatted.firestoreContent,
+          providerId: "local_agent",
+          modelId: localIntent.agentId,
+          executionMode: resolvedExecutionMode,
+          classification: classification.type,
+          requiredCapability: classification.requiredCapability,
+          fallbackUsed: false,
+          disclosure: {
+            historyTurnsSent: 0,
+            memoriesInjected: 0,
+            customInstructionsApplied: false,
+            attachmentsIncluded: 0,
+            redactionCount: 0,
+            redactedFieldTypes: [],
+          },
+          blocked: localRes.result.status === "denied",
+          agentResult: localRes.result,
+          agentMeta: localRes.formatted.metaJson,
+        };
+      }
+    }
   }
 
   // 1c. Automatic or explicit-toggle Web Search Agent routing (strictly AFTER `local_gate` and explicit `agentRequest`).

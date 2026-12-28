@@ -87,6 +87,38 @@ interface NativeAppUpdatePlugin {
 const NativeAppUpdate = registerPlugin<NativeAppUpdatePlugin>("AppUpdate");
 
 const REQUIRED_SIGNATURE_ALGORITHM = "SHA256withECDSA";
+export const DEFAULT_UPDATE_CHECK_TIMEOUT_MS = 12_000;
+export const DEFAULT_AUTO_CHECK_COOLDOWN_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+async function fetchWithTimeout(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      globalThis.clearTimeout(timer);
+      throw new DOMException("Update check cancelled.", "AbortError");
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  try {
+    return await fetchFn(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
 
 function readEnvFlag(): { publicKey: string; isProd: boolean } {
   const env = (import.meta as { env?: Record<string, unknown> }).env;
@@ -432,13 +464,29 @@ interface GithubReleaseResponse {
   name?: string;
   body?: string;
   published_at?: string;
+  prerelease?: boolean;
+  draft?: boolean;
   assets?: GithubReleaseAsset[];
 }
 
 export async function parseGithubReleaseToManifest(
   release: GithubReleaseResponse,
-  fetchImpl: typeof fetch = globalThis.fetch
+  fetchImpl: typeof fetch = globalThis.fetch,
+  options?: {
+    allowPrerelease?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }
 ): Promise<AppUpdateManifest> {
+  if (release.draft) {
+    throw new Error("Draft releases are not eligible for production updates.");
+  }
+  if (release.prerelease && !options?.allowPrerelease) {
+    throw new Error(
+      "Prerelease builds are ignored by the stable production update channel."
+    );
+  }
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_UPDATE_CHECK_TIMEOUT_MS;
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const manifestAsset = assets.find(
     (a) =>
@@ -449,9 +497,13 @@ export async function parseGithubReleaseToManifest(
 
   if (manifestAsset?.browser_download_url) {
     assertValidHttpsUpdateUrl(manifestAsset.browser_download_url);
-    const resp = await fetchImpl(manifestAsset.browser_download_url, {
-      headers: { Accept: "application/json" },
-    });
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      manifestAsset.browser_download_url,
+      { headers: { Accept: "application/json" } },
+      timeoutMs,
+      options?.signal
+    );
     if (!resp.ok) {
       throw new Error(`Failed to fetch release update-manifest.json (${resp.status}).`);
     }
@@ -483,7 +535,13 @@ export async function parseGithubReleaseToManifest(
   );
   if (shaAsset?.browser_download_url) {
     assertValidHttpsUpdateUrl(shaAsset.browser_download_url);
-    const shaResp = await fetchImpl(shaAsset.browser_download_url);
+    const shaResp = await fetchWithTimeout(
+      fetchImpl,
+      shaAsset.browser_download_url,
+      undefined,
+      timeoutMs,
+      options?.signal
+    );
     if (shaResp.ok) {
       const text = await shaResp.text();
       const match = text.match(/\b([a-fA-F0-9]{64})\b/);
@@ -577,6 +635,34 @@ export async function openExternalUpdatePage(
   return false;
 }
 
+export function shouldAutoCheckForUpdate(
+  uid: string,
+  options?: {
+    nowMs?: number;
+    cooldownMs?: number;
+    isOnline?: boolean;
+  }
+): boolean {
+  if (!uid.trim()) return false;
+  const isOnline =
+    options?.isOnline ??
+    (typeof navigator !== "undefined" ? navigator.onLine !== false : true);
+  if (!isOnline) return false;
+
+  const settings = getAppUpdateSettings(uid);
+  if (!settings.autoCheckOnLaunch) return false;
+
+  const cooldownMs = options?.cooldownMs ?? DEFAULT_AUTO_CHECK_COOLDOWN_MS;
+  const nowMs = options?.nowMs ?? Date.now();
+  if (
+    typeof settings.lastCheckedAtMs === "number" &&
+    nowMs - settings.lastCheckedAtMs < cooldownMs
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export async function checkForAppUpdate(
   uid: string,
   options?: {
@@ -584,11 +670,15 @@ export async function checkForAppUpdate(
     fetchImpl?: typeof fetch;
     pinnedPublicKeyBase64?: string;
     requireSignature?: boolean;
+    allowPrerelease?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
   }
 ): Promise<{
   installed: InstalledAppInfo;
   latest: AppUpdateManifest | null;
   updateAvailable: boolean;
+  signingCertMatched?: boolean;
   message: string;
 }> {
   const requireSignature =
@@ -611,11 +701,18 @@ export async function checkForAppUpdate(
   assertValidHttpsUpdateUrl(endpointUrl);
 
   const fetchFn = options?.fetchImpl ?? globalThis.fetch;
-  const resp = await fetchFn(endpointUrl, {
-    headers: {
-      Accept: "application/vnd.github+json, application/json",
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_UPDATE_CHECK_TIMEOUT_MS;
+  const resp = await fetchWithTimeout(
+    fetchFn,
+    endpointUrl,
+    {
+      headers: {
+        Accept: "application/vnd.github+json, application/json",
+      },
     },
-  });
+    timeoutMs,
+    options?.signal
+  );
 
   saveAppUpdateSettings(uid, { lastCheckedAtMs: Date.now() });
 
@@ -640,7 +737,12 @@ export async function checkForAppUpdate(
       ? parseUpdateManifestJson(rawJson, "manifest")
       : await parseGithubReleaseToManifest(
           rawJson as unknown as GithubReleaseResponse,
-          fetchFn
+          fetchFn,
+          {
+            allowPrerelease: options?.allowPrerelease,
+            timeoutMs,
+            signal: options?.signal,
+          }
         );
 
   await assertManifestSignatureVerified(latest, {
@@ -649,12 +751,23 @@ export async function checkForAppUpdate(
   });
 
   const updateAvailable = isRemoteUpdateNewer(installed, latest);
+  const signingCertMatched =
+    installed.isNativeAndroid &&
+    installed.signingCertSha256 &&
+    latest.signingCertSha256
+      ? installed.signingCertSha256.toLowerCase() ===
+        latest.signingCertSha256.toLowerCase()
+      : undefined;
+
   return {
     installed,
     latest,
     updateAvailable,
+    signingCertMatched,
     message: updateAvailable
-      ? `Version v${latest.versionName} (build ${latest.versionCode}) is available.`
+      ? signingCertMatched === false
+        ? `Version v${latest.versionName} (build ${latest.versionCode}) is available, but its signing certificate differs from this install.`
+        : `Version v${latest.versionName} (build ${latest.versionCode}) is available.`
       : `JARVIS v${installed.versionName} (build ${installed.versionCode}) is up to date.`,
   };
 }

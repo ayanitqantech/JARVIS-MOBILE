@@ -7,6 +7,7 @@ import { ChatWorkspace } from "./components/ChatWorkspace";
 import { LegalDocumentScreen } from "./components/LegalDocumentScreen";
 import { MobileDrawer } from "./components/MobileDrawer";
 import { SettingsView } from "./components/SettingsView";
+import { UpdatePromptBanner } from "./components/UpdatePromptBanner";
 import { VoiceOnlyScreen } from "./components/VoiceOnlyScreen";
 import {
   APP_NAME,
@@ -55,6 +56,11 @@ import {
   type UiColorMode,
 } from "./services/localAccountStore";
 import { isManagedAiConfigured } from "./services/managed/managedConfig";
+import {
+  checkForAppUpdate,
+  shouldAutoCheckForUpdate,
+  type InstalledAppInfo,
+} from "./services/appUpdateService";
 import type { NeuralAgentStatusUpdate } from "./services/neural/types";
 import {
   clearAllDurableLocalData,
@@ -174,6 +180,12 @@ export default function App() {
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [agentStatus, setAgentStatus] = useState<NeuralAgentStatusUpdate | null>(null);
+  const [pendingUpdateBanner, setPendingUpdateBanner] = useState<{
+    installed: InstalledAppInfo;
+    manifest: import("./types/jarvis").AppUpdateManifest;
+    signingCertMatched?: boolean;
+  } | null>(null);
+  const dismissedUpdateVersionsRef = useRef<Set<string>>(new Set());
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [voiceCaption, setVoiceCaption] = useState("");
@@ -599,6 +611,39 @@ export default function App() {
       void refreshProviders();
     }
   }, [syncedUid, isAiProviderScreen, refreshProviders]);
+
+  // Non-blocking, cooldown-gated automatic update discovery (never auto-downloads or auto-installs).
+  useEffect(() => {
+    if (!syncedUid) return;
+    if (!shouldAutoCheckForUpdate(syncedUid)) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate(syncedUid, { signal: controller.signal })
+        .then((res) => {
+          if (controller.signal.aborted || !res.updateAvailable || !res.latest) {
+            return;
+          }
+          const key = `${res.latest.versionCode}:${res.latest.versionName}`;
+          if (dismissedUpdateVersionsRef.current.has(key)) {
+            return;
+          }
+          setPendingUpdateBanner({
+            installed: res.installed,
+            manifest: res.latest,
+            signingCertMatched: res.signingCertMatched,
+          });
+        })
+        .catch(() => {
+          // Automatic background check failures never interrupt startup or chat UX.
+        });
+    }, 3500);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [syncedUid]);
 
   const isActiveThreadPersisted = useMemo(
     () => threads.some((t) => t.id === activeThreadId),
@@ -1916,6 +1961,26 @@ export default function App() {
               Press back again to exit JARVIS
             </div>
           </div>
+        )}
+
+        {pendingUpdateBanner && screen !== "settings" && (
+          <UpdatePromptBanner
+            installedVersionName={pendingUpdateBanner.installed.versionName}
+            installedVersionCode={pendingUpdateBanner.installed.versionCode}
+            manifest={pendingUpdateBanner.manifest}
+            signingCertMatched={pendingUpdateBanner.signingCertMatched}
+            onUpdateNow={() => {
+              const key = `${pendingUpdateBanner.manifest.versionCode}:${pendingUpdateBanner.manifest.versionName}`;
+              dismissedUpdateVersionsRef.current.add(key);
+              setPendingUpdateBanner(null);
+              navigateTo("settings", { settingsSection: "updates" });
+            }}
+            onDismiss={() => {
+              const key = `${pendingUpdateBanner.manifest.versionCode}:${pendingUpdateBanner.manifest.versionName}`;
+              dismissedUpdateVersionsRef.current.add(key);
+              setPendingUpdateBanner(null);
+            }}
+          />
         )}
       </div>
     </div>

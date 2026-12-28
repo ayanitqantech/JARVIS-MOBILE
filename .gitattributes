@@ -1,0 +1,5 @@
+# Preserve exact LF bytes for SHA-256-pinned built-in knowledge manifests
+public/knowledge/builtin/manifest.json text eol=lf
+android/app/src/main/assets/public/knowledge/builtin/manifest.json text eol=lf
+public/knowledge/builtin/shards/*.gz binary
+android/app/src/main/assets/public/knowledge/builtin/shards/*.gz binary
