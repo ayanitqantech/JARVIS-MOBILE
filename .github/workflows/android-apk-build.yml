@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: "Override Android versionCode (positive integer; leave empty for automatic monotonic build number)"
+        description: "Legacy compatibility check; if set, must match android/version.properties"
         type: string
         required: false
         default: ""
       version_name:
-        description: "Override Android versionName (e.g. 1.2.1; leave empty for 1.2.<run_number>)"
+        description: "Legacy compatibility check; if set, must match android/version.properties"
         type: string
         required: false
         default: ""
@@ -216,41 +216,11 @@ jobs:
 
       - name: Resolve Android versionCode and versionName
         id: version
-        shell: bash
         env:
-          RUN_NUMBER: ${{ github.run_number }}
           INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
           INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
-        run: |
-          set -euo pipefail
-
-          BASE_VERSION_CODE=100
-
-          if [ -n "$INPUT_VERSION_CODE" ]; then
-            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Invalid version_code input '$INPUT_VERSION_CODE'. Must be a positive integer."
-              exit 1
-            fi
-            VERSION_CODE="$INPUT_VERSION_CODE"
-          else
-            # Offset by 100 above RUN_NUMBER so CI builds stay strictly newer
-            # than default local builds (versionCode 3) and avoid collisions.
-            VERSION_CODE=$((BASE_VERSION_CODE + RUN_NUMBER))
-          fi
-
-          if [ -n "$INPUT_VERSION_NAME" ]; then
-            VERSION_NAME="$INPUT_VERSION_NAME"
-          else
-            VERSION_NAME="1.2.${RUN_NUMBER}"
-          fi
-
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "JARVIS_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "JARVIS_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
-
-          echo "Resolved versionCode: ${VERSION_CODE}"
-          echo "Resolved versionName: ${VERSION_NAME}"
+          TARGET_REF: ${{ github.ref }}
+        run: node android/scripts/version-config.mjs
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -352,8 +322,6 @@ jobs:
       - name: Build Android Debug APK
         working-directory: android
         env:
-          JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
           ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
           ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
           ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}

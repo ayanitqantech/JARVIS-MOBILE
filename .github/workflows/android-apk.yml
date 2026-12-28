@@ -8,12 +8,12 @@ on:
         type: boolean
         default: false
       version_code:
-        description: "Override Android versionCode (leave empty to auto-increment using github.run_number)"
+        description: "Legacy compatibility check; if set, must match android/version.properties"
         type: string
         required: false
         default: ""
       version_name:
-        description: "Override Android versionName (e.g. 1.2.0)"
+        description: "Legacy compatibility check; if set, must match android/version.properties"
         type: string
         required: false
         default: ""
@@ -40,51 +40,18 @@ jobs:
           test -f android/settings.gradle
           test -f android/app/build.gradle
 
-      - name: Resolve monotonic Android versionCode and versionName
-        id: version
-        shell: bash
-        env:
-          RUN_NUMBER: ${{ github.run_number }}
-          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
-          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
-          REF_NAME: ${{ github.ref_name }}
-          TARGET_REF: ${{ github.ref }}
-        run: |
-          set -euo pipefail
-          BASE_VERSION_CODE=100
-          MIN_VERSION_CODE=3
-          if [ -n "$INPUT_VERSION_CODE" ]; then
-            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
-              echo "::error::Invalid version_code input '$INPUT_VERSION_CODE'. Must be a positive integer."
-              exit 1
-            fi
-            if [ "$INPUT_VERSION_CODE" -lt "$MIN_VERSION_CODE" ]; then
-              echo "::error::Non-monotonic version_code input '$INPUT_VERSION_CODE'. Must be >= $MIN_VERSION_CODE."
-              exit 1
-            fi
-            VC="$INPUT_VERSION_CODE"
-          else
-            VC=$((BASE_VERSION_CODE + RUN_NUMBER))
-          fi
-          if [ -n "$INPUT_VERSION_NAME" ]; then
-            if [[ ! "$INPUT_VERSION_NAME" =~ ^[0-9A-Za-z._+-]+$ ]]; then
-              echo "::error::Invalid version_name input '$INPUT_VERSION_NAME'."
-              exit 1
-            fi
-            VN="$INPUT_VERSION_NAME"
-          elif [[ "$TARGET_REF" == refs/tags/v* ]]; then
-            VN="${REF_NAME#v}"
-          else
-            VN="1.2.${RUN_NUMBER}"
-          fi
-          echo "version_code=${VC}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VN}" >> "$GITHUB_OUTPUT"
-          echo "Resolved versionCode=${VC}, versionName=${VN}"
-
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+
+      - name: Resolve and validate central Android version
+        id: version
+        env:
+          INPUT_VERSION_CODE: ${{ github.event.inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ github.event.inputs.version_name }}
+          TARGET_REF: ${{ github.ref }}
+        run: node android/scripts/version-config.mjs
 
       - name: Set up Java 21
         uses: actions/setup-java@v4
@@ -115,9 +82,6 @@ jobs:
 
       - name: Build Android Debug APK with Gradle
         working-directory: android
-        env:
-          JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
@@ -171,8 +135,6 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           VITE_UPDATE_MANIFEST_PUBLIC_KEY: ${{ secrets.VITE_UPDATE_MANIFEST_PUBLIC_KEY || vars.VITE_UPDATE_MANIFEST_PUBLIC_KEY }}
-          JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
-          JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           set -euo pipefail
           KEYSTORE_TMP="$(mktemp /tmp/jarvis-release-XXXXXX.jks)"

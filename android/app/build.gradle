@@ -1,42 +1,24 @@
 apply plugin: 'com.android.application'
 
-def BASELINE_VERSION_CODE = 3
-def rawVersionCode = (
-    project.findProperty("JARVIS_VERSION_CODE")
-        ?: System.getenv("JARVIS_VERSION_CODE")
-        ?: BASELINE_VERSION_CODE.toString()
-).toString().trim()
+def versionConfig = rootProject.ext.jarvisVersion
+def resolvedVersionCode = versionConfig.versionCode
+def resolvedVersionName = versionConfig.versionName
 
-if (!(rawVersionCode ==~ /^[1-9][0-9]*$/)) {
-    throw new GradleException("Invalid JARVIS_VERSION_CODE '${rawVersionCode}'. Must be a positive integer.")
-}
-def resolvedVersionCode = rawVersionCode.toInteger()
-
-def rawMinVersionCode = (
-    project.findProperty("JARVIS_MIN_VERSION_CODE")
-        ?: System.getenv("JARVIS_MIN_VERSION_CODE")
-        ?: BASELINE_VERSION_CODE.toString()
-).toString().trim()
-
-if (!(rawMinVersionCode ==~ /^[1-9][0-9]*$/)) {
-    throw new GradleException("Invalid JARVIS_MIN_VERSION_CODE '${rawMinVersionCode}'. Must be a positive integer.")
-}
-def minVersionCode = rawMinVersionCode.toInteger()
-
-if (resolvedVersionCode < minVersionCode) {
-    throw new GradleException(
-        "Non-monotonic JARVIS_VERSION_CODE (${resolvedVersionCode}). Must be >= ${minVersionCode}."
-    )
+['JARVIS_VERSION_CODE', 'JARVIS_VERSION_NAME'].each { key ->
+    if (project.hasProperty(key) || System.getenv(key) != null) {
+        throw new GradleException("${key} is deprecated and cannot supply Android version values. Remove the override and edit android/version.properties.")
+    }
 }
 
-def resolvedVersionName = (
-    project.findProperty("JARVIS_VERSION_NAME")
-        ?: System.getenv("JARVIS_VERSION_NAME")
-        ?: "1.2.0"
-).toString().trim()
-
-if (!resolvedVersionName || !(resolvedVersionName ==~ /^[0-9A-Za-z._+-]+$/)) {
-    throw new GradleException("Invalid JARVIS_VERSION_NAME '${resolvedVersionName}'.")
+def rawMinVersionCode = project.findProperty('JARVIS_MIN_VERSION_CODE') ?: System.getenv('JARVIS_MIN_VERSION_CODE')
+if (rawMinVersionCode != null && rawMinVersionCode.toString().trim()) {
+    String minCodeText = rawMinVersionCode.toString().trim()
+    if (!(minCodeText ==~ /^[1-9][0-9]*$/) || new BigInteger(minCodeText) > new BigInteger('2147483647')) {
+        throw new GradleException('Invalid JARVIS_MIN_VERSION_CODE. Must be a positive Android 32-bit integer.')
+    }
+    if (resolvedVersionCode < new BigInteger(minCodeText).intValue()) {
+        throw new GradleException("Configured VERSION_CODE (${resolvedVersionCode}) is below JARVIS_MIN_VERSION_CODE (${minCodeText}).")
+    }
 }
 
 def releaseKeystorePath = (project.findProperty("ANDROID_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH"))?.toString()?.trim()

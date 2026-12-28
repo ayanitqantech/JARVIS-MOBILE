@@ -1,0 +1,151 @@
+import java.nio.channels.FileChannel
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+
+def versionFile = rootProject.file('version.properties')
+def versionLockFile = rootProject.file('.gradle/version-management.lock')
+def maxAndroidVersionCode = new BigInteger('2147483647')
+def allowedVersionKeys = ['VERSION_CODE', 'VERSION_NAME'] as Set
+def semverPattern = ~/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+def parseVersionText = { String content, String sourceName ->
+    def values = [:]
+    content.split(/\r?\n/, -1).eachWithIndex { String line, int index ->
+        String trimmed = line.trim()
+        if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!')) {
+            return
+        }
+        def matcher = (line =~ /^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/)
+        if (!matcher.matches()) {
+            throw new GradleException("Malformed ${sourceName} at line ${index + 1}; expected KEY=value.")
+        }
+        String key = matcher.group(1)
+        String value = matcher.group(2).trim()
+        if (!allowedVersionKeys.contains(key)) {
+            throw new GradleException("Unsupported key '${key}' in ${sourceName}.")
+        }
+        if (values.containsKey(key)) {
+            throw new GradleException("Duplicate key '${key}' in ${sourceName}.")
+        }
+        if (!value) {
+            throw new GradleException("${key} is required in ${sourceName}.")
+        }
+        values[key] = value
+    }
+
+    ['VERSION_CODE', 'VERSION_NAME'].each { String key ->
+        if (!values.containsKey(key)) {
+            throw new GradleException("Missing required ${key} in ${sourceName}.")
+        }
+    }
+
+    String rawCode = values.VERSION_CODE
+    if (!(rawCode ==~ /^[1-9][0-9]*$/)) {
+        throw new GradleException("Invalid VERSION_CODE in ${sourceName}; expected a positive 32-bit integer.")
+    }
+    BigInteger code = new BigInteger(rawCode)
+    if (code > maxAndroidVersionCode) {
+        throw new GradleException("VERSION_CODE in ${sourceName} exceeds Android's maximum supported value 2147483647.")
+    }
+
+    String name = values.VERSION_NAME
+    if (!(name ==~ semverPattern)) {
+        throw new GradleException("Invalid VERSION_NAME in ${sourceName}; expected semantic versioning MAJOR.MINOR.PATCH with optional prerelease/build metadata.")
+    }
+    [versionCode: code.intValue(), versionName: name]
+}
+
+def readVersion = {
+    if (!versionFile.isFile()) {
+        throw new GradleException("Required version configuration is missing: ${versionFile.name} in ${rootProject.projectDir}")
+    }
+    parseVersionText(versionFile.getText('UTF-8'), versionFile.name)
+}
+
+def writeVersionAtomically = { Map version ->
+    byte[] bytes = "VERSION_CODE=${version.versionCode}\nVERSION_NAME=${version.versionName}\n".getBytes('UTF-8')
+    def parent = versionFile.toPath().parent
+    def temp = Files.createTempFile(parent, 'version.properties.', '.tmp')
+    try {
+        Files.write(temp, bytes)
+        try {
+            Files.move(temp, versionFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (AtomicMoveNotSupportedException ignored) {
+            Files.move(temp, versionFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        Files.deleteIfExists(temp)
+    }
+}
+
+def incrementVersion = { String operation ->
+    File lockDir = versionLockFile.parentFile
+    if (!lockDir.exists() && !lockDir.mkdirs()) {
+        throw new GradleException('Could not create Gradle version-management lock directory.')
+    }
+    FileChannel channel = FileChannel.open(versionLockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+    try {
+        def lock = channel.lock()
+        try {
+            Map current = readVersion()
+            def core = current.versionName.split(/[+-]/, 2)[0].split('\\.')
+            BigInteger major = new BigInteger(core[0])
+            BigInteger minor = new BigInteger(core[1])
+            BigInteger patch = new BigInteger(core[2])
+            if (operation == 'major') {
+                major += BigInteger.ONE
+                minor = BigInteger.ZERO
+                patch = BigInteger.ZERO
+            } else if (operation == 'minor') {
+                minor += BigInteger.ONE
+                patch = BigInteger.ZERO
+            } else {
+                patch += BigInteger.ONE
+            }
+            if (current.versionCode >= maxAndroidVersionCode.intValue()) {
+                throw new GradleException('VERSION_CODE cannot be incremented: Android 32-bit maximum 2147483647 reached.')
+            }
+            Map next = [versionCode: current.versionCode + 1, versionName: "${major}.${minor}.${patch}"]
+            writeVersionAtomically(next)
+            println "Updated ${versionFile.name}: VERSION_CODE=${next.versionCode}, VERSION_NAME=${next.versionName}"
+        } finally {
+            lock.release()
+        }
+    } finally {
+        channel.close()
+    }
+}
+
+rootProject.ext.jarvisVersion = readVersion()
+
+tasks.register('printVersion') {
+    group = 'versioning'
+    description = 'Print the authoritative Android version from version.properties.'
+    doLast {
+        Map version = readVersion()
+        println "VERSION_CODE=${version.versionCode}"
+        println "VERSION_NAME=${version.versionName}"
+    }
+}
+
+['patch', 'minor', 'major'].each { String operation ->
+    tasks.register("bump${operation.capitalize()}") {
+        group = 'versioning'
+        description = "Increment the ${operation} version and VERSION_CODE atomically."
+        doLast { incrementVersion(operation) }
+    }
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+    Set<String> bumpTasks = ['bumpPatch', 'bumpMinor', 'bumpMajor'] as Set
+    boolean hasBump = taskGraph.allTasks.any { bumpTasks.contains(it.name) }
+    boolean hasApkBuild = taskGraph.allTasks.any { task ->
+        String lower = task.name.toLowerCase()
+        lower.startsWith('assemble') || lower.startsWith('bundle') || lower.startsWith('package') || lower.startsWith('install')
+    }
+    if (hasBump && hasApkBuild) {
+        throw new GradleException('Run a version bump task separately from APK build tasks; the build configuration is loaded before the version update.')
+    }
+}
