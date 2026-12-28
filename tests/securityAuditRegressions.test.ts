@@ -42,7 +42,7 @@ function signRewardHmac(
     .digest("hex");
 }
 
-test("Upload security: rejects invalid UTF-8 text, symlink replacement, expired file downloads, and delimiter-collided HMAC", () => {
+test("Upload security: rejects invalid UTF-8 text, symlink replacement, expired file downloads, and delimiter-collided HMAC", (t) => {
   const invalidUtf8 = Buffer.from([0xc3, 0x28, 0x61, 0x62]);
   assert.equal(sniffFileMimeType(invalidUtf8, "text/plain"), null);
   assert.equal(sniffFileMimeType(Buffer.from("hello utf8", "utf8"), "text/plain"), "text/plain");
@@ -120,19 +120,57 @@ test("Upload security: rejects invalid UTF-8 text, symlink replacement, expired 
     const secretTarget = path.join(tempRoot, "outside-secret.txt");
     fs.writeFileSync(secretTarget, "safe data", "utf8");
     const targetPath = path.join(tempRoot, "userB", `${stored2.metadata.fileId}.txt`);
-    fs.unlinkSync(targetPath);
-    fs.symlinkSync(secretTarget, targetPath);
-
     const url2 = new URL(`https://example.test${stored2.downloadUrl}`);
-    const symlinkRes = service.verifySignedDownload({
-      fileId: stored2.metadata.fileId,
-      uid: "userB",
-      exp: Number(url2.searchParams.get("exp")),
-      sig: url2.searchParams.get("sig") || "",
-      nowMs: t0 + 10_000,
-    });
-    assert.equal(symlinkRes.ok, false);
-    assert.equal(symlinkRes.statusCode, 403);
+
+    let usedLstatStub = false;
+    const originalLstatSync = fs.lstatSync;
+    let lstatMock: { mock: { restore: () => void } } | null = null;
+    try {
+      fs.unlinkSync(targetPath);
+      fs.symlinkSync(secretTarget, targetPath);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES")) {
+        // Unprivileged Windows environments cannot create file symlinks without Developer Mode.
+        // Verify SecureUploadService's symlink guard directly via lstatSync on the exact target path.
+        usedLstatStub = true;
+        t.diagnostic(
+          `OS symlink creation denied (${code}) on Windows; verified symlink-rejection guard via lstatSync stub.`
+        );
+        lstatMock = t.mock.method(
+          fs,
+          "lstatSync",
+          ((p: fs.PathLike, opts?: fs.StatSyncOptions) => {
+            if (path.resolve(String(p)) === path.resolve(targetPath)) {
+              return {
+                isSymbolicLink: () => true,
+                isDirectory: () => false,
+                isFile: () => false,
+              } as fs.Stats;
+            }
+            return (originalLstatSync as (...args: unknown[]) => fs.Stats)(p, opts);
+          }) as typeof fs.lstatSync
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    try {
+      const symlinkRes = service.verifySignedDownload({
+        fileId: stored2.metadata.fileId,
+        uid: "userB",
+        exp: Number(url2.searchParams.get("exp")),
+        sig: url2.searchParams.get("sig") || "",
+        nowMs: t0 + 10_000,
+      });
+      assert.equal(symlinkRes.ok, false);
+      assert.equal(symlinkRes.statusCode, 403);
+    } finally {
+      if (usedLstatStub && lstatMock) {
+        lstatMock.mock.restore();
+      }
+    }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

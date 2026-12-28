@@ -541,8 +541,8 @@ describe("Web Search Toggle Button Integration", () => {
   });
 
   it("verifies accessible toggle UI controls, thread/New Chat resets, 48dp targets, and Firestore schema invariance", () => {
-    const chatSrc = readFileSync("src/components/ChatWorkspace.tsx", "utf8");
-    const appSrc = readFileSync("src/App.tsx", "utf8");
+    const chatSrc = readFileSync("src/components/ChatWorkspace.tsx", "utf8").replace(/\r\n/g, "\n");
+    const appSrc = readFileSync("src/App.tsx", "utf8").replace(/\r\n/g, "\n");
     assert.ok(chatSrc.includes("webSearchMode"));
     assert.ok(chatSrc.includes("setWebSearchMode(false)"));
     assert.ok(chatSrc.includes("forceWebSearch: currentForceWebSearch"));

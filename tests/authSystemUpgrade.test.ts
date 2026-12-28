@@ -50,10 +50,9 @@ test("registration enforces valid email and 8-char password while preserving saf
 
 test("mandatory email verification and OTP code are fully removed from app shell, auth flows, and backend", () => {
   const appSource = fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf8");
-  const authScreensSource = fs.readFileSync(
-    path.join(ROOT, "src/components/AuthFlowScreens.tsx"),
-    "utf8"
-  );
+  const authScreensSource = fs
+    .readFileSync(path.join(ROOT, "src/components/AuthFlowScreens.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   const authRepoSource = fs.readFileSync(
     path.join(ROOT, "src/services/authRepository.ts"),
     "utf8"
@@ -111,10 +110,9 @@ test("mandatory email verification and OTP code are fully removed from app shell
 });
 
 test("login form stays unrestricted on password length so existing accounts continue working", () => {
-  const authScreensSource = fs.readFileSync(
-    path.join(ROOT, "src/components/AuthFlowScreens.tsx"),
-    "utf8"
-  );
+  const authScreensSource = fs
+    .readFileSync(path.join(ROOT, "src/components/AuthFlowScreens.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     authScreensSource.includes(
       'screen === "signup" || screen === "upgrade"\n                        ? MIN_REGISTRATION_PASSWORD_LENGTH\n                        : undefined'
@@ -128,7 +126,9 @@ test("login form stays unrestricted on password length so existing accounts cont
 });
 
 test("Firestore rules allow authenticated unverified owners while keeping admin privileges strictly email-verified and Super Admin isolated", () => {
-  const rules = fs.readFileSync(path.join(ROOT, "firestore.rules"), "utf8");
+  const rules = fs
+    .readFileSync(path.join(ROOT, "firestore.rules"), "utf8")
+    .replace(/\r\n/g, "\n");
   assert.ok(
     rules.includes(
       "function isAuthorizedOwner(userId) {\n      return isSignedIn() && request.auth.uid == userId;\n    }"
