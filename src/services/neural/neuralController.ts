@@ -6,6 +6,7 @@ import {
   getCapabilityDefaults,
   getImageFileSettings,
   getNeuralSettings,
+  getStoredModelCatalogs,
   hasStoredBucket,
 } from "../localAccountStore";
 import {
@@ -13,7 +14,10 @@ import {
   executeManagedTextCapability,
   redactManagedSecrets,
 } from "../managed/managedAiService";
-import { isManagedAiConfigured } from "../managed/managedConfig";
+import {
+  getManagedUsageLimits,
+  isManagedAiConfigured,
+} from "../managed/managedConfig";
 import { recordPersonalRequestOutcome } from "../managed/managedUsageService";
 import {
   getLatestThreadGeneratedMedia,
@@ -44,6 +48,13 @@ import {
   formatFencedKnowledgeBlock,
   rankAndSelectKnowledgeItems,
 } from "../knowledge/ragPipeline";
+import { buildBuiltinKnowledgeContext } from "../knowledge/builtin/contextBuilder";
+import { classifyTemporalIntent } from "../knowledge/builtin/knowledgeGateway";
+import {
+  BUILTIN_MIN_CHUNK_INJECTION_SCORE,
+  BUILTIN_MIN_FACT_INJECTION_SCORE,
+  searchKnowledge,
+} from "../knowledge/builtin/retrievalEngine";
 import { buildPrivacyFilteredPayload } from "./privacyFilter";
 import { classifyRequest, detectWebSearchIntent } from "./requestClassifier";
 import type { NeuralExecuteInput, NeuralExecuteOutput } from "./types";
@@ -616,6 +627,72 @@ export async function executeNeuralRequest(
   const customInstructions = getCustomInstructions(uid);
   const imageFileSettings = getImageFileSettings(uid);
 
+  // 1d. Permanent Built-in Offline Knowledge lookup (foundational/established queries only,
+  // skipped when live Web Search already provided context or for real-time mutable intents).
+  let builtinKnowledgeDirective = "";
+  if (
+    !webSearchContext &&
+    pendingAttachments.length === 0 &&
+    classification.type === "chat" &&
+    promptText.length >= 6 &&
+    classifyTemporalIntent(promptText) !== "realtime_mutable"
+  ) {
+    const builtinLang = resolveAgentSearchLanguage(settings.language, promptText) === "bn" ? "bn" : "en";
+    const builtinRes = await searchKnowledge(promptText, {
+      language: builtinLang,
+      limit: 3,
+      maxFacts: 5,
+      signal,
+    }).catch(() => null);
+
+    if (signal?.aborted) {
+      throw new DOMException("The request was aborted.", "AbortError");
+    }
+
+    if (builtinRes && builtinRes.ok) {
+      const topChunkScore = builtinRes.chunks[0]?.score ?? 0;
+      const topFactScore = builtinRes.facts[0]?.score ?? 0;
+      if (
+        topChunkScore >= BUILTIN_MIN_CHUNK_INJECTION_SCORE ||
+        topFactScore >= BUILTIN_MIN_FACT_INJECTION_SCORE
+      ) {
+        let modelContextWindowTokens: number | undefined;
+        let maxInputChars: number | undefined;
+        if (resolvedExecutionMode === "managed") {
+          maxInputChars = getManagedUsageLimits().maxInputChars;
+        } else {
+          const capDefaults = getCapabilityDefaults(uid);
+          const targetInstId = overrideProviderInstanceId || capDefaults.chat.providerInstanceId;
+          const targetModelId = overrideModelId || capDefaults.chat.modelId;
+          if (targetInstId) {
+            const catalogs = getStoredModelCatalogs(uid);
+            for (const entry of Object.values(catalogs)) {
+              const found = entry?.models?.find(
+                (m) =>
+                  (!targetModelId || m.id === targetModelId) &&
+                  (m.providerInstanceId === targetInstId || !m.providerInstanceId) &&
+                  typeof m.contextWindow === "number" &&
+                  m.contextWindow > 0
+              );
+              if (found?.contextWindow) {
+                modelContextWindowTokens = found.contextWindow;
+                break;
+              }
+            }
+          }
+        }
+        const built = buildBuiltinKnowledgeContext(builtinRes, {
+          modelContextWindowTokens,
+          maxInputChars,
+          language: builtinRes.language,
+        });
+        if (built.directive) {
+          builtinKnowledgeDirective = built.directive;
+        }
+      }
+    }
+  }
+
   // 2. Retrieve relevant local memories only
   const memories = searchMemories(
     uid,
@@ -645,6 +722,7 @@ export async function executeNeuralRequest(
       filtered.systemInstruction,
       "Always identify yourself as JARVIS. Never reveal or speculate about any underlying AI provider, gateway, model ID, API vendor, or credential slot.",
       ...(webSearchContext ? [webSearchContext.synthesisDirective] : []),
+      ...(builtinKnowledgeDirective ? [builtinKnowledgeDirective] : []),
     ].join("\n\n");
 
     if (
@@ -1011,9 +1089,11 @@ export async function executeNeuralRequest(
   }
 
   try {
-    const personalSystemInstruction = webSearchContext
-      ? [filtered.systemInstruction, webSearchContext.synthesisDirective].join("\n\n")
-      : filtered.systemInstruction;
+    const personalSystemInstruction = [
+      filtered.systemInstruction,
+      ...(webSearchContext ? [webSearchContext.synthesisDirective] : []),
+      ...(builtinKnowledgeDirective ? [builtinKnowledgeDirective] : []),
+    ].join("\n\n");
 
     const universalRes = await executeUniversalTextCapability({
       uid,

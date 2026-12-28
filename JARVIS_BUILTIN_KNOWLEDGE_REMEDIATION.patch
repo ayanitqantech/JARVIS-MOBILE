@@ -1,0 +1,58 @@
+# JARVIS Built-in Knowledge Remediation Manifest (`2026.12.28.1` -> `2026.12.28.2`)
+# Date: 2026-12-28
+#
+# NOTE: `.git` is not present in this container workspace (`/app/applet`), so a
+# unified `git diff` against the pre-remediation commit could not be generated
+# without fabricating a baseline. This standalone remediation artifact records
+# exact post-remediation SHA-256 checksums, test results, changed files, and
+# rollback instructions.
+
+DATASET_VERSION=2026.12.28.2
+MANIFEST_SHA256=f766741a822ba14dd8de77da907b5915a60a8103db06c8a8a5c2003397ad1344
+FINAL_DOCUMENTS=159
+FINAL_FACTS=273
+FINAL_CHUNKS=570
+FINAL_SOURCES=200
+SHARDED_GZIP_BYTES=227841
+MANIFEST_BYTES=13108
+TESTS_PASSED=282
+TESTS_FAILED=0
+LINT_TSC_NOEMIT=PASS
+VITE_BUILD=PASS
+CAP_SYNC_ANDROID=PASS
+ANDROID_GRADLE_APK=UNVERIFIED_NO_JDK_SDK
+ANDROID_DEVICE_RUNTIME=UNVERIFIED_NO_DEVICE
+
+# POST-REMEDIATION FILE SHA-256 CHECKSUMS
+98f316956ebc7dddc9aebc259e7a04188a4a2ab666c2ed0cd1343d1bd9ca8ac7  scripts/builtin-knowledge/remediate_existing_wikidata.mjs
+5d842f3b5110c75a435cffdc30fcfcf44247b12c8f761d1ee83a5c822958a2ef  scripts/builtin-knowledge/fetch_wikimedia_datasets.mjs
+a644db3fbbff7205e67681fa1ef7236c2416ff56869a989c72eb6f5a48e5a893  scripts/builtin-knowledge/ingest_and_build.mjs
+2438f9054c87dc4b98cc2933b5422b9659c79f0ac5d567c130500591334a6226  data/builtin-knowledge/raw/wikidata_facts.json
+d5268944646854ec03fc11791789d8f593b6a58edf9dec024f4d71c3e4a0d3b3  data/builtin-knowledge/build/quarantined_facts.json
+bc42120d3e15e13ad31098227e5ca7e0cd8f0330c329ef489f249d8ab18cd860  data/builtin-knowledge/build/benchmark.json
+f766741a822ba14dd8de77da907b5915a60a8103db06c8a8a5c2003397ad1344  public/knowledge/builtin/manifest.json
+0d29ca73a560125798a839f77977c3a3261dce786d46f58dc61203377d44918c  public/knowledge/builtin/shards/ai_technology.json.gz
+25775fbbf3b56e5e032fb037790bcbe104c355d7df8c0f81011b9368bbabf702  public/knowledge/builtin/shards/bangladesh.json.gz
+72f720903ae19ce625a0931822e9699c95f4493d70de4952aec2cec7a2a49843  public/knowledge/builtin/shards/computer_science.json.gz
+44894bdb47670473dac2c198e71faa82d371258ec22baff2b467786b7658a846  public/knowledge/builtin/shards/education.json.gz
+662a24f673a49beafad3cc76b83d5dd797ea5a6d5efc13a5707737dbe16dbddc  public/knowledge/builtin/shards/language.json.gz
+8f584b3124a166c786c8cb95ebe8e65a73bb8877aad87743be0cea15dc86945d  public/knowledge/builtin/shards/mathematics.json.gz
+615b1d3e7cf7acb7dca5d9e3f75ea92e84c098e550e1bf1dda74568d89b5019f  public/knowledge/builtin/shards/news_archive.json.gz
+e142f1f480901a50daa0f98b45d2c94f7443da352a350f6a5db574cecc2fa0a0  public/knowledge/builtin/shards/science.json.gz
+cb8267cbd66021a6b89601df4c7412ba153505b5cc135dff7f10ec42dbc02727  public/knowledge/builtin/shards/world.json.gz
+4cefd987ec2b4b308d6b651fad5cee5ebd8903c469ad8f55c20d5da00434ae46  src/services/knowledge/builtin/manifestPin.ts
+2b941728691e65ba2add0ee978655f6a1361cceee5cc1614e21334702a5d17d2  src/services/knowledge/builtin/types.ts
+417a1af1158b44c9f0526031d88a9eb1c88fad50c13dabde07b46dc10c4af4a3  src/services/knowledge/builtin/builtinKnowledgeStore.ts
+c531aaff85bc51c1ef10222e4ecd631ea38715f5404aba4573c8b261ecf1adba  src/services/knowledge/builtin/retrievalEngine.ts
+c56f9cce0ede25c9700d54bc761a80283e5d8b09dd5efd3d3a14015c6754e0ef  src/services/knowledge/builtin/contextBuilder.ts
+d7576ada122cbea708f0b59bac2e86f9aefef9b55bcf00159927a9dd9be44dbd  src/components/settings/BuiltInKnowledgeSection.tsx
+c7c7d8c5c80c2bede1df8f1ec0c6df9694ced0c6ffb6cd141f24d3856eb0095b  src/services/neural/neuralController.ts
+be021751b4ce67bff4596e9692aef73ce74a1be71a144f4c18d054adf7337778  tests/builtinKnowledge.test.ts
+
+# ROLLBACK INSTRUCTIONS
+# 1. Restore the modified files above (and data/builtin-knowledge/build/normalized_bundle.json) from your pre-remediation Git baseline.
+# 2. Delete added files:
+#    - scripts/builtin-knowledge/remediate_existing_wikidata.mjs
+#    - data/builtin-knowledge/build/quarantined_facts.json
+#    - src/services/knowledge/builtin/manifestPin.ts
+# 3. Re-run: npm run cap:sync

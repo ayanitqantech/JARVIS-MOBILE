@@ -22,6 +22,7 @@ import {
 } from "../../services/knowledge/searchQuotaClient";
 import { formatBytesCompact } from "../../services/storageBudgetService";
 import { validateCustomHttpsEndpoint } from "../../services/agents/searchProviders/httpHelpers";
+import { BuiltInKnowledgeSection } from "./BuiltInKnowledgeSection";
 import {
   UI_ALERT_ERR,
   UI_ALERT_OK,
@@ -260,6 +261,9 @@ export function SearchKnowledgePanel({ uid, isAnonymous }: SearchKnowledgePanelP
 
   return (
     <div className="space-y-4">
+      {/* Permanent Built-in Offline Knowledge Card */}
+      <BuiltInKnowledgeSection />
+
       {/* Managed Search Quota Card */}
       <section className={`${UI_CARD} space-y-3`}>
         <div className="flex items-start justify-between gap-3">
