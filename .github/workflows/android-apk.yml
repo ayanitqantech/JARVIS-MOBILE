@@ -51,12 +51,26 @@ jobs:
           TARGET_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
+          BASE_VERSION_CODE=100
+          MIN_VERSION_CODE=3
           if [ -n "$INPUT_VERSION_CODE" ]; then
+            if [[ ! "$INPUT_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::Invalid version_code input '$INPUT_VERSION_CODE'. Must be a positive integer."
+              exit 1
+            fi
+            if [ "$INPUT_VERSION_CODE" -lt "$MIN_VERSION_CODE" ]; then
+              echo "::error::Non-monotonic version_code input '$INPUT_VERSION_CODE'. Must be >= $MIN_VERSION_CODE."
+              exit 1
+            fi
             VC="$INPUT_VERSION_CODE"
           else
-            VC=$((RUN_NUMBER + 100))
+            VC=$((BASE_VERSION_CODE + RUN_NUMBER))
           fi
           if [ -n "$INPUT_VERSION_NAME" ]; then
+            if [[ ! "$INPUT_VERSION_NAME" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+              echo "::error::Invalid version_name input '$INPUT_VERSION_NAME'."
+              exit 1
+            fi
             VN="$INPUT_VERSION_NAME"
           elif [[ "$TARGET_REF" == refs/tags/v* ]]; then
             VN="${REF_NAME#v}"
@@ -123,14 +137,28 @@ jobs:
         id: release_check
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          MANIFEST_PRIVATE_KEY: ${{ secrets.UPDATE_MANIFEST_PRIVATE_KEY_PEM }}
+          MANIFEST_PUBLIC_KEY: ${{ secrets.VITE_UPDATE_MANIFEST_PUBLIC_KEY || vars.VITE_UPDATE_MANIFEST_PUBLIC_KEY }}
         run: |
+          set -euo pipefail
           SHOULD_RELEASE="false"
           if [ "${{ github.event.inputs.build_release }}" = "true" ] || [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            if [ -n "$KEYSTORE_B64" ]; then
-              SHOULD_RELEASE="true"
-            else
-              echo "Skipping release APK: ANDROID_SIGNING_KEYSTORE_BASE64 secret is not configured."
-            fi
+            for required_name in \
+              KEYSTORE_B64 \
+              KEYSTORE_PASSWORD \
+              KEY_ALIAS \
+              KEY_PASSWORD \
+              MANIFEST_PRIVATE_KEY \
+              MANIFEST_PUBLIC_KEY; do
+              if [ -z "${!required_name:-}" ]; then
+                echo "::error::Release build requested, but required signing configuration '${required_name}' is missing."
+                exit 1
+              fi
+            done
+            SHOULD_RELEASE="true"
           fi
           echo "enabled=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
 
@@ -142,6 +170,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VITE_UPDATE_MANIFEST_PUBLIC_KEY: ${{ secrets.VITE_UPDATE_MANIFEST_PUBLIC_KEY || vars.VITE_UPDATE_MANIFEST_PUBLIC_KEY }}
           JARVIS_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           JARVIS_VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
@@ -186,20 +215,22 @@ jobs:
               publishedAt: new Date().toISOString()
             };
             const pem = (process.env.UPDATE_MANIFEST_PRIVATE_KEY_PEM || "").trim();
-            if (pem) {
-              const core = JSON.stringify({
-                packageName: manifest.packageName,
-                versionCode: manifest.versionCode,
-                versionName: manifest.versionName,
-                apkDownloadUrl: manifest.apkDownloadUrl,
-                sha256: manifest.sha256
-              });
-              const sign = crypto.createSign("SHA256");
-              sign.update(core);
-              sign.end();
-              manifest.signatureAlgorithm = "SHA256withECDSA";
-              manifest.signatureBase64 = sign.sign(pem, "base64");
+            if (!pem) {
+              console.error("UPDATE_MANIFEST_PRIVATE_KEY_PEM is required to sign release update-manifest.json.");
+              process.exit(1);
             }
+            const core = JSON.stringify({
+              packageName: manifest.packageName,
+              versionCode: manifest.versionCode,
+              versionName: manifest.versionName,
+              apkDownloadUrl: manifest.apkDownloadUrl,
+              sha256: manifest.sha256
+            });
+            const sign = crypto.createSign("SHA256");
+            sign.update(core);
+            sign.end();
+            manifest.signatureAlgorithm = "SHA256withECDSA";
+            manifest.signatureBase64 = sign.sign(pem, "base64");
             fs.writeFileSync("release-dist/update-manifest.json", JSON.stringify(manifest, null, 2));
           ' "$APK_URL" "$SHA256_HEX" "$FILE_SIZE"
 

@@ -1,25 +1,64 @@
 apply plugin: 'com.android.application'
 
-def resolvedVersionCode = (
+def BASELINE_VERSION_CODE = 3
+def rawVersionCode = (
     project.findProperty("JARVIS_VERSION_CODE")
         ?: System.getenv("JARVIS_VERSION_CODE")
-        ?: "3"
-).toInteger()
+        ?: BASELINE_VERSION_CODE.toString()
+).toString().trim()
+
+if (!(rawVersionCode ==~ /^[1-9][0-9]*$/)) {
+    throw new GradleException("Invalid JARVIS_VERSION_CODE '${rawVersionCode}'. Must be a positive integer.")
+}
+def resolvedVersionCode = rawVersionCode.toInteger()
+
+def rawMinVersionCode = (
+    project.findProperty("JARVIS_MIN_VERSION_CODE")
+        ?: System.getenv("JARVIS_MIN_VERSION_CODE")
+        ?: BASELINE_VERSION_CODE.toString()
+).toString().trim()
+
+if (!(rawMinVersionCode ==~ /^[1-9][0-9]*$/)) {
+    throw new GradleException("Invalid JARVIS_MIN_VERSION_CODE '${rawMinVersionCode}'. Must be a positive integer.")
+}
+def minVersionCode = rawMinVersionCode.toInteger()
+
+if (resolvedVersionCode < minVersionCode) {
+    throw new GradleException(
+        "Non-monotonic JARVIS_VERSION_CODE (${resolvedVersionCode}). Must be >= ${minVersionCode}."
+    )
+}
 
 def resolvedVersionName = (
     project.findProperty("JARVIS_VERSION_NAME")
         ?: System.getenv("JARVIS_VERSION_NAME")
         ?: "1.2.0"
-).toString()
+).toString().trim()
 
-def releaseKeystorePath = project.findProperty("ANDROID_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH")
-def releaseKeystorePassword = project.findProperty("ANDROID_KEYSTORE_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
-def releaseKeyAlias = project.findProperty("ANDROID_KEY_ALIAS") ?: System.getenv("ANDROID_KEY_ALIAS")
-def releaseKeyPassword = project.findProperty("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEY_PASSWORD")
-def hasReleaseSigningConfig = releaseKeystorePath && releaseKeystorePassword && releaseKeyAlias && releaseKeyPassword && file(releaseKeystorePath).exists()
-def debugKeystorePath = System.getenv("ANDROID_DEBUG_KEYSTORE_PATH")
+if (!resolvedVersionName || !(resolvedVersionName ==~ /^[0-9A-Za-z._+-]+$/)) {
+    throw new GradleException("Invalid JARVIS_VERSION_NAME '${resolvedVersionName}'.")
+}
+
+def releaseKeystorePath = (project.findProperty("ANDROID_KEYSTORE_PATH") ?: System.getenv("ANDROID_KEYSTORE_PATH"))?.toString()?.trim()
+def releaseKeystorePassword = (project.findProperty("ANDROID_KEYSTORE_PASSWORD") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))?.toString()
+def releaseKeyAlias = (project.findProperty("ANDROID_KEY_ALIAS") ?: System.getenv("ANDROID_KEY_ALIAS"))?.toString()?.trim()
+def releaseKeyPassword = (project.findProperty("ANDROID_KEY_PASSWORD") ?: System.getenv("ANDROID_KEY_PASSWORD"))?.toString()
+def releaseSigningValues = [releaseKeystorePath, releaseKeystorePassword, releaseKeyAlias, releaseKeyPassword]
+def hasReleaseSigningInputs = releaseSigningValues.any { it }
+def hasReleaseSigningConfig = releaseSigningValues.every { it }
+
+if (hasReleaseSigningInputs && !hasReleaseSigningConfig) {
+    throw new GradleException(
+        "ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD must be configured together."
+    )
+}
+if (hasReleaseSigningConfig && !file(releaseKeystorePath).isFile()) {
+    throw new GradleException("Configured Android release keystore does not exist.")
+}
+
+def debugKeystorePath = System.getenv("ANDROID_DEBUG_KEYSTORE_PATH")?.toString()?.trim()
 def debugKeystorePassword = System.getenv("ANDROID_DEBUG_KEYSTORE_PASSWORD")
-def debugKeyAlias = System.getenv("ANDROID_DEBUG_KEY_ALIAS")
+def debugKeyAlias = System.getenv("ANDROID_DEBUG_KEY_ALIAS")?.toString()?.trim()
 def debugKeyPassword = System.getenv("ANDROID_DEBUG_KEY_PASSWORD")
 def debugSigningValues = [debugKeystorePath, debugKeystorePassword, debugKeyAlias, debugKeyPassword]
 def hasDebugSigningInputs = debugSigningValues.any { it }
@@ -31,16 +70,51 @@ if (hasDebugSigningInputs && !hasDebugSigningConfig) {
 if (hasDebugSigningConfig && !file(debugKeystorePath).isFile()) {
     throw new GradleException("Configured Android debug keystore does not exist.")
 }
+if (hasDebugSigningConfig && hasReleaseSigningConfig &&
+    file(debugKeystorePath).canonicalPath == file(releaseKeystorePath).canonicalPath) {
+    throw new GradleException("Debug and Release signing must use separate keystore files.")
+}
+
+def updateManifestPublicKey = (
+    project.findProperty("VITE_UPDATE_MANIFEST_PUBLIC_KEY")
+        ?: System.getenv("VITE_UPDATE_MANIFEST_PUBLIC_KEY")
+        ?: ""
+).toString().replaceAll(/\s+/, "")
+
+if (updateManifestPublicKey && !(updateManifestPublicKey ==~ /^[A-Za-z0-9+\/=]+$/)) {
+    throw new GradleException("Invalid VITE_UPDATE_MANIFEST_PUBLIC_KEY format: expected base64-encoded SPKI EC public key.")
+}
+
+def isReleaseTaskRequested = gradle.startParameter.taskNames.any { taskName ->
+    def lower = taskName.toLowerCase()
+    lower.contains("release") && !lower.contains("test")
+}
+if (isReleaseTaskRequested) {
+    if (!hasReleaseSigningConfig) {
+        throw new GradleException(
+            "Release build blocked: production signing credentials (ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are required. Release builds never fall back to debug signing."
+        )
+    }
+    if (!updateManifestPublicKey) {
+        throw new GradleException(
+            "Release build blocked: VITE_UPDATE_MANIFEST_PUBLIC_KEY is required for mandatory release update manifest signature verification."
+        )
+    }
+}
 
 android {
     namespace = "com.ayanitqantech.jarvis"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures {
+        buildConfig = true
+    }
     defaultConfig {
         applicationId "com.ayanitqantech.jarvis"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode resolvedVersionCode
         versionName resolvedVersionName
+        buildConfigField "String", "UPDATE_MANIFEST_PUBLIC_KEY", "\"${updateManifestPublicKey}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -75,11 +149,34 @@ android {
             }
         }
         release {
-            if (hasReleaseSigningConfig) {
-                signingConfig signingConfigs.release
-            }
+            signingConfig hasReleaseSigningConfig ? signingConfigs.release : null
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { taskGraph ->
+    def runsReleaseTask = taskGraph.allTasks.any { task ->
+        def lower = task.name.toLowerCase()
+        lower.endsWith("release") && (
+            lower.startsWith("assemble") ||
+            lower.startsWith("bundle") ||
+            lower.startsWith("package") ||
+            lower.startsWith("validatesigning") ||
+            lower.startsWith("install")
+        )
+    }
+    if (runsReleaseTask) {
+        if (!hasReleaseSigningConfig || android.buildTypes.release.signingConfig == null || android.buildTypes.release.signingConfig.name == "debug") {
+            throw new GradleException(
+                "Release build blocked: release signing configuration is missing or points to debug signing."
+            )
+        }
+        if (!updateManifestPublicKey) {
+            throw new GradleException(
+                "Release build blocked: VITE_UPDATE_MANIFEST_PUBLIC_KEY is required for mandatory release update manifest signature verification."
+            )
         }
     }
 }

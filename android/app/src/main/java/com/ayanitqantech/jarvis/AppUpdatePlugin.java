@@ -35,6 +35,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AppUpdate")
 public class AppUpdatePlugin extends Plugin {
@@ -45,6 +46,12 @@ public class AppUpdatePlugin extends Plugin {
     private static final long MAX_APK_BYTES = 260L * 1024L * 1024L;
     private static final int CONNECT_TIMEOUT_MS = 20000;
     private static final int READ_TIMEOUT_MS = 30000;
+    private static final String REQUIRED_SIGNATURE_ALGORITHM = "SHA256withECDSA";
+    private static final boolean REQUIRE_MANIFEST_SIGNATURE = !BuildConfig.DEBUG;
+    private static final String PINNED_MANIFEST_PUBLIC_KEY_B64 =
+        BuildConfig.UPDATE_MANIFEST_PUBLIC_KEY != null
+            ? BuildConfig.UPDATE_MANIFEST_PUBLIC_KEY.replaceAll("\\s+", "")
+            : "";
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean cancelRequested = new AtomicBoolean(false);
@@ -134,15 +141,51 @@ public class AppUpdatePlugin extends Plugin {
         String signatureBase64,
         String publicKeyBase64
     ) {
+        if (payloadUtf8 == null || payloadUtf8.isEmpty()) return false;
+        if (signatureBase64 == null || publicKeyBase64 == null) return false;
         try {
-            byte[] keyBytes = Base64.decode(publicKeyBase64, Base64.DEFAULT);
-            byte[] sigBytes = Base64.decode(signatureBase64, Base64.DEFAULT);
+            String cleanKey = publicKeyBase64.replaceAll("\\s+", "");
+            String cleanSig = signatureBase64.replaceAll("\\s+", "");
+            if (cleanKey.isEmpty() || cleanSig.isEmpty()) return false;
+            if (!cleanKey.matches("^[A-Za-z0-9+/=]+$") || !cleanSig.matches("^[A-Za-z0-9+/=]+$")) {
+                return false;
+            }
+            byte[] keyBytes = Base64.decode(cleanKey, Base64.NO_WRAP);
+            byte[] sigBytes = Base64.decode(cleanSig, Base64.NO_WRAP);
+            // Strictly require ASN.1 DER SEQUENCE encoding to match TypeScript WebCrypto check.
+            if (sigBytes.length < 8 || sigBytes[0] != 0x30) {
+                return false;
+            }
             KeyFactory keyFactory = KeyFactory.getInstance("EC");
             PublicKey pubKey = keyFactory.generatePublic(new X509EncodedKeySpec(keyBytes));
-            java.security.Signature sig = java.security.Signature.getInstance("SHA256withECDSA");
+            java.security.Signature sig = java.security.Signature.getInstance(REQUIRED_SIGNATURE_ALGORITHM);
             sig.initVerify(pubKey);
             sig.update(payloadUtf8.getBytes(StandardCharsets.UTF_8));
             return sig.verify(sigBytes);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    private boolean signedPayloadMatchesTarget(
+        String payloadJson,
+        String expectedPackageName,
+        String expectedUrl,
+        String expectedSha256,
+        Long expectedVersionCode
+    ) {
+        try {
+            JSONObject obj = new JSONObject(payloadJson);
+            String pkg = obj.optString("packageName", "").trim();
+            String url = obj.optString("apkDownloadUrl", "").trim();
+            String sha = obj.optString("sha256", "").trim().toLowerCase(Locale.US);
+            long vc = obj.optLong("versionCode", -1L);
+            if (!expectedPackageName.equals(pkg)) return false;
+            if (!expectedUrl.equals(url)) return false;
+            if (!expectedSha256.equals(sha)) return false;
+            if (vc <= 0) return false;
+            if (expectedVersionCode != null && vc != expectedVersionCode) return false;
+            return true;
         } catch (Exception ex) {
             return false;
         }
@@ -227,8 +270,9 @@ public class AppUpdatePlugin extends Plugin {
             ? Long.valueOf(call.getInt("expectedVersionCode", 0))
             : null;
         final String manifestPayloadJson = call.getString("manifestPayloadJson", "");
+        final String manifestSignatureAlgorithm = call.getString("manifestSignatureAlgorithm", "").trim();
         final String manifestSignatureBase64 = call.getString("manifestSignatureBase64", "");
-        final String manifestPublicKeyBase64 = call.getString("manifestPublicKeyBase64", "");
+        final String callerPublicKeyBase64 = call.getString("manifestPublicKeyBase64", "").replaceAll("\\s+", "");
 
         if (!urlStr.startsWith("https://")) {
             call.reject("Update downloads strictly require an HTTPS URL.");
@@ -239,18 +283,48 @@ public class AppUpdatePlugin extends Plugin {
             return;
         }
 
-        if (manifestPublicKeyBase64 != null && !manifestPublicKeyBase64.isEmpty()) {
+        // Release builds strictly ignore any JS-supplied public key and fail closed if BuildConfig key is absent.
+        final String effectivePublicKeyBase64 = !PINNED_MANIFEST_PUBLIC_KEY_B64.isEmpty()
+            ? PINNED_MANIFEST_PUBLIC_KEY_B64
+            : (REQUIRE_MANIFEST_SIGNATURE ? "" : callerPublicKeyBase64);
+
+        if (REQUIRE_MANIFEST_SIGNATURE && effectivePublicKeyBase64.isEmpty()) {
+            call.reject("Release build is missing the pinned update manifest public verification key.");
+            return;
+        }
+
+        final boolean manifestVerificationActive = REQUIRE_MANIFEST_SIGNATURE || !effectivePublicKeyBase64.isEmpty();
+        if (manifestVerificationActive) {
             if (
-                manifestSignatureBase64 == null ||
-                manifestSignatureBase64.isEmpty() ||
-                manifestPayloadJson == null ||
-                manifestPayloadJson.isEmpty()
+                !manifestSignatureAlgorithm.isEmpty() &&
+                !REQUIRED_SIGNATURE_ALGORITHM.equals(manifestSignatureAlgorithm)
             ) {
-                call.reject("Release manifest signature is required when a pinned public key is configured.");
+                call.reject("Unsupported update manifest signature algorithm.");
                 return;
             }
-            if (!verifyEcdsaSignature(manifestPayloadJson, manifestSignatureBase64, manifestPublicKeyBase64)) {
+            if (
+                manifestSignatureBase64 == null ||
+                manifestSignatureBase64.trim().isEmpty() ||
+                manifestPayloadJson == null ||
+                manifestPayloadJson.trim().isEmpty()
+            ) {
+                call.reject("Release manifest signature is required for update verification.");
+                return;
+            }
+            if (!verifyEcdsaSignature(manifestPayloadJson, manifestSignatureBase64, effectivePublicKeyBase64)) {
                 call.reject("Update manifest cryptographic signature verification failed.");
+                return;
+            }
+            if (
+                !signedPayloadMatchesTarget(
+                    manifestPayloadJson,
+                    getContext().getPackageName(),
+                    urlStr,
+                    expectedSha256,
+                    expectedVersionCode
+                )
+            ) {
+                call.reject("Signed update manifest payload does not match requested APK download target.");
                 return;
             }
         }
@@ -424,10 +498,7 @@ public class AppUpdatePlugin extends Plugin {
                     archiveInfo.versionName != null ? archiveInfo.versionName : ""
                 );
                 res.put("certMatched", certMatched);
-                res.put(
-                    "manifestSignatureVerified",
-                    manifestPublicKeyBase64 != null && !manifestPublicKeyBase64.isEmpty()
-                );
+                res.put("manifestSignatureVerified", manifestVerificationActive);
                 call.resolve(res);
             } catch (Exception ex) {
                 if (partFile.exists()) {

@@ -20,6 +20,7 @@ import {
   setApiClientTokenProviderForTests,
 } from "../src/services/apiClient";
 import {
+  assertManifestSignatureVerified,
   assertValidHttpsUpdateUrl,
   canonicalManifestSignPayload,
   checkForAppUpdate,
@@ -437,6 +438,89 @@ describe("Third-Party APK Update Manifest, Semver, HTTPS & ECDSA Verification", 
       ),
       false
     );
+
+    // Reject raw 64-byte IEEE P1363 signature (must match Java SHA256withECDSA ASN.1 DER encoding)
+    const rawP1363Sig = crypto
+      .sign("sha256", Buffer.from(manifestPayload, "utf8"), {
+        key: privateKey,
+        dsaEncoding: "ieee-p1363",
+      })
+      .toString("base64");
+    assert.equal(rawP1363Sig.length > 0 && Buffer.from(rawP1363Sig, "base64").length === 64, true);
+    assert.equal(
+      await verifyManifestEcdsaSignature(manifestPayload, rawP1363Sig, spkiBase64),
+      false
+    );
+
+    // Valid signature passes checkForAppUpdate with pinned key & mandatory verification
+    const signedManifest = {
+      packageName: "com.ayanitqantech.jarvis",
+      versionCode: 6,
+      versionName: "1.6.0",
+      apkFileName: "jarvis-v1.6.0.apk",
+      apkDownloadUrl: "https://github.com/ayanitqantech/JARVIS-MOBILE/releases/download/v1.6.0/app.apk",
+      sha256: "c".repeat(64),
+      signatureAlgorithm: "SHA256withECDSA",
+      signatureBase64,
+    };
+    const signedCheck = await checkForAppUpdate(UID_A, {
+      pinnedPublicKeyBase64: spkiBase64,
+      requireSignature: true,
+      fetchImpl: async () => new Response(JSON.stringify(signedManifest), { status: 200 }),
+    });
+    assert.equal(signedCheck.updateAvailable, true);
+    assert.equal(signedCheck.latest?.versionCode, 6);
+
+    // Invalid signature rejected by checkForAppUpdate
+    await assert.rejects(
+      () =>
+        checkForAppUpdate(UID_A, {
+          pinnedPublicKeyBase64: spkiBase64,
+          requireSignature: true,
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({ ...signedManifest, versionName: "1.6.9" }),
+              { status: 200 }
+            ),
+        }),
+      /signature verification failed/i
+    );
+
+    // Unsigned manifest rejected when signature is required
+    await assert.rejects(
+      () =>
+        assertManifestSignatureVerified(
+          { ...signedManifest, signatureBase64: undefined },
+          { pinnedPublicKeyBase64: spkiBase64, requireSignature: true }
+        ),
+      /unsigned/i
+    );
+
+    // Unsupported signature algorithm rejected
+    await assert.rejects(
+      () =>
+        assertManifestSignatureVerified(
+          { ...signedManifest, signatureAlgorithm: "RS256" },
+          { pinnedPublicKeyBase64: spkiBase64, requireSignature: true }
+        ),
+      /Unsupported update manifest signature algorithm/i
+    );
+
+    // Missing public verification key fails closed before hitting network when mandatory
+    let fetchCalledOnMissingKey = false;
+    await assert.rejects(
+      () =>
+        checkForAppUpdate(UID_A, {
+          pinnedPublicKeyBase64: "",
+          requireSignature: true,
+          fetchImpl: async () => {
+            fetchCalledOnMissingKey = true;
+            return new Response(JSON.stringify(signedManifest), { status: 200 });
+          },
+        }),
+      /public verification key is missing/i
+    );
+    assert.equal(fetchCalledOnMissingKey, false);
   });
 });
 

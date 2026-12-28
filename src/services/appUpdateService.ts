@@ -56,6 +56,7 @@ interface NativeAppUpdatePlugin {
     expectedSha256: string;
     expectedVersionCode?: number;
     manifestPayloadJson?: string;
+    manifestSignatureAlgorithm?: string;
     manifestSignatureBase64?: string;
     manifestPublicKeyBase64?: string;
   }): Promise<{
@@ -85,9 +86,23 @@ interface NativeAppUpdatePlugin {
 
 const NativeAppUpdate = registerPlugin<NativeAppUpdatePlugin>("AppUpdate");
 
-const PINNED_MANIFEST_PUBLIC_KEY_B64 =
-  (import.meta as { env?: Record<string, string | undefined> }).env
-    ?.VITE_UPDATE_MANIFEST_PUBLIC_KEY?.trim() || "";
+const REQUIRED_SIGNATURE_ALGORITHM = "SHA256withECDSA";
+
+function readEnvFlag(): { publicKey: string; isProd: boolean } {
+  const env = (import.meta as { env?: Record<string, unknown> }).env;
+  const publicKey =
+    typeof env?.VITE_UPDATE_MANIFEST_PUBLIC_KEY === "string"
+      ? env.VITE_UPDATE_MANIFEST_PUBLIC_KEY.replace(/\s+/g, "")
+      : "";
+  const isProd = env?.PROD === true;
+  return { publicKey, isProd };
+}
+
+const PINNED_MANIFEST_PUBLIC_KEY_B64 = readEnvFlag().publicKey;
+
+export function isReleaseSignatureVerificationRequired(): boolean {
+  return readEnvFlag().isProd;
+}
 
 export function assertValidHttpsUpdateUrl(rawUrl: string): URL {
   const trimmed = rawUrl.trim();
@@ -186,40 +201,54 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 /**
- * Converts ASN.1 DER ECDSA signature (emitted by OpenSSL / Java / Node crypto)
- * into 64-byte IEEE P1363 format required by WebCrypto SubtleCrypto for P-256.
+ * Strictly converts an ASN.1 DER ECDSA signature (emitted by OpenSSL / Java
+ * `SHA256withECDSA` / Node crypto) into 64-byte IEEE P1363 format required by
+ * WebCrypto SubtleCrypto for P-256. Rejects raw P1363 or malformed DER bytes so
+ * TypeScript and Android Java verification agree on signature encoding.
  */
 function derEcdsaToP1363(der: Uint8Array): Uint8Array | null {
-  if (der.length === 64) return der;
   if (der.length < 8 || der[0] !== 0x30) return null;
-  let offset = 2;
-  if ((der[1] & 0x80) !== 0) {
-    const lenBytes = der[1] & 0x7f;
-    offset = 2 + lenBytes;
+  let offset = 1;
+  let seqLen = der[offset++];
+  if ((seqLen & 0x80) !== 0) {
+    const lenBytes = seqLen & 0x7f;
+    if (lenBytes < 1 || lenBytes > 2 || offset + lenBytes > der.length) {
+      return null;
+    }
+    seqLen = 0;
+    for (let i = 0; i < lenBytes; i += 1) {
+      seqLen = (seqLen << 8) | der[offset++];
+    }
   }
-  if (der[offset] !== 0x02) return null;
-  const rLen = der[offset + 1];
-  const rStart = offset + 2;
-  const rBytes = der.slice(rStart, rStart + rLen);
-  const sMarker = rStart + rLen;
-  if (der[sMarker] !== 0x02) return null;
-  const sLen = der[sMarker + 1];
-  const sStart = sMarker + 2;
-  const sBytes = der.slice(sStart, sStart + sLen);
+  if (offset + seqLen !== der.length) return null;
+
+  if (offset >= der.length || der[offset++] !== 0x02) return null;
+  if (offset >= der.length) return null;
+  const rLen = der[offset++];
+  if (rLen < 1 || offset + rLen > der.length) return null;
+  const rBytes = der.slice(offset, offset + rLen);
+  offset += rLen;
+
+  if (offset >= der.length || der[offset++] !== 0x02) return null;
+  if (offset >= der.length) return null;
+  const sLen = der[offset++];
+  if (sLen < 1 || offset + sLen !== der.length) return null;
+  const sBytes = der.slice(offset, offset + sLen);
+
+  // Reject negative ASN.1 integers (high bit set without leading 0x00)
+  if ((rBytes[0] & 0x80) !== 0 || (sBytes[0] & 0x80) !== 0) return null;
 
   const out = new Uint8Array(64);
-  const copyInt = (src: Uint8Array, destOffset: number) => {
+  const copyInt = (src: Uint8Array, destOffset: number): boolean => {
     let trimmed = src;
     while (trimmed.length > 32 && trimmed[0] === 0x00) {
       trimmed = trimmed.slice(1);
     }
-    if (trimmed.length > 32) {
-      throw new Error("Invalid P-256 integer length");
-    }
+    if (trimmed.length > 32) return false;
     out.set(trimmed, destOffset + (32 - trimmed.length));
+    return true;
   };
-  copyInt(rBytes, 0);
-  copyInt(sBytes, 32);
+  if (!copyInt(rBytes, 0) || !copyInt(sBytes, 32)) return null;
   return out;
 }
 
@@ -242,13 +271,23 @@ export async function verifyManifestEcdsaSignature(
   spkiPublicKeyBase64: string
 ): Promise<boolean> {
   const subtle = globalThis.crypto?.subtle;
-  if (!subtle || !signatureBase64.trim() || !spkiPublicKeyBase64.trim()) {
+  const cleanSig = signatureBase64.replace(/\s+/g, "");
+  const cleanKey = spkiPublicKeyBase64.replace(/\s+/g, "");
+  if (
+    !subtle ||
+    !payloadJson ||
+    !cleanSig ||
+    !cleanKey ||
+    !/^[A-Za-z0-9+/=]+$/.test(cleanSig) ||
+    !/^[A-Za-z0-9+/=]+$/.test(cleanKey)
+  ) {
     return false;
   }
   try {
-    const pubBytes = base64ToUint8Array(spkiPublicKeyBase64);
-    const sigRaw = base64ToUint8Array(signatureBase64);
-    const sigP1363 = derEcdsaToP1363(sigRaw) || sigRaw;
+    const pubBytes = base64ToUint8Array(cleanKey);
+    const sigRaw = base64ToUint8Array(cleanSig);
+    const sigP1363 = derEcdsaToP1363(sigRaw);
+    if (!sigP1363) return false;
     const cryptoKey = await subtle.importKey(
       "spki",
       toArrayBuffer(pubBytes),
@@ -265,6 +304,70 @@ export async function verifyManifestEcdsaSignature(
   } catch {
     return false;
   }
+}
+
+export async function assertManifestSignatureVerified(
+  manifest: Pick<
+    AppUpdateManifest,
+    | "packageName"
+    | "versionCode"
+    | "versionName"
+    | "apkDownloadUrl"
+    | "sha256"
+    | "signatureAlgorithm"
+    | "signatureBase64"
+  >,
+  options?: {
+    pinnedPublicKeyBase64?: string;
+    requireSignature?: boolean;
+  }
+): Promise<boolean> {
+  const requireSignature =
+    options?.requireSignature ?? isReleaseSignatureVerificationRequired();
+  const pinnedKey = (
+    options?.pinnedPublicKeyBase64 ?? PINNED_MANIFEST_PUBLIC_KEY_B64
+  ).replace(/\s+/g, "");
+
+  if (requireSignature && !pinnedKey) {
+    throw new Error(
+      "Update manifest public verification key is missing. Release update verification cannot be bypassed."
+    );
+  }
+
+  if (!pinnedKey) {
+    return false;
+  }
+
+  if (manifest.packageName !== ANDROID_PACKAGE_ID) {
+    throw new Error(
+      `Invalid update manifest packageName: expected ${ANDROID_PACKAGE_ID}.`
+    );
+  }
+  if (!Number.isInteger(manifest.versionCode) || manifest.versionCode <= 0) {
+    throw new Error("Update manifest has invalid versionCode.");
+  }
+  const algo = manifest.signatureAlgorithm?.trim() || "";
+  if (algo && algo !== REQUIRED_SIGNATURE_ALGORITHM) {
+    throw new Error(
+      `Unsupported update manifest signature algorithm: ${algo}. Expected ${REQUIRED_SIGNATURE_ALGORITHM}.`
+    );
+  }
+  const sigB64 = manifest.signatureBase64?.replace(/\s+/g, "") || "";
+  if (!sigB64) {
+    throw new Error(
+      "Update manifest is unsigned while a pinned release public key is active."
+    );
+  }
+
+  const verified = await verifyManifestEcdsaSignature(
+    canonicalManifestSignPayload(manifest),
+    sigB64,
+    pinnedKey
+  );
+  if (!verified) {
+    throw new Error("Update manifest signature verification failed.");
+  }
+  return true;
 }
 
 export function parseUpdateManifestJson(
@@ -476,13 +579,29 @@ export async function openExternalUpdatePage(
 
 export async function checkForAppUpdate(
   uid: string,
-  options?: { overrideUrl?: string; fetchImpl?: typeof fetch }
+  options?: {
+    overrideUrl?: string;
+    fetchImpl?: typeof fetch;
+    pinnedPublicKeyBase64?: string;
+    requireSignature?: boolean;
+  }
 ): Promise<{
   installed: InstalledAppInfo;
   latest: AppUpdateManifest | null;
   updateAvailable: boolean;
   message: string;
 }> {
+  const requireSignature =
+    options?.requireSignature ?? isReleaseSignatureVerificationRequired();
+  const pinnedKey = (
+    options?.pinnedPublicKeyBase64 ?? PINNED_MANIFEST_PUBLIC_KEY_B64
+  ).replace(/\s+/g, "");
+  if (requireSignature && !pinnedKey) {
+    throw new Error(
+      "Update manifest public verification key is missing. Release update verification cannot be bypassed."
+    );
+  }
+
   const installed = await getInstalledAppInfo();
   const settings = getAppUpdateSettings(uid);
   const endpointUrl =
@@ -524,21 +643,10 @@ export async function checkForAppUpdate(
           fetchFn
         );
 
-  if (PINNED_MANIFEST_PUBLIC_KEY_B64) {
-    if (!latest.signatureBase64) {
-      throw new Error(
-        "Update manifest is unsigned while a pinned release public key is active."
-      );
-    }
-    const verified = await verifyManifestEcdsaSignature(
-      canonicalManifestSignPayload(latest),
-      latest.signatureBase64,
-      PINNED_MANIFEST_PUBLIC_KEY_B64
-    );
-    if (!verified) {
-      throw new Error("Update manifest signature verification failed.");
-    }
-  }
+  await assertManifestSignatureVerified(latest, {
+    pinnedPublicKeyBase64: pinnedKey,
+    requireSignature,
+  });
 
   const updateAvailable = isRemoteUpdateNewer(installed, latest);
   return {
@@ -564,7 +672,11 @@ export async function openApkInstallPermissionSettings(): Promise<boolean> {
 }
 
 export async function downloadAndVerifyApkUpdate(
-  manifest: AppUpdateManifest
+  manifest: AppUpdateManifest,
+  options?: {
+    pinnedPublicKeyBase64?: string;
+    requireSignature?: boolean;
+  }
 ): Promise<{
   filePath: string;
   sha256: string;
@@ -578,6 +690,13 @@ export async function downloadAndVerifyApkUpdate(
     );
   }
   assertValidHttpsUpdateUrl(manifest.apkDownloadUrl);
+  const pinnedKey = (
+    options?.pinnedPublicKeyBase64 ?? PINNED_MANIFEST_PUBLIC_KEY_B64
+  ).replace(/\s+/g, "");
+  await assertManifestSignatureVerified(manifest, {
+    pinnedPublicKeyBase64: pinnedKey,
+    requireSignature: options?.requireSignature,
+  });
   const payloadJson = canonicalManifestSignPayload(manifest);
   return await NativeAppUpdate.downloadAndVerifyApk({
     url: manifest.apkDownloadUrl,
@@ -585,8 +704,9 @@ export async function downloadAndVerifyApkUpdate(
     expectedVersionCode:
       manifest.versionCode > 0 ? manifest.versionCode : undefined,
     manifestPayloadJson: payloadJson,
+    manifestSignatureAlgorithm: manifest.signatureAlgorithm,
     manifestSignatureBase64: manifest.signatureBase64,
-    manifestPublicKeyBase64: PINNED_MANIFEST_PUBLIC_KEY_B64 || undefined,
+    manifestPublicKeyBase64: pinnedKey || undefined,
   });
 }
 
